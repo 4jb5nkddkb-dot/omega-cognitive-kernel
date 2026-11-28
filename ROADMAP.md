@@ -211,9 +211,9 @@ Promote the 7-mode closed-loop control plane from an in-memory session prototype
 Turn the `v0.8.0` runtime into an immediately adoptable control plane for real-world Python/Rust applications by shipping runnable integration examples, published 7-mode benchmark evidence, real `CheckpointStore` backing for external rollbacks, and leaner CI turnaround.
 
 ### Planned Phases
-- [ ] **Phase 1 — Real-World Integration Examples (`examples/`, `examples/python/`):** Ship runnable Python examples (`llm_agent_guard.py`, `service_policy_adapter.py`) and a Rust external control-plane example demonstrating cross-process persistence, rollback, and `AuditLog` replay.
-- [ ] **Phase 2 — Published 7-Mode Benchmarks & Preset Guide (`reports/`, `README.md`, `bindings/python/README.md`):** Record reproducible `benchmark-loops` results across `steady`, `shift`, and `noisy` workloads and publish a concise preset-selection guide in both Rust and PyPI READMEs.
-- [ ] **Phase 3 — Real `CheckpointStore` Backing for External Rollbacks (`src/api.rs`, `tests/`):** Optionally persist real `CheckpointStore` snapshots during `step_external` when `auto_checkpoint_on_patch` and `autosave` are enabled, unifying external control-plane checkpoints with `omega-kernel checkpoints` / `rollback`.
+- [x]  **Phase 1 — Real-World Integration Examples (`examples/`, `examples/python/`):** Ship runnable Python examples (`llm_agent_guard.py`, `service_policy_adapter.py`) and a Rust external control-plane example demonstrating cross-process persistence, rollback, and `AuditLog` replay (#141).
+- [x] **Phase 2 — Published 7-Mode Benchmarks & Preset Guide (`reports/`, `README.md`, `bindings/python/README.md`):** Record reproducible `benchmark-loops` results across `steady`, `shift`, and `noisy` workloads and publish a concise preset-selection guide in both Rust and PyPI READMEs. (#142)
+- [x] **Phase 3 — Real `CheckpointStore` Backing for External Rollbacks (`src/api.rs`, `tests/`):** Optionally persist real `CheckpointStore` snapshots during `step_external` when `auto_checkpoint_on_patch` and `autosave` are enabled, unifying external control-plane checkpoints with `omega-kernel checkpoints` / `rollback` (#143).
 - [ ] **Phase 4 — Lean CI, Devcontainer & Multi-Registry Release (`Cargo.toml`, `.github/workflows/`, `.devcontainer/`):** Add `paths-ignore` for docs-only PRs, add Codespaces `.devcontainer/devcontainer.json`, document recommended HTTP/async feature combinations, and publish `v0.9.0` across GitHub Releases, PyPI, and crates.io.
 
 ### Exit Criteria
