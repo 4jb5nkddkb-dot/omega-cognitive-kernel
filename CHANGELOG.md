@@ -13,6 +13,13 @@
 
 ### Reliability
 - Bound trajectory JSONL growth to 64 MiB by default, with a per-kernel Rust/Python override and serialized local appends. Oversized appends fail closed without truncating history; existing logs remain replayable.
+## [0.9.0] - 2026-11-28
+
+### Added
+- Runnable real-world external control-plane integration examples for Python (`examples/python/llm_agent_guard.py`, `examples/python/service_policy_adapter.py`) and Rust (`examples/external_control_plane.rs`) (`#141`).
+- 7-mode closed-loop benchmark protocol & preset selection guide in `reports/loop-presets-benchmark-2026-11-28.md`, `README.md`, and `bindings/python/README.md` (`#142`).
+- Real `CheckpointStore` snapshot backing for external active patches when `autosave && auto_checkpoint_on_patch` is enabled, persisting `last_checkpoint_uuid` in `ExternalLoopState` and surfacing `checkpoint_uuid` / `rollback_checkpoint_uuid` in `ControlDirective` across both Rust and PyO3 bindings (`#143`).
+
 ## [0.8.0] - 2026-11-28
 
 ### Added
