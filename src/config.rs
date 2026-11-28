@@ -5,6 +5,7 @@ use crate::prelude::*;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// When the assistant/kernel may escalate beyond the user's local frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -130,6 +131,8 @@ pub struct KernelConfig {
     pub l2: L2Config,
     #[serde(default)]
     pub layers: LayerSwitches,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_schema: Option<PolicySchema>,
 }
 
 /// Pure-numeric resident-control parameters. Bounds are checked when applied
@@ -255,6 +258,7 @@ impl Default for KernelConfig {
             bandit: crate::types::BanditConfig::default(),
             l2: L2Config::default(),
             layers: LayerSwitches::default(),
+            policy_schema: None,
         }
     }
 }
@@ -400,6 +404,78 @@ impl From<LoopPreset> for LayerSwitches {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatchDirection {
+    DecreaseOnError,
+    IncreaseOnError,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ParameterSpec {
+    pub name: String,
+    pub min: f64,
+    pub max: f64,
+    pub initial: f64,
+    pub max_step: f64,
+    pub direction: PatchDirection,
+}
+
+impl ParameterSpec {
+    pub fn validate(&self) -> std::result::Result<(), &'static str> {
+        if self.name.trim().is_empty() {
+            return Err("parameter name cannot be empty");
+        }
+        if !(self.min.is_finite()
+            && self.max.is_finite()
+            && self.initial.is_finite()
+            && self.max_step.is_finite())
+        {
+            return Err("parameter bounds and step must be finite");
+        }
+        if self.min > self.max || self.initial < self.min || self.initial > self.max {
+            return Err("parameter requires min <= initial <= max");
+        }
+        if self.max_step <= 0.0 {
+            return Err("parameter max_step must be positive");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PolicySchema {
+    pub params: Vec<ParameterSpec>,
+}
+
+impl PolicySchema {
+    pub fn validate(&self) -> std::result::Result<(), &'static str> {
+        let mut seen = BTreeSet::new();
+        for spec in &self.params {
+            spec.validate()?;
+            if !seen.insert(spec.name.as_str()) {
+                return Err("duplicate parameter name in PolicySchema");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn initial_values(&self) -> BTreeMap<String, f64> {
+        self.params
+            .iter()
+            .map(|p| (p.name.clone(), p.initial))
+            .collect()
+    }
+}
+
+impl KernelConfig {
+    pub fn with_policy_schema(mut self, schema: PolicySchema) -> Self {
+        self.policy_schema = Some(schema);
+        self
+    }
+}
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopMode {
