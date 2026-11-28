@@ -222,28 +222,39 @@ Turn the `v0.8.0` runtime into an immediately adoptable control plane for real-w
 - External control-plane checkpoints round-trip cleanly through `CheckpointStore` and CLI `checkpoints` / `rollback`.
 - Docs-only PRs skip heavy wheel builds, and `v0.9.0` passes full CI and live verification on GitHub Releases, PyPI, and crates.io.
 
-## v1.0.0 — Bounded Multi-Parameter Policy Space & Production Stability
+## v0.10.0 — Bounded Multi-Parameter Policy Space & 1.0-Ready Foundations
 
 **Prerequisite:** `v0.9.0` released on GitHub Releases and PyPI with runnable Python/Rust examples, 7-mode preset selection guide, and real `CheckpointStore` UUID backing.
 
 ### Goal
-Graduate the external control plane from single-scalar weight adjustments to a production-stable, strictly bounded multi-parameter policy engine (`PolicySchema` / `ParameterSpec`) with automatic parameter rollback, stable Rust/Python contracts, and full cross-registry distribution.
-
-### Core Design Principles
-- **Strict Bounds & Directional Semantics:** Every tunable business parameter declares finite `[min, max]`, `initial`, positive `max_step`, and `PatchDirection` (`DecreaseOnError` vs. `IncreaseOnError`), enforced via `validate()` and clamped updates.
-- **Zero-Boilerplate Rollback:** `ExternalLoopState` persists `current_params` and `last_checkpoint_params` across restarts (backward-compatible with `schema v6`), so `ControlDirective.active_params` always returns the exact active or rolled-back parameter map.
-- **100% Backward Compatibility:** Sessions without a `PolicySchema` preserve the `v0.9.0` single-scalar `delta_weight` path; `ClosedLoopSession.from_preset` adds `policy_schema_json=None` as an optional argument.
+Graduate the external control plane from single-scalar weight adjustments to a strictly bounded multi-parameter policy engine (`PolicySchema` / `ParameterSpec`) with automatic parameter rollback, while authoring every new API to Rust `1.0.0` standards (`BTreeMap`, `OmegaError`, `#[non_exhaustive]`).
 
 ### Planned Phases
-- [ ] **Phase 1 — Multi-Parameter Schema & Bounded Updates (`src/config.rs`, `src/persist.rs`, `src/api.rs`):** Add `PatchDirection`, `ParameterSpec`, `PolicySchema` with validation, `ParamPatch` on `RulePatchPayload`, `active_params` on `ControlDirective`, and cross-process parameter persistence/rollback in `ExternalLoopState`.
-- [ ] **Phase 2 — PyO3 Exposure & Real-World Agent Example (`bindings/python/`, `examples/python/`, `tests/`):** Add optional `policy_schema_json` to `ClosedLoopSession.from_preset`, cover bounded clamping, shadow mode, and cross-restart multi-parameter rollback in Rust and Python tests, and upgrade `examples/python/llm_agent_guard.py` to tune real multi-parameter settings (`temperature`, `max_concurrency`, `retry_backoff_ms`).
-- [ ] **Phase 3 — Pluggable State Storage & API Stability Review (`src/persist.rs`, `src/api.rs`, `docs/`):** Define a clean `StateStore` abstraction boundary for future server backends (SQLite/Redis) while keeping local file persistence as the zero-config default, and freeze the `v1.0.0` public Rust/Python API surface.
-- [ ] **Phase 4 — Documentation Alignment & `v1.0.0` Multi-Registry Release (`README.md`, `bindings/python/README.md`, `CHANGELOG.md`):** Run the two-step pre-release audit, trigger `Bump Release Version` (`1.0.0`), and verify `v1.0.0` across GitHub Releases, PyPI, and crates.io.
+- [ ] **Phase 1 — Multi-Parameter Schema & Bounded Updates (`src/config.rs`, `src/persist.rs`, `src/api.rs`):** Add `PatchDirection`, `ParameterSpec`, `PolicySchema` using `alloc::collections::BTreeMap<String, f64>` (zero `0.x` dependency exposure), `ParamPatch` on `RulePatchPayload`, `active_params` on `ControlDirective`, and cross-process parameter persistence/rollback in `ExternalLoopState`.
+- [ ] **Phase 2 — Error Unification & PyO3 Exposure (`src/api.rs`, `bindings/python/`, `examples/python/`, `tests/`):** Replace `ClosedLoopSession`'s `type Error = String` with `OmegaError`, add optional `policy_schema_json` to `ClosedLoopSession.from_preset`, cover bounded clamping and cross-restart multi-parameter rollback in Rust/Python tests, and upgrade `examples/python/llm_agent_guard.py` to tune multi-parameter settings (`temperature`, `max_concurrency`, `retry_backoff_ms`).
+- [ ] **Phase 3 — Pluggable State Storage Boundary (`src/persist.rs`, `src/api.rs`):** Define a clean `StateStore` abstraction boundary for future server backends (SQLite/Redis) while keeping local file persistence as the zero-config default.
 
 ### Exit Criteria
-- Multi-parameter `PolicySchema` updates stay strictly within `[min, max]` and `max_step` under noisy and degraded stress tests, and restore exact pre-patch parameters on rollback across process restarts.
-- Existing `v0.9.0` callers (Rust, CLI, and Python) continue working without breaking changes.
-- All CI checks (`std`, `no_std`, `wasm`, `gui`, CPython 3.10–3.15) pass, and `v1.0.0` is verified live on GitHub Releases, PyPI, and crates.io.
+- Multi-parameter `PolicySchema` updates stay strictly within `[min, max]` and `max_step` under noisy/degraded stress tests and restore exact pre-patch parameters across process restarts.
+- All new `v0.10.0` public types avoid exposing `0.x` external crate types and use `OmegaError` for error reporting.
+
+## v1.0.0 — Public API Freeze, SemVer Stability & Multi-Registry Release
+
+**Prerequisite:** `v0.10.x` field-tested in real workloads with no further structural API changes required.
+
+### Goal
+Satisfy Rust ecosystem `1.0.0` SemVer stability commitments: zero `0.x` external crate exposure in public signatures, forward-compatible public structs/enums, idiomatic error and documentation coverage, and synchronized publishing across GitHub Releases, PyPI, and crates.io.
+
+### Planned Phases
+- [ ] **Phase 1 — Eliminate `0.x` Dependency Exposure (`src/api.rs`, `src/orchestrator.rs`, `src/persist.rs`, `src/l2/`):** Replace `hashbrown::HashMap` in all public structs (`KernelStatus`, `OmegaOrchestrator`, `KernelSnapshot`, `L2Result`, `TrajectoryReplayRow`) with `alloc::collections::BTreeMap` or encapsulated accessors so `hashbrown` remains a private implementation detail.
+- [ ] **Phase 2 — Forward Compatibility & Encapsulation (`src/audit.rs`, `src/api.rs`, `src/config.rs`):** Apply `#[non_exhaustive]` to evolving public enums and output structs (`AuditEvent`, `ControlDirective`, `L2PriorPayload`, `RulePatchPayload`, `LoopPreset`, `L1RuntimeGate`), encapsulate internal `Kernel` fields behind accessors, and audit `unsafe` / panic contracts.
+- [ ] **Phase 3 — Rust API Guidelines & Docs Audit (`src/lib.rs`, `README.md`, `bindings/python/README.md`):** Audit public trait impls (`Debug`, `Error`, `Send`/`Sync`), enforce public item documentation (`missing_docs`) with runnable doc tests, and review feature-matrix maintenance boundaries.
+- [ ] **Phase 4 — `v1.0.0` Two-Step Alignment & Multi-Registry Release:** Execute the two-step pre-release alignment, run `Bump Release Version` (`1.0.0`), and verify live packages across GitHub Releases, PyPI, and crates.io.
+
+### Exit Criteria
+- Zero `0.x` third-party crate types appear in the public Rust API surface (`cargo public-api` / manual audit).
+- Public enums and extensible structs carry `#[non_exhaustive]` to support additive `1.x` minor releases without SemVer breaks.
+- Full CI (`std`, `no_std`, `wasm`, `gui`, CPython 3.10–3.15, doc tests) passes, and `v1.0.0` is verified live on GitHub Releases, PyPI, and crates.io.
 
 ## Cross-cutting backlog
 
