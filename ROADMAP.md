@@ -222,6 +222,29 @@ Turn the `v0.8.0` runtime into an immediately adoptable control plane for real-w
 - External control-plane checkpoints round-trip cleanly through `CheckpointStore` and CLI `checkpoints` / `rollback`.
 - Docs-only PRs skip heavy wheel builds, and `v0.9.0` passes full CI and live verification on GitHub Releases, PyPI, and crates.io.
 
+## v1.0.0 — Bounded Multi-Parameter Policy Space & Production Stability
+
+**Prerequisite:** `v0.9.0` released on GitHub Releases and PyPI with runnable Python/Rust examples, 7-mode preset selection guide, and real `CheckpointStore` UUID backing.
+
+### Goal
+Graduate the external control plane from single-scalar weight adjustments to a production-stable, strictly bounded multi-parameter policy engine (`PolicySchema` / `ParameterSpec`) with automatic parameter rollback, stable Rust/Python contracts, and full cross-registry distribution.
+
+### Core Design Principles
+- **Strict Bounds & Directional Semantics:** Every tunable business parameter declares finite `[min, max]`, `initial`, positive `max_step`, and `PatchDirection` (`DecreaseOnError` vs. `IncreaseOnError`), enforced via `validate()` and clamped updates.
+- **Zero-Boilerplate Rollback:** `ExternalLoopState` persists `current_params` and `last_checkpoint_params` across restarts (backward-compatible with `schema v6`), so `ControlDirective.active_params` always returns the exact active or rolled-back parameter map.
+- **100% Backward Compatibility:** Sessions without a `PolicySchema` preserve the `v0.9.0` single-scalar `delta_weight` path; `ClosedLoopSession.from_preset` adds `policy_schema_json=None` as an optional argument.
+
+### Planned Phases
+- [ ] **Phase 1 — Multi-Parameter Schema & Bounded Updates (`src/config.rs`, `src/persist.rs`, `src/api.rs`):** Add `PatchDirection`, `ParameterSpec`, `PolicySchema` with validation, `ParamPatch` on `RulePatchPayload`, `active_params` on `ControlDirective`, and cross-process parameter persistence/rollback in `ExternalLoopState`.
+- [ ] **Phase 2 — PyO3 Exposure & Real-World Agent Example (`bindings/python/`, `examples/python/`, `tests/`):** Add optional `policy_schema_json` to `ClosedLoopSession.from_preset`, cover bounded clamping, shadow mode, and cross-restart multi-parameter rollback in Rust and Python tests, and upgrade `examples/python/llm_agent_guard.py` to tune real multi-parameter settings (`temperature`, `max_concurrency`, `retry_backoff_ms`).
+- [ ] **Phase 3 — Pluggable State Storage & API Stability Review (`src/persist.rs`, `src/api.rs`, `docs/`):** Define a clean `StateStore` abstraction boundary for future server backends (SQLite/Redis) while keeping local file persistence as the zero-config default, and freeze the `v1.0.0` public Rust/Python API surface.
+- [ ] **Phase 4 — Documentation Alignment & `v1.0.0` Multi-Registry Release (`README.md`, `bindings/python/README.md`, `CHANGELOG.md`):** Run the two-step pre-release audit, trigger `Bump Release Version` (`1.0.0`), and verify `v1.0.0` across GitHub Releases, PyPI, and crates.io.
+
+### Exit Criteria
+- Multi-parameter `PolicySchema` updates stay strictly within `[min, max]` and `max_step` under noisy and degraded stress tests, and restore exact pre-patch parameters on rollback across process restarts.
+- Existing `v0.9.0` callers (Rust, CLI, and Python) continue working without breaking changes.
+- All CI checks (`std`, `no_std`, `wasm`, `gui`, CPython 3.10–3.15) pass, and `v1.0.0` is verified live on GitHub Releases, PyPI, and crates.io.
+
 ## Cross-cutting backlog
 
 | Area | Next useful increment | Success signal |
