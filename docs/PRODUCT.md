@@ -22,7 +22,7 @@
 | Strategies | Operator weight nudge (`set_strategy_weight`) |
 | Adapters | `Observer` / `Executor`; File, Dir, HTTP, Logging, ToolGate |
 | CLI | `omega-kernel` (`--preset`, `step-external`, `strategy-weight`, `audit-poll`, `step-external --no-save`, `benchmark-loops`), `omega-audit-panel` |
-| External control plane | Cross-process `ExternalLoopState` persistence (`schema v6`), structured audit events, and real `L2MetaLayer` engine bridging |
+| External control plane | Cross-process `ExternalLoopState` persistence (`schema v6`), structured audit events, and real `L2MetaLayer` engine bridging with real `CheckpointStore` persistence (`checkpoint_uuid` / `rollback_checkpoint_uuid` / `last_checkpoint_uuid`), plus runnable `examples/python/` and `examples/external_control_plane.rs` examples |
 | GUI | `omega-dashboard` (`--features gui`) — status / run / audit live follow / strategies / workspaces / replay |
 | Python bindings | `omega_cognitive_kernel_python` (`Kernel`, `ClosedLoopSession`, `AuditLog`, `CheckpointStore`) |
 | Evidence | Audit log, checkpoints, bandit metrics, weekly report Actions |
