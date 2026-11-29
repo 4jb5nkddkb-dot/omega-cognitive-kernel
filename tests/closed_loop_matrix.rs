@@ -1,5 +1,5 @@
 use omega_cognitive_kernel::api::{
-    run_closed_loop_matrix_benchmark, ClosedLoopKernel, ClosedLoopSession, DefaultKernel,
+    l2_step_damping, run_closed_loop_matrix_benchmark, ClosedLoopKernel, ClosedLoopSession, DefaultKernel,
     ExternalOutcome, LoopBenchmarkScenario, StepTelemetry,
 };
 use omega_cognitive_kernel::audit::AuditLog;
@@ -667,3 +667,20 @@ fn open_with_memory_state_store_runs_closed_loop_with_zero_disk_io() {
     assert!((restored["retry_backoff_ms"] - 500.0).abs() < 1e-9);
     assert_eq!(session2.cooldown().current_cooldown(), 6);
 }
+
+#[test]
+fn l2_step_damping_scales_conservatively_within_bounds() {
+    assert!((l2_step_damping(None) - 1.0).abs() < 1e-9);
+
+    let cfg = KernelConfig::default().with_loop_preset(LoopPreset::MetaGuard);
+    let (mut session, dir) = new_isolated_session("phase3-damping", &cfg);
+    let d = session
+        .step_external(telemetry(1, 0.55, 0.20, None))
+        .expect("meta guard step");
+    let prior = d.l2_prior.as_ref().expect("l2 prior");
+    let factor = l2_step_damping(Some(prior));
+    assert!((0.25..=1.0).contains(&factor));
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
