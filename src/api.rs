@@ -23,8 +23,8 @@ use crate::l2::{L2MetaLayer, L2Result};
 use crate::memory::MemoryFacade;
 use crate::orchestrator::{CooldownTracker, OmegaOrchestrator, StepResult};
 use crate::persist::{
-    resolve_state_path, ExternalLoopState, KernelSnapshot, CURRENT_SCHEMA_VERSION,
-    DEFAULT_STATE_PATH, FileStateStore, StateStore,
+    resolve_state_path, ExternalLoopState, FileStateStore, KernelSnapshot, StateStore,
+    CURRENT_SCHEMA_VERSION, DEFAULT_STATE_PATH,
 };
 use crate::safety;
 use hashbrown::HashMap;
@@ -644,7 +644,7 @@ impl Kernel<MultiModalObserver, ConstrainedDecisionMaker, SandboxedExecutor> {
         kernel.custom_state_store = Some(store);
         Ok(kernel)
     }
-    
+
     #[cfg(feature = "toml")]
     pub fn from_config_path(config_path: impl AsRef<Path>) -> Result<Self> {
         let cfg = config_toml::KernelConfig::load(config_path)?;
@@ -2986,15 +2986,15 @@ where
         if let Some(prev) = self.last_external_step_id {
             if telemetry.step_id <= prev {
                 if !self.kernel.has_custom_state_store() {
-                let audit = AuditLog::beside_state(&self.kernel.state_path);
-                let _ = audit.append_with_privacy_and_max_bytes(
-                    AuditEvent::ExternalStepDuplicate {
-                        step_id: telemetry.step_id,
-                        last_step_id: prev,
-                    },
-                    self.kernel.redact_user_content,
-                    self.kernel.audit_max_bytes,
-                );
+                    let audit = AuditLog::beside_state(&self.kernel.state_path);
+                    let _ = audit.append_with_privacy_and_max_bytes(
+                        AuditEvent::ExternalStepDuplicate {
+                            step_id: telemetry.step_id,
+                            last_step_id: prev,
+                        },
+                        self.kernel.redact_user_content,
+                        self.kernel.audit_max_bytes,
+                    );
                 }
                 return Ok(ControlDirective {
                     step_id: telemetry.step_id,
@@ -3121,31 +3121,31 @@ where
             None
         };
         if !self.kernel.has_custom_state_store() {
-        let audit = AuditLog::beside_state(&self.kernel.state_path);
-        if let Some(ref ckpt_id) = rollback_to_checkpoint {
+            let audit = AuditLog::beside_state(&self.kernel.state_path);
+            if let Some(ref ckpt_id) = rollback_to_checkpoint {
+                let _ = audit.append_with_privacy_and_max_bytes(
+                    AuditEvent::ExternalRollback {
+                        step_id: telemetry.step_id,
+                        checkpoint_id: ckpt_id.clone(),
+                        consecutive_rollbacks: self.cooldown.consecutive_rollbacks(),
+                        next_cooldown: self.cooldown.current_cooldown(),
+                    },
+                    self.kernel.redact_user_content,
+                    self.kernel.audit_max_bytes,
+                );
+            }
             let _ = audit.append_with_privacy_and_max_bytes(
-                AuditEvent::ExternalRollback {
+                AuditEvent::ExternalStep {
                     step_id: telemetry.step_id,
-                    checkpoint_id: ckpt_id.clone(),
-                    consecutive_rollbacks: self.cooldown.consecutive_rollbacks(),
-                    next_cooldown: self.cooldown.current_cooldown(),
+                    prediction_error: telemetry.prediction_error,
+                    observed_risk: telemetry.observed_risk,
+                    l1_gate: format!("{l1_gate:?}"),
+                    keep_steady: rule_patch.is_none(),
+                    patch_id: rule_patch.as_ref().map(|p| p.patch_id.clone()),
                 },
                 self.kernel.redact_user_content,
                 self.kernel.audit_max_bytes,
             );
-        }
-        let _ = audit.append_with_privacy_and_max_bytes(
-            AuditEvent::ExternalStep {
-                step_id: telemetry.step_id,
-                prediction_error: telemetry.prediction_error,
-                observed_risk: telemetry.observed_risk,
-                l1_gate: format!("{l1_gate:?}"),
-                keep_steady: rule_patch.is_none(),
-                patch_id: rule_patch.as_ref().map(|p| p.patch_id.clone()),
-            },
-            self.kernel.redact_user_content,
-            self.kernel.audit_max_bytes,
-        );
         }
         self.kernel.external_loop_state = Some(ExternalLoopState {
             last_external_step_id: self.last_external_step_id,

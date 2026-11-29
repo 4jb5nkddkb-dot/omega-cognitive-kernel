@@ -649,8 +649,8 @@ fn open_with_memory_state_store_runs_closed_loop_with_zero_disk_io() {
         assert!(active["temperature"] < 0.7);
     }
 
-    let reopened = DefaultKernel::open_with_store(Box::new(Arc::clone(&store)))
-        .expect("reopen memory store");
+    let reopened =
+        DefaultKernel::open_with_store(Box::new(Arc::clone(&store))).expect("reopen memory store");
     let mut session2 = ClosedLoopSession::from_kernel(reopened, &cfg);
 
     let dup = session2
@@ -667,4 +667,3 @@ fn open_with_memory_state_store_runs_closed_loop_with_zero_disk_io() {
     assert!((restored["retry_backoff_ms"] - 500.0).abs() < 1e-9);
     assert_eq!(session2.cooldown().current_cooldown(), 6);
 }
-
