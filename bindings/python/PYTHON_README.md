@@ -30,7 +30,7 @@ kernel.rollback(checkpoint.id)
 kernel.save()
 ```
 
-`Kernel.open(path)` loads an existing state file or creates a new in-memory kernel at that path. Always use a dedicated state directory in applications and tests.
+`Kernel.open(path)` loads an existing state file or creates a new kernel at that path. `Kernel.in_memory()` instead stores kernel snapshots in an in-process `MemoryStateStore`; audit logs and explicit checkpoint files still use their existing file-backed paths. Always use a dedicated state directory with file-backed kernels.
 
 ### `ClosedLoopSession` Quick start
 
@@ -50,8 +50,8 @@ You can also pass the optional `policy_schema_json` parameter to `ClosedLoopSess
 
 ## Exposed API
 
-- `Kernel`: `new`, `with_state_path`, `open`, `from_config_path`, `step`, `run`, `status`, `save`, `snapshot_json`, `apply_snapshot_json`.
-- Safety and policy controls: `create_checkpoint`, `list_checkpoints`, `rollback`, `set_strategy_weight`, `set_l2_enabled`, `set_audit_max_bytes`.
+- `Kernel`: `new`, `with_state_path`, `in_memory`, `open`, `from_config_path`, `step`, `run`, `status`, `save`, `snapshot_json`, `apply_snapshot_json`.
+- Safety and policy controls: `create_checkpoint`, `list_checkpoints`, `rollback`, `set_strategy_weight`, `set_l2_enabled`, `set_audit_max_bytes`, `audit_max_bytes`, `redact_user_content`, `set_redact_user_content`, and `has_custom_state_store`.
 - Runtime settings: `autosave`, `auto_checkpoint_on_patch`, and `dump_trajectory` getters/setters; `trajectory_max_bytes()` / `set_trajectory_max_bytes()` control the default 64 MiB trajectory limit.
 - Observability: `replay_trajectory`, `AuditLog.beside_state`, `read_all`, `tail`, `poll_after`, `summarize`.
 - `CheckpointStore`: read persisted checkpoint metadata and snapshots.

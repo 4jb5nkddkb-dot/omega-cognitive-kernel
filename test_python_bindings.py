@@ -2,6 +2,7 @@
 
 import json
 import math
+from importlib.metadata import distribution
 from pathlib import Path
 
 import pytest
@@ -339,6 +340,34 @@ def test_closed_loop_session_presets_and_external_loop(state_path):
     assert active.get("checkpoint_uuid") is not None
     assert rolled.get("rollback_checkpoint_uuid") == active["checkpoint_uuid"]
     assert len(ok.CheckpointStore.beside_state(str(state_path)).list()) >= 1
+
+
+def test_in_memory_kernel_and_persistence_settings():
+    kernel = ok.Kernel.in_memory()
+
+    assert kernel.has_custom_state_store() is True
+    assert kernel.audit_max_bytes() == 64 * 1024 * 1024
+    assert kernel.redact_user_content() is False
+
+    kernel.set_audit_max_bytes(8192)
+    kernel.set_redact_user_content(True)
+    assert kernel.audit_max_bytes() == 8192
+    assert kernel.redact_user_content() is True
+    kernel.save()
+
+    file_backed = ok.Kernel.with_state_path("unused-state.json")
+    assert file_backed.has_custom_state_store() is False
+
+
+def test_pep561_typing_files_and_classifier_are_in_wheel():
+    package = distribution("omega-cognitive-kernel")
+    files = package.files or []
+    file_paths = {path.as_posix() for path in files}
+
+    assert "omega_cognitive_kernel_python/__init__.pyi" in file_paths
+    assert "omega_cognitive_kernel_python/py.typed" in file_paths
+    assert "Typing :: Typed" in (package.metadata.get_all("Classifier") or [])
+
 
 def test_closed_loop_session_policy_schema_and_rollback(state_path):
     bad_schema = {
