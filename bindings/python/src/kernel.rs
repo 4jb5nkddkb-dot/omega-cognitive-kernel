@@ -1,6 +1,7 @@
 use crate::error::{PyResult, PythonBindingError};
 use crate::types::{
-    CheckpointMeta, KernelStatus, RunReport, TrajectoryReplayRow, TrajectoryReplaySummary,
+    CheckpointMeta, KernelMetricsSnapshot as PyKernelMetricsSnapshot, KernelStatus, RunReport,
+    TrajectoryReplayRow, TrajectoryReplaySummary,
 };
 use omega_cognitive_kernel::api::{
     ClosedLoopKernel, ClosedLoopSession as CoreClosedLoopSession, ExternalOutcome, StepTelemetry,
@@ -149,10 +150,35 @@ impl Kernel {
         Ok(py_status)
     }
 
+    /// Return a read-only snapshot of the kernel's current operational metrics.
+    pub fn metrics_snapshot(&self) -> PyKernelMetricsSnapshot {
+        self.inner.metrics_snapshot().into()
+    }
+
     /// Save kernel state to disk
     pub fn save(&mut self) -> PyResult<()> {
         self.inner.save().map_err(PythonBindingError::Kernel)?;
         Ok(())
+    }
+
+    /// Return this kernel from a Python `with` statement.
+    pub fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// Save state when leaving a Python `with` statement.
+    ///
+    /// State is saved on both normal and exceptional exits. Returning `false`
+    /// preserves any exception from the managed block. This is a persistence
+    /// boundary; it does not close or invalidate the kernel.
+    pub fn __exit__(
+        &mut self,
+        _exc_type: Option<&Bound<'_, PyAny>>,
+        _exc_value: Option<&Bound<'_, PyAny>>,
+        _traceback: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<bool> {
+        self.save()?;
+        Ok(false)
     }
 
     /// Get snapshot as JSON string
