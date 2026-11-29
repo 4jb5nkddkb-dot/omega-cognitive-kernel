@@ -6,7 +6,10 @@
 - Add optional `sqlite` feature with `SqliteStateStore` for SQLite-backed state persistence (#181).
 - Add Python PEP 561 type stubs and in-memory backend support (#183).
 - Add Criterion microbenchmarks (`benches/core_bench.rs`) and complete non-test `unwrap()`/`expect()` audit (#180).
-
+- Add `KernelMetricsSnapshot` and structured observability support (#186).
+- Add `AsyncStateStore` and root re-exports with SQLite concurrency hardening (#188, #189).
+- Add Python `ClosedLoopSession` context manager support (#185).
+  
 ### Changed
 - Encapsulate `Kernel` fields behind accessors, implement `Debug`, and add `#[non_exhaustive]` to `TrajectoryReplaySummary` and `TrajectoryReplayRow` (#169, #170, #176).
 - Replace `chrono::DateTime` public exposure with `UtcTimestamp`, narrow internal `pub mod` surface, and add `doc_cfg` annotations (#171, #172).
@@ -14,7 +17,8 @@
 
 ### Correctness / safety
 - Harden SSRF guards, L2 gating, non-finite number handling, step saturation, audit shim clamping, and Python 3.10+ compatibility checks (#173–#179).
-
+- Add untrusted-input and `v0.10.0` snapshot compatibility tests plus `core_bench` CI smoke verification (#187).
+- Add Rust 1.74 `thumbv7em` bare-metal `no_std` CI gate and compilation/compatibility fixes (#190, #191).
 ## [0.11.0] - 2026-11-29
 
 ### Added

@@ -281,14 +281,32 @@ Continue 0.x API polishing: encapsulate remaining public `Kernel` fields, tighte
 Continue 0.x production-readiness polishing across structured observability, multi-session/async ergonomics, and fuzzing/regression compatibility verification.
 
 ### Planned Phases
-- [ ] **Phase 1 — Structured Observability & Diagnostics:** Standardize structured `tracing` spans and events across L0/L1/L2/orchestrator/persist, add read-only metrics snapshot export (such as `Kernel::metrics_snapshot()` for Prometheus/OpenTelemetry integration), and strengthen correlation IDs across audit and telemetry records.
-- [ ] **Phase 2 — Multi-Session & Async Ergonomics:** Provide an async persistence bridge for `StateStore`, expand `SqliteStateStore` concurrent multi-session, WAL contention, and crash-recovery tests, and improve Python context management (`with ClosedLoopSession`) and async integration ergonomics.
-- [ ] **Phase 3 — Fuzzing, Property Testing & Compatibility Matrix:** Expand property-based and fuzz testing for untrusted inputs (`PolicySchema` JSON, `WeightsPayload`, `KernelSnapshot` v6, `AuditLog` replay, `http_get` SSRF boundaries), add `core_bench` performance regression baseline checks to CI, and verify end-to-end upgrade compatibility from `v0.10.0` snapshots.
+- [x] **Phase 1 — Structured Observability & Diagnostics:** Standardize structured `tracing` spans and events across L0/L1/L2/orchestrator/persist, add read-only metrics snapshot export (such as `Kernel::metrics_snapshot()` for Prometheus/OpenTelemetry integration), and strengthen correlation IDs across audit and telemetry records. (#186)
+- [x] **Phase 2 — Multi-Session & Async Ergonomics:** Provide an async persistence bridge for `StateStore`, expand `SqliteStateStore` concurrent multi-session, WAL contention, and crash-recovery tests, and improve Python context management (`with ClosedLoopSession`) and async integration ergonomics. (#185, #188, #189)
+- [x] **Phase 3 — Fuzzing, Property Testing & Compatibility Matrix:** Expand property-based and fuzz testing for untrusted inputs (`PolicySchema` JSON, `WeightsPayload`, `KernelSnapshot` v6, `AuditLog` replay, `http_get` SSRF boundaries), add `core_bench` performance regression baseline checks to CI, and verify end-to-end upgrade compatibility from `v0.10.0` snapshots. (#187)
+- [x] **Embedded Gate Addition (Concurrent):** Rust 1.74 `thumbv7em` bare-metal `no_std` CI gate and compilation fixes (#190, #191).
 
 ### Exit Criteria
 - Structured `tracing` spans/events and `Kernel::metrics_snapshot()` expose correlated diagnostics across L0/L1/L2, orchestrator, and persistence.
 - `StateStore` async bridging, `SqliteStateStore` WAL/crash-recovery tests, and Python `with ClosedLoopSession` context management pass CI cleanly.
 - Fuzzing/property suites, `core_bench` CI regression checks, and `v0.10.0` snapshot upgrade compatibility pass without regressions.
+
+## v0.14.0 — Embedded/WASM Parity, Python/CLI Ergonomics & Soak Hardening
+
+**Prerequisite:** `v0.13.0` 0.x observability, async/session ergonomics, fuzzing/compatibility matrix, and `thumbv7em` bare-metal `no_std` gate complete on `main`.
+
+### Goal
+Continue 0.x polishing across embedded/WASM target parity, Python/CLI feature parity, operational metrics export, and deterministic long-running soak verification.
+
+### Planned Phases
+- [ ] **Phase 1 — Embedded no_std & WASM Parity:** Add `wasm32-unknown-unknown` build and smoke verification alongside `thumbv7em` in CI, audit bounded-memory paths across L0/L1/L2 under `no_std`, and add an embedded/WASM integration guide.
+- [ ] **Phase 2 — Python & CLI Feature Parity:** Expose `Kernel.metrics_snapshot()` and `Kernel` context manager (`__enter__`/`__exit__`) in `bindings/python/` and `.pyi` stubs, add optional `sqlite` storage backend support to the CLI (e.g., `--store sqlite://<path>`, gated by the `sqlite` feature), and sync examples.
+- [ ] **Phase 3 — Operational Metrics Export & Long-Running Soak Tests:** Provide a zero-external-dependency Prometheus text export helper (`to_prometheus_text()`) on `KernelMetricsSnapshot`, and add multi-thousand-step deterministic soak tests verifying bounded memory/audit/trajectory rotation, drift-free repeated L1/L2 switching, and `SqliteStateStore` restart consistency.
+
+### Exit Criteria
+- `thumbv7em` `no_std` and `wasm32-unknown-unknown` CI checks pass with documented bounded-memory guarantees and integration guidance.
+- Python bindings (`.pyi` + runtime) expose `Kernel.metrics_snapshot()` and `Kernel` context manager, and CLI supports feature-gated `sqlite://<path>` storage with updated examples.
+- `KernelMetricsSnapshot::to_prometheus_text()` and deterministic multi-thousand-step soak tests pass CI without memory/rotation drift or persistence inconsistency.
 
 ## Cross-cutting backlog
 
