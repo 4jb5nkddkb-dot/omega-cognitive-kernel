@@ -26,6 +26,9 @@ use std::time::Duration;
 
 const DEFAULT_PORT: u16 = 8787;
 const CLIENT_READ_TIMEOUT: Duration = Duration::from_millis(250);
+const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_AUDIT_TAIL_ROWS: usize = 100;
+const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024;
 
 fn main() -> Result<()> {
     let state = resolve_state_path()?;
@@ -60,6 +63,10 @@ fn main() -> Result<()> {
 fn handle_connection(mut stream: TcpStream, state: &Path, audit: &AuditLog) {
     if let Err(e) = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT)) {
         eprintln!("set read timeout error: {e}");
+        return;
+    }
+    if let Err(e) = stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT)) {
+        eprintln!("set write timeout error: {e}");
         return;
     }
 
@@ -99,9 +106,11 @@ fn handle_connection(mut stream: TcpStream, state: &Path, audit: &AuditLog) {
             }
         }
         ("GET", p) if p.starts_with("/audit/tail") => {
-            let n = query_param(p, "n")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(20);
+            let n = cap_audit_tail_rows(
+                query_param(p, "n")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(20),
+            );
             match audit.tail(n) {
                 Ok(rows) => match serde_json::to_string_pretty(&rows) {
                     Ok(j) => (200, "application/json", j),
@@ -118,13 +127,39 @@ fn handle_connection(mut stream: TcpStream, state: &Path, audit: &AuditLog) {
         ),
         _ => (404, "text/plain", "not found\n".into()),
     };
+    let (status, content_type, body) = enforce_response_body_limit(status, content_type, body);
 
     let resp = format!(
         "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         reason(status),
         body.len(),
     );
-    let _ = stream.write_all(resp.as_bytes());
+    if let Err(e) = stream.write_all(resp.as_bytes()) {
+        eprintln!("write response error: {e}");
+    }
+}
+
+fn enforce_response_body_limit(
+    status: u16,
+    content_type: &'static str,
+    body: String,
+) -> (u16, &'static str, String) {
+    if body.len() <= MAX_RESPONSE_BODY_BYTES {
+        (status, content_type, body)
+    } else {
+        (
+            413,
+            "text/plain",
+            format!(
+                "response exceeds the {} byte limit\n",
+                MAX_RESPONSE_BODY_BYTES
+            ),
+        )
+    }
+}
+
+fn cap_audit_tail_rows(requested: usize) -> usize {
+    requested.min(MAX_AUDIT_TAIL_ROWS)
 }
 
 fn load_status(state: &Path) -> std::result::Result<String, String> {
@@ -175,6 +210,7 @@ fn reason(code: u16) -> &'static str {
     match code {
         200 => "OK",
         404 => "Not Found",
+        413 => "Payload Too Large",
         500 => "Internal Server Error",
         _ => "OK",
     }
@@ -242,5 +278,24 @@ mod tests {
             response.ends_with(r#"{"ok":true,"service":"omega-audit-shim"}"#),
             "{response}"
         );
+    }
+
+    #[test]
+    fn oversized_audit_tail_request_is_capped() {
+        let requested = usize::MAX;
+        assert_eq!(cap_audit_tail_rows(requested), MAX_AUDIT_TAIL_ROWS);
+        assert_eq!(cap_audit_tail_rows(20), 20);
+    }
+
+    #[test]
+    fn oversized_response_is_rejected_without_partial_json() {
+        let body = "x".repeat(MAX_RESPONSE_BODY_BYTES + 1);
+        let (status, content_type, response_body) =
+            enforce_response_body_limit(200, "application/json", body);
+
+        assert_eq!(status, 413);
+        assert_eq!(content_type, "text/plain");
+        assert!(response_body.len() <= MAX_RESPONSE_BODY_BYTES);
+        assert!(response_body.contains("response exceeds"));
     }
 }
