@@ -22,6 +22,9 @@ const PRIORITY_DECAY_ON_SAMPLE: f64 = 0.92;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Case {
+    /// Stable identity within a case memory; used to update the exact sampled entry.
+    #[serde(default)]
+    pub sequence: u64,
     pub summary: String,
     pub goal: String,
     pub error_mean: f64,
@@ -49,6 +52,7 @@ pub struct CaseMemory {
     /// Running sum of priorities for O(1) normalization hints (recomputed on structural change).
     priority_sum: f64,
     sample_counter: core::cell::Cell<u32>,
+    next_sequence: u64,
 }
 
 impl CaseMemory {
@@ -58,6 +62,7 @@ impl CaseMemory {
             capacity: capacity.max(1),
             priority_sum: 0.0,
             sample_counter: core::cell::Cell::new(0),
+            next_sequence: 0,
         }
     }
 
@@ -113,6 +118,7 @@ impl CaseMemory {
         );
 
         let case = Case {
+            sequence: self.next_sequence,
             summary,
             goal: traj
                 .meta
@@ -125,6 +131,7 @@ impl CaseMemory {
             timestamp: chrono::DateTime::<Utc>::UNIX_EPOCH,
             priority,
         };
+        self.next_sequence = self.next_sequence.wrapping_add(1);
 
         if self.cases.len() >= self.capacity {
             // Evict lowest priority (PER buffer management), not FIFO.
@@ -210,12 +217,8 @@ impl CaseMemory {
         let mut weights = Vec::with_capacity(sampled.len());
 
         for s in &sampled {
-            // Match by timestamp + error (stable enough for in-memory buffer).
-            if let Some(slot) = self
-                .cases
-                .iter_mut()
-                .find(|c| c.timestamp == s.timestamp && (c.error_mean - s.error_mean).abs() < 1e-12)
-            {
+            // Match by explicit identity: timestamps and errors can legitimately collide.
+            if let Some(slot) = self.cases.iter_mut().find(|c| c.sequence == s.sequence) {
                 let p = slot.priority.max(PRIORITY_EPS);
                 let prob = p / sum;
                 let w = 1.0 / (n * prob.max(1e-12));
@@ -250,7 +253,24 @@ impl CaseMemory {
 
     pub fn restore(cases: Vec<Case>, capacity: usize) -> Self {
         let mut mem = Self::new(capacity);
+        let mut next_sequence = 0u64;
         for mut c in cases {
+            if c.sequence == 0
+                || mem
+                    .cases
+                    .iter()
+                    .any(|existing| existing.sequence == c.sequence)
+            {
+                while mem
+                    .cases
+                    .iter()
+                    .any(|existing| existing.sequence == next_sequence)
+                {
+                    next_sequence = next_sequence.wrapping_add(1);
+                }
+                c.sequence = next_sequence;
+            }
+            next_sequence = next_sequence.max(c.sequence.wrapping_add(1));
             if c.priority <= 0.0 || !c.priority.is_finite() {
                 c.priority = Case::priority_from_error(c.error_mean);
             }
@@ -261,6 +281,7 @@ impl CaseMemory {
             }
             mem.cases.push_back(c);
         }
+        mem.next_sequence = next_sequence;
         mem.recompute_sum();
         mem
     }
@@ -360,6 +381,7 @@ mod tests {
     #[test]
     fn restore_backfills_priority() {
         let c = Case {
+            sequence: 0,
             summary: "x".into(),
             goal: "g".into(),
             error_mean: 0.5,
@@ -368,6 +390,28 @@ mod tests {
         };
         let mem = CaseMemory::restore(vec![c], 8);
         assert!(mem.cases[0].priority > 0.0);
+    }
+
+    #[test]
+    fn decays_each_sampled_case_once_when_timestamps_and_errors_collide() {
+        let mut mem = CaseMemory::new(4);
+        mem.add(&sample_traj("same-a", 0.5));
+        mem.add(&sample_traj("same-b", 0.5));
+
+        assert_eq!(mem.cases[0].timestamp, mem.cases[1].timestamp);
+        assert_eq!(mem.cases[0].timestamp, chrono::DateTime::<Utc>::UNIX_EPOCH);
+        assert_eq!(mem.cases[0].error_mean, mem.cases[1].error_mean);
+        assert_ne!(mem.cases[0].sequence, mem.cases[1].sequence);
+
+        let initial = mem.cases[0].priority;
+        let _ = mem.retrieve_with_is_weights("", 2);
+        for case in &mem.cases {
+            assert!((case.priority - initial * PRIORITY_DECAY_ON_SAMPLE).abs() < 1e-12);
+        }
+        let _ = mem.retrieve_with_is_weights("", 2);
+        for case in &mem.cases {
+            assert!((case.priority - initial * PRIORITY_DECAY_ON_SAMPLE.powi(2)).abs() < 1e-12);
+        }
     }
 
     #[test]
