@@ -10,9 +10,14 @@ use crate::types::{CognitivePatch, MetaMetrics, RuleEffect};
 use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_STATE_PATH: &str = ".omega/state.json";
+/// Maximum serialized snapshot accepted by file and string loaders.
+pub const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum number of entries in each persisted collection.
+pub const MAX_SNAPSHOT_COLLECTION_ITEMS: usize = 1_000_000;
 
 /// Current on-disk schema. Bump only with a migration path.
 pub const CURRENT_SCHEMA_VERSION: u32 = 6;
@@ -349,10 +354,18 @@ impl KernelSnapshot {
     }
 
     pub fn load_from(path: &Path) -> Result<Self> {
-        let data = fs::read_to_string(path).map_err(|e| OmegaError::Persist(e.to_string()))?;
-        let snap: Self =
-            serde_json::from_str(&data).map_err(|e| OmegaError::Persist(e.to_string()))?;
-        snap.migrate()
+        let mut file = fs::File::open(path).map_err(|e| OmegaError::Persist(e.to_string()))?;
+        let mut data = String::new();
+        file.by_ref()
+            .take(MAX_SNAPSHOT_BYTES + 1)
+            .read_to_string(&mut data)
+            .map_err(|e| OmegaError::Persist(e.to_string()))?;
+        if data.len() as u64 > MAX_SNAPSHOT_BYTES {
+            return Err(OmegaError::Persist(format!(
+                "snapshot byte limit exceeded: maximum {MAX_SNAPSHOT_BYTES} bytes"
+            )));
+        }
+        Self::from_json(&data)
     }
 
     pub fn to_json(&self) -> Result<String> {
@@ -360,8 +373,30 @@ impl KernelSnapshot {
     }
 
     pub fn from_json(json: &str) -> Result<Self> {
+        if json.len() as u64 > MAX_SNAPSHOT_BYTES {
+            return Err(OmegaError::Persist(format!(
+                "snapshot byte limit exceeded: maximum {MAX_SNAPSHOT_BYTES} bytes"
+            )));
+        }
         let snap: Self =
             serde_json::from_str(json).map_err(|e| OmegaError::Persist(e.to_string()))?;
+        let collection_sizes = [
+            snap.cases.len(),
+            snap.strategies.len(),
+            snap.biases.len(),
+            snap.constraints.len(),
+            snap.active_modules.len(),
+            snap.patch_history.len(),
+            snap.l2_detector_history.len(),
+        ];
+        if collection_sizes
+            .into_iter()
+            .any(|size| size > MAX_SNAPSHOT_COLLECTION_ITEMS)
+        {
+            return Err(OmegaError::Persist(format!(
+                "snapshot collection item limit exceeded: maximum {MAX_SNAPSHOT_COLLECTION_ITEMS}"
+            )));
+        }
         snap.migrate()
     }
 }
@@ -468,6 +503,14 @@ mod tests {
         assert!(!snapshot.self_modify_enabled);
     }
 
+    #[test]
+    fn snapshot_json_rejects_input_over_byte_limit() {
+        let oversized = " ".repeat(MAX_SNAPSHOT_BYTES as usize + 1);
+        let err = KernelSnapshot::from_json(&oversized)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("snapshot byte limit exceeded"), "{err}");
+    }
     #[test]
     fn roundtrip_snapshot_file() {
         let path = temp_dir().join(format!("omega-s2-{}.json", crate::new_uuid()));
