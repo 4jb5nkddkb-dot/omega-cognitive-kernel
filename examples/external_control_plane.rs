@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 signal_window: vec![0.60],
                 last_outcome: None,
             })
-            .map_err(Box::<dyn std::error::Error>::from)?;
+            ?;
         println!(
             "Process A -> gate={:?} patch={:?}",
             d1.l1_gate, d1.rule_patch
@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             signal_window: vec![0.65],
             last_outcome: Some(ExternalOutcome::Degraded),
         })
-        .map_err(Box::<dyn std::error::Error>::from)?;
+        ?;
     println!(
         "Process B -> gate={:?} rollback={:?} cooldown={}",
         d2.l1_gate,
