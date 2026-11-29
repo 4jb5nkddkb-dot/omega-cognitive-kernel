@@ -3009,19 +3009,25 @@ where
             )));
         }
 
+        // Custom StateStore implementations persist snapshots only; they do not
+        // provide durable audit/checkpoint storage. Fail before mutating the loop.
+        if self.kernel.has_custom_state_store() {
+            return Err(OmegaError::Config(String::from(
+                "external telemetry requires file-backed audit and checkpoint storage; custom StateStore is unsupported",
+            )));
+        }
+
         if let Some(prev) = self.last_external_step_id {
             if telemetry.step_id <= prev {
-                if !self.kernel.has_custom_state_store() {
-                    let audit = AuditLog::beside_state(&self.kernel.state_path);
-                    let _ = audit.append_with_privacy_and_max_bytes(
-                        AuditEvent::ExternalStepDuplicate {
-                            step_id: telemetry.step_id,
-                            last_step_id: prev,
-                        },
-                        self.kernel.redact_user_content,
-                        self.kernel.audit_max_bytes,
-                    );
-                }
+                let audit = AuditLog::beside_state(&self.kernel.state_path);
+                audit.append_with_privacy_and_max_bytes(
+                    AuditEvent::ExternalStepDuplicate {
+                        step_id: telemetry.step_id,
+                        last_step_id: prev,
+                    },
+                    self.kernel.redact_user_content,
+                    self.kernel.audit_max_bytes,
+                )?;
                 return Ok(ControlDirective {
                     step_id: telemetry.step_id,
                     l1_gate: resolve_l1_gate(self.switches, false, self.shadow_mode),
@@ -3088,14 +3094,12 @@ where
                 self.cooldown.mark_patched();
                 self.last_checkpoint_id = Some(format!("ckpt-{}", telemetry.step_id));
                 if self.kernel.autosave && self.kernel.auto_checkpoint_on_patch {
-                    if let Ok(meta) = self
+                    let meta = self
                         .kernel
-                        .checkpoint(&format!("external-step-{}", telemetry.step_id))
-                    {
-                        let id_str = meta.id.to_string();
-                        created_checkpoint_uuid = Some(id_str.clone());
-                        self.last_checkpoint_uuid = Some(id_str);
-                    }
+                        .checkpoint(&format!("external-step-{}", telemetry.step_id))?;
+                    let id_str = meta.id.to_string();
+                    created_checkpoint_uuid = Some(id_str.clone());
+                    self.last_checkpoint_uuid = Some(id_str);
                 }
             }
             let param_updates = if let Some(ref schema) = self.policy_schema {
@@ -3147,33 +3151,31 @@ where
         } else {
             None
         };
-        if !self.kernel.has_custom_state_store() {
-            let audit = AuditLog::beside_state(&self.kernel.state_path);
-            if let Some(ref ckpt_id) = rollback_to_checkpoint {
-                let _ = audit.append_with_privacy_and_max_bytes(
-                    AuditEvent::ExternalRollback {
-                        step_id: telemetry.step_id,
-                        checkpoint_id: ckpt_id.clone(),
-                        consecutive_rollbacks: self.cooldown.consecutive_rollbacks(),
-                        next_cooldown: self.cooldown.current_cooldown(),
-                    },
-                    self.kernel.redact_user_content,
-                    self.kernel.audit_max_bytes,
-                );
-            }
-            let _ = audit.append_with_privacy_and_max_bytes(
-                AuditEvent::ExternalStep {
+        let audit = AuditLog::beside_state(&self.kernel.state_path);
+        if let Some(ref ckpt_id) = rollback_to_checkpoint {
+            audit.append_with_privacy_and_max_bytes(
+                AuditEvent::ExternalRollback {
                     step_id: telemetry.step_id,
-                    prediction_error: telemetry.prediction_error,
-                    observed_risk: telemetry.observed_risk,
-                    l1_gate: format!("{l1_gate:?}"),
-                    keep_steady: rule_patch.is_none(),
-                    patch_id: rule_patch.as_ref().map(|p| p.patch_id.clone()),
+                    checkpoint_id: ckpt_id.clone(),
+                    consecutive_rollbacks: self.cooldown.consecutive_rollbacks(),
+                    next_cooldown: self.cooldown.current_cooldown(),
                 },
                 self.kernel.redact_user_content,
                 self.kernel.audit_max_bytes,
-            );
+            )?;
         }
+        audit.append_with_privacy_and_max_bytes(
+            AuditEvent::ExternalStep {
+                step_id: telemetry.step_id,
+                prediction_error: telemetry.prediction_error,
+                observed_risk: telemetry.observed_risk,
+                l1_gate: format!("{l1_gate:?}"),
+                keep_steady: rule_patch.is_none(),
+                patch_id: rule_patch.as_ref().map(|p| p.patch_id.clone()),
+            },
+            self.kernel.redact_user_content,
+            self.kernel.audit_max_bytes,
+        )?;
         self.kernel.external_loop_state = Some(ExternalLoopState {
             last_external_step_id: self.last_external_step_id,
             cooldown: self.cooldown.clone(),

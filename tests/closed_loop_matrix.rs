@@ -9,7 +9,7 @@ use omega_cognitive_kernel::config::{
     PatchDirection, PolicySchema,
 };
 use omega_cognitive_kernel::orchestrator::CooldownTracker;
-use omega_cognitive_kernel::persist::MemoryStateStore;
+use omega_cognitive_kernel::persist::{MemoryStateStore, StateStore};
 use std::sync::Arc;
 
 fn new_isolated_session(
@@ -610,62 +610,20 @@ fn policy_schema_bounded_updates_and_cross_restart_rollback() {
 }
 
 #[test]
-fn open_with_memory_state_store_runs_closed_loop_with_zero_disk_io() {
+fn custom_memory_state_store_rejects_external_loop_without_audit_backend() {
     let store = Arc::new(MemoryStateStore::new());
-    let schema = PolicySchema {
-        params: vec![
-            ParameterSpec {
-                name: String::from("temperature"),
-                min: 0.1,
-                max: 0.9,
-                initial: 0.7,
-                max_step: 0.2,
-                direction: PatchDirection::DecreaseOnError,
-            },
-            ParameterSpec {
-                name: String::from("retry_backoff_ms"),
-                min: 200.0,
-                max: 5000.0,
-                initial: 500.0,
-                max_step: 800.0,
-                direction: PatchDirection::IncreaseOnError,
-            },
-        ],
-    };
-    let cfg = KernelConfig::default()
-        .with_loop_preset(LoopPreset::ControlPlane)
-        .with_policy_schema(schema);
+    let kernel =
+        DefaultKernel::open_with_store(Box::new(Arc::clone(&store))).expect("open memory store");
+    let cfg = KernelConfig::default().with_loop_preset(LoopPreset::ControlPlane);
+    let mut session = ClosedLoopSession::from_kernel(kernel, &cfg);
 
-    {
-        let kernel = DefaultKernel::open_with_store(Box::new(Arc::clone(&store)))
-            .expect("open memory store");
-        assert!(kernel.has_custom_state_store());
-        let mut session = ClosedLoopSession::from_kernel(kernel, &cfg);
-        let d1 = session
-            .step_external(telemetry(1, 0.75, 0.20, None))
-            .expect("memory step 1");
-        assert!(d1.rule_patch.is_some());
-        let active = d1.active_params.expect("active params");
-        assert!(active["temperature"] < 0.7);
-    }
-
-    let reopened =
-        DefaultKernel::open_with_store(Box::new(Arc::clone(&store))).expect("reopen memory store");
-    let mut session2 = ClosedLoopSession::from_kernel(reopened, &cfg);
-
-    let dup = session2
-        .step_external(telemetry(1, 0.80, 0.10, None))
-        .expect("duplicate idempotent");
-    assert!(dup.keep_steady);
-    assert!(dup.rule_patch.is_none());
-
-    let rolled = session2
-        .step_external(telemetry(2, 0.80, 0.20, Some(ExternalOutcome::Degraded)))
-        .expect("rollback from memory store");
-    let restored = rolled.active_params.expect("restored params");
-    assert!((restored["temperature"] - 0.7).abs() < 1e-9);
-    assert!((restored["retry_backoff_ms"] - 500.0).abs() < 1e-9);
-    assert_eq!(session2.cooldown().current_cooldown(), 6);
+    let error = session
+        .step_external(telemetry(1, 0.75, 0.20, None))
+        .expect_err("snapshot-only store cannot claim external audit/checkpoint persistence");
+    assert!(error
+        .to_string()
+        .contains("custom StateStore is unsupported"));
+    assert!(store.load_snapshot().expect("read memory store").is_none());
 }
 
 #[test]
@@ -682,4 +640,49 @@ fn l2_step_damping_scales_conservatively_within_bounds() {
     assert!((0.25..=1.0).contains(&factor));
 
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn external_step_returns_audit_append_failure() {
+    let root = std::env::temp_dir().join(format!(
+        "omega-audit-failure-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).expect("create temp dir");
+    let blocker = root.join("not-a-directory");
+    std::fs::write(&blocker, "file blocks audit parent").expect("create blocker");
+    let mut kernel = DefaultKernel::with_state_path(blocker.join("state.json"));
+    kernel.autosave = false;
+    kernel.dump_trajectory = false;
+    let cfg = KernelConfig::default().with_loop_preset(LoopPreset::HotPatcher);
+    let mut session = ClosedLoopSession::from_kernel(kernel, &cfg);
+
+    let result = session.step_external(telemetry(1, 0.1, 0.1, None));
+    assert!(
+        result.is_err(),
+        "an unaudited step must never be reported successful"
+    );
+    let _error = result.expect_err("audit append must fail");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn external_loop_rejects_snapshot_only_custom_store_before_step() {
+    let store = Arc::new(MemoryStateStore::new());
+    let kernel =
+        DefaultKernel::open_with_store(Box::new(Arc::clone(&store))).expect("open memory store");
+    let cfg = KernelConfig::default().with_loop_preset(LoopPreset::HotPatcher);
+    let mut session = ClosedLoopSession::from_kernel(kernel, &cfg);
+
+    let error = session
+        .step_external(telemetry(1, 0.1, 0.1, None))
+        .expect_err("snapshot-only store must not claim audit/checkpoint persistence");
+    assert!(error
+        .to_string()
+        .contains("custom StateStore is unsupported"));
+    assert!(store.load_snapshot().expect("read memory store").is_none());
 }
