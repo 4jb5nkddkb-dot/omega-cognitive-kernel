@@ -20,7 +20,6 @@ pub fn now_utc() -> crate::types::UtcTimestamp {
     crate::types::UtcTimestamp::now()
 }
 
-
 #[cfg(feature = "std")]
 pub fn now_utc_string() -> alloc::string::String {
     now_utc().to_rfc3339()

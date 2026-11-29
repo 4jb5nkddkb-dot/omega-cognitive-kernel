@@ -10,35 +10,35 @@ use uuid::Uuid;
 pub struct UtcTimestamp(chrono::DateTime<chrono::Utc>);
 
 impl UtcTimestamp {
-pub const UNIX_EPOCH: Self = Self(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH);
+    pub const UNIX_EPOCH: Self = Self(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH);
 
-#[cfg(feature = "std")]
-pub fn now() -> Self {
-Self(chrono::Utc::now())
-}
+    #[cfg(feature = "std")]
+    pub fn now() -> Self {
+        Self(chrono::Utc::now())
+    }
 
-#[cfg(not(feature = "std"))]
-pub fn now() -> Self {
-Self::UNIX_EPOCH
-}
+    #[cfg(not(feature = "std"))]
+    pub fn now() -> Self {
+        Self::UNIX_EPOCH
+    }
 
-pub fn to_rfc3339(&self) -> alloc::string::String {
-self.0.to_rfc3339()
-}
+    pub fn to_rfc3339(&self) -> alloc::string::String {
+        self.0.to_rfc3339()
+    }
 
-pub fn from_rfc3339(s: &str) -> Result<Self, alloc::string::String> {
-chrono::DateTime::parse_from_rfc3339(s)
-.map(|dt| Self(dt.with_timezone(&chrono::Utc)))
-.map_err(|e| alloc::format!("{}", e))
-}
+    pub fn from_rfc3339(s: &str) -> Result<Self, alloc::string::String> {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .map(|dt| Self(dt.with_timezone(&chrono::Utc)))
+            .map_err(|e| alloc::format!("{}", e))
+    }
 
-pub fn timestamp(&self) -> i64 {
-self.0.timestamp()
-}
+    pub fn timestamp(&self) -> i64 {
+        self.0.timestamp()
+    }
 
-pub fn timestamp_millis(&self) -> i64 {
-self.0.timestamp_millis()
-}
+    pub fn timestamp_millis(&self) -> i64 {
+        self.0.timestamp_millis()
+    }
 }
 impl Default for UtcTimestamp {
     fn default() -> Self {
@@ -48,7 +48,9 @@ impl Default for UtcTimestamp {
 
 impl core::fmt::Debug for UtcTimestamp {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_tuple("UtcTimestamp").field(&self.to_rfc3339()).finish()
+        f.debug_tuple("UtcTimestamp")
+            .field(&self.to_rfc3339())
+            .finish()
     }
 }
 
@@ -57,8 +59,6 @@ impl core::fmt::Display for UtcTimestamp {
         write!(f, "{}", self.to_rfc3339())
     }
 }
-
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Modality {
@@ -366,7 +366,7 @@ pub struct CognitivePatch {
     pub target_module: String,
     pub expected_effect: String,
     pub risk_level: f64,
-    pub created_at:UtcTimestamp ,
+    pub created_at: UtcTimestamp,
     pub effect: RuleEffect,
 }
 
