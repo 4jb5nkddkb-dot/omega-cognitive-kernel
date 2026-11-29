@@ -7,7 +7,10 @@ use omega_cognitive_kernel::Kernel;
 use rusqlite::Connection;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
+use std::time::Duration;
+
+const TEST_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn test_database_path(label: &str) -> (PathBuf, PathBuf) {
     let directory = std::env::temp_dir().join(format!(
@@ -17,6 +20,19 @@ fn test_database_path(label: &str) -> (PathBuf, PathBuf) {
     ));
     fs::create_dir_all(&directory).expect("create temporary test directory");
     (directory.clone(), directory.join("state.sqlite"))
+}
+
+fn open_store(path: &Path) -> SqliteStateStore {
+    SqliteStateStore::open_with_busy_timeout(path, TEST_BUSY_TIMEOUT)
+        .expect("open SQLite store with explicit busy timeout")
+}
+
+fn open_connection(path: &Path) -> Connection {
+    let connection = Connection::open(path).expect("open SQLite connection");
+    connection
+        .busy_timeout(TEST_BUSY_TIMEOUT)
+        .expect("configure explicit SQLite busy timeout");
+    connection
 }
 
 fn remove_test_directory(directory: &Path) {
@@ -38,10 +54,8 @@ fn file_store_integrates_kernel_restart_and_rolls_back_failed_write() {
     assert_send_sync::<SqliteStateStore>();
 
     let (directory, path) = test_database_path("file-roundtrip");
-    let mut kernel = Kernel::open_with_store(Box::new(
-        SqliteStateStore::open(&path).expect("open file-backed store"),
-    ))
-    .expect("open kernel with SQLite store");
+    let mut kernel = Kernel::open_with_store(Box::new(open_store(&path)))
+        .expect("open kernel with SQLite store");
     kernel.set_autosave(false);
     kernel
         .run("persist this kernel state", 3)
@@ -49,7 +63,7 @@ fn file_store_integrates_kernel_restart_and_rolls_back_failed_write() {
     kernel.save().expect("save SQLite snapshot");
     let persisted_before_failure = kernel.snapshot();
 
-    let connection = Connection::open(&path).expect("open database to verify metadata");
+    let connection = open_connection(&path);
     let journal_mode: String = connection
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .expect("read journal mode");
@@ -65,7 +79,7 @@ fn file_store_integrates_kernel_restart_and_rolls_back_failed_write() {
     assert!(omega_cognitive_kernel::UtcTimestamp::from_rfc3339(&updated_at).is_ok());
     drop(connection);
 
-    let connection = Connection::open(&path).expect("open database to install failure trigger");
+    let connection = open_connection(&path);
     connection
         .execute_batch(
             "CREATE TRIGGER reject_state_update
@@ -83,10 +97,8 @@ fn file_store_integrates_kernel_restart_and_rolls_back_failed_write() {
     assert!(kernel.save().is_err(), "trigger must reject the write");
     drop(kernel);
 
-    let reopened = Kernel::open_with_store(Box::new(
-        SqliteStateStore::open(&path).expect("reopen file-backed store"),
-    ))
-    .expect("restart kernel from SQLite snapshot");
+    let reopened = Kernel::open_with_store(Box::new(open_store(&path)))
+        .expect("restart kernel from SQLite snapshot");
     let persisted_after_failure = reopened.snapshot();
     assert_eq!(
         serde_json::to_value(&persisted_after_failure).expect("serialize restored snapshot"),
@@ -99,7 +111,10 @@ fn file_store_integrates_kernel_restart_and_rolls_back_failed_write() {
 
 #[test]
 fn in_memory_store_completes_kernel_save_and_reopen_cycle() {
-    let store = Arc::new(SqliteStateStore::open_in_memory().expect("open in-memory SQLite"));
+    let store = Arc::new(
+        SqliteStateStore::open_in_memory_with_busy_timeout(TEST_BUSY_TIMEOUT)
+            .expect("open in-memory SQLite with explicit busy timeout"),
+    );
     assert!(store.load_snapshot().expect("read empty store").is_none());
 
     let mut kernel = Kernel::open_with_store(Box::new(Arc::clone(&store)))
@@ -123,11 +138,11 @@ fn in_memory_store_completes_kernel_save_and_reopen_cycle() {
 #[test]
 fn corrupted_payload_and_invalid_schema_versions_fail_closed() {
     let (directory, path) = test_database_path("invalid-state");
-    let store = SqliteStateStore::open(&path).expect("open file-backed store");
+    let store = open_store(&path);
     store
         .save_snapshot(&KernelSnapshot::default())
         .expect("seed database");
-    let connection = Connection::open(&path).expect("open database for corruption cases");
+    let connection = open_connection(&path);
 
     connection
         .execute(
@@ -168,6 +183,187 @@ fn corrupted_payload_and_invalid_schema_versions_fail_closed() {
     );
 
     drop(connection);
+    drop(store);
+    remove_test_directory(&directory);
+}
+
+#[test]
+fn concurrent_sessions_replace_whole_snapshots_with_barrier_synchronization() {
+    const SESSION_COUNT: usize = 8;
+
+    let (directory, path) = test_database_path("concurrent-sessions");
+    let stores: Vec<_> = (0..SESSION_COUNT).map(|_| open_store(&path)).collect();
+    let barrier = Arc::new(Barrier::new(SESSION_COUNT + 1));
+    let workers: Vec<_> = stores
+        .into_iter()
+        .enumerate()
+        .map(|(index, store)| {
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let step = index as u64 + 1;
+                let mut snapshot = KernelSnapshot::default();
+                snapshot.total_steps = step;
+                snapshot
+                    .constraints
+                    .insert("writer_marker".into(), step as f64);
+                barrier.wait();
+                store
+                    .save_snapshot(&snapshot)
+                    .expect("concurrent SQLite snapshot replacement should succeed");
+                step
+            })
+        })
+        .collect();
+
+    barrier.wait();
+    for worker in workers {
+        assert!(worker.join().expect("writer thread should not panic") > 0);
+    }
+
+    let reopened = open_store(&path);
+    let snapshot = reopened
+        .load_snapshot()
+        .expect("read final concurrent snapshot")
+        .expect("one writer must commit a snapshot");
+    let marker = snapshot
+        .constraints
+        .get("writer_marker")
+        .expect("committed snapshot marker should exist");
+    assert_eq!(*marker as u64, snapshot.total_steps);
+    assert!((1..=SESSION_COUNT as u64).contains(&snapshot.total_steps));
+
+    drop(reopened);
+    remove_test_directory(&directory);
+}
+
+#[test]
+fn wal_reader_can_read_last_commit_while_another_session_holds_writer_lock() {
+    let (directory, path) = test_database_path("wal-reader-writer");
+    let store = open_store(&path);
+    let mut initial = KernelSnapshot::default();
+    initial.total_steps = 17;
+    store
+        .save_snapshot(&initial)
+        .expect("seed committed snapshot");
+
+    let writer = open_connection(&path);
+    writer
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("acquire deterministic WAL writer reservation");
+
+    let visible = store
+        .load_snapshot()
+        .expect("WAL reader should not block behind an uncommitted writer")
+        .expect("previous commit should remain readable");
+    assert_eq!(visible.total_steps, 17);
+
+    writer
+        .execute_batch("ROLLBACK;")
+        .expect("release writer reservation");
+    drop(writer);
+    drop(store);
+    remove_test_directory(&directory);
+}
+
+#[test]
+fn zero_busy_timeout_fails_deterministically_when_another_session_holds_write_lock() {
+    let (directory, path) = test_database_path("zero-busy-timeout");
+    let store = SqliteStateStore::open_with_busy_timeout(&path, Duration::ZERO)
+        .expect("open SQLite store with explicit zero busy timeout");
+    let writer = open_connection(&path);
+    writer
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("acquire deterministic writer reservation");
+
+    let error = store
+        .save_snapshot(&KernelSnapshot::default())
+        .expect_err("a zero-timeout write must fail while the database is locked")
+        .to_string();
+    assert!(
+        error.to_ascii_lowercase().contains("locked")
+            || error.to_ascii_lowercase().contains("busy"),
+        "expected a lock-contention error, got: {error}"
+    );
+
+    writer
+        .execute_batch("ROLLBACK;")
+        .expect("release writer reservation");
+    drop(writer);
+    drop(store);
+    remove_test_directory(&directory);
+}
+
+#[test]
+fn reopening_after_uncommitted_writer_disconnect_recovers_last_commit() {
+    let (directory, path) = test_database_path("crash-recovery");
+    let store = open_store(&path);
+    let mut committed = KernelSnapshot::default();
+    committed.total_steps = 41;
+    store
+        .save_snapshot(&committed)
+        .expect("write initial committed snapshot");
+    drop(store);
+
+    let writer = open_connection(&path);
+    writer
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("begin simulated interrupted write");
+    let mut uncommitted = KernelSnapshot::default();
+    uncommitted.total_steps = 99;
+    let uncommitted_payload =
+        serde_json::to_string(&uncommitted).expect("serialize uncommitted replacement");
+    let updated_at = omega_cognitive_kernel::UtcTimestamp::UNIX_EPOCH.to_rfc3339();
+    writer
+        .execute(
+            "UPDATE omega_state
+             SET schema_version = ?1, updated_at = ?2, payload = ?3
+             WHERE singleton_id = 1",
+            rusqlite::params![
+                i64::from(CURRENT_SCHEMA_VERSION),
+                updated_at,
+                uncommitted_payload
+            ],
+        )
+        .expect("write uncommitted replacement inside transaction");
+    drop(writer);
+
+    let reopened = open_store(&path);
+    let recovered = reopened
+        .load_snapshot()
+        .expect("SQLite should recover the database after writer disconnect")
+        .expect("previously committed snapshot should survive");
+    assert_eq!(recovered.total_steps, 41);
+
+    drop(reopened);
+    remove_test_directory(&directory);
+}
+
+#[cfg(feature = "async")]
+#[tokio::test]
+async fn async_store_adapter_roundtrips_snapshots_through_blocking_pool() {
+    use omega_cognitive_kernel::persist::{AsyncStateStore, AsyncStateStoreAdapter};
+
+    let (directory, path) = test_database_path("async-adapter");
+    let store = AsyncStateStoreAdapter::new(open_store(&path));
+    let mut snapshot = KernelSnapshot::default();
+    snapshot.total_steps = 23;
+
+    assert!(store
+        .load_snapshot()
+        .await
+        .expect("asynchronous empty-store read should succeed")
+        .is_none());
+    store
+        .save_snapshot(&snapshot)
+        .await
+        .expect("asynchronous snapshot save should succeed");
+    let loaded = store
+        .load_snapshot()
+        .await
+        .expect("asynchronous snapshot read should succeed")
+        .expect("saved snapshot should exist");
+    assert_eq!(loaded.total_steps, 23);
+
     drop(store);
     remove_test_directory(&directory);
 }
