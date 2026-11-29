@@ -29,7 +29,7 @@ fn main() -> Result<()> {
             k.set_autosave(true);
             k.set_auto_checkpoint_on_patch(true);
             // Keep self-modify off for the demo product path.
-            k.inner_mut().l1.self_modify_enabled = false;
+            k.set_l1_self_modify_enabled(false);
             let _ = k.run("generate auditable steps for panel demo", 10)?;
             k.save()?;
             println!("(demo state generated at {})\n", path.display());
