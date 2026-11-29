@@ -106,8 +106,8 @@ pub mod types;
 
 #[cfg(feature = "std")]
 pub use api::{
-    replay_trajectory_file, Kernel, KernelStatus, RunReport, TrajectoryReplayRow,
-    TrajectoryReplaySummary, DEFAULT_MAX_TRAJECTORY_BYTES,
+    replay_trajectory_file, Kernel, KernelMetricsSnapshot, KernelStatus, RunReport,
+    TrajectoryReplayRow, TrajectoryReplaySummary, DEFAULT_MAX_TRAJECTORY_BYTES,
 };
 #[cfg(feature = "std")]
 pub use audit::{AuditEvent, AuditLog, AuditRecord, AuditSummary, KernelEvent};

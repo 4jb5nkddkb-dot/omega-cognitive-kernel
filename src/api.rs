@@ -263,6 +263,75 @@ pub struct KernelStatus {
     pub l2_last_rejection_reason: Option<String>,
 }
 
+/// Read-only, in-memory operational metrics for export to monitoring systems.
+///
+/// The snapshot contains only counts, scalar gauges, and gate state. It does
+/// not include user goals, state paths, or other persisted content, and taking
+/// it performs no I/O or memory sampling. Counts named `retained_*` describe
+/// bounded in-memory history rather than lifetime totals.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct KernelMetricsSnapshot {
+    /// Total number of kernel steps completed in the current persisted state.
+    pub steps_total: u64,
+    /// Number of cases currently resident in case memory.
+    pub cases_in_memory: usize,
+    /// Configured capacity of case memory.
+    pub case_memory_capacity: usize,
+    /// Number of strategies currently resident in strategy memory.
+    pub strategies_in_memory: usize,
+    /// Number of active cognitive modules.
+    pub active_modules: usize,
+    /// Number of patches retained in the bounded L1 patch history.
+    pub retained_patch_history: usize,
+    /// Current average prediction error.
+    pub average_prediction_error: f64,
+    /// Current adaptation score.
+    pub adaptation_score: f64,
+    /// Current error-damping factor.
+    pub error_damping: f64,
+    /// Current exploration bonus.
+    pub explore_bonus: f64,
+    /// Current risk tolerance.
+    pub risk_tolerance: f64,
+    /// Maximum risk permitted by the active policy.
+    pub max_risk: f64,
+    /// Whether L1 self-modification is enabled.
+    pub self_modify_enabled: bool,
+    /// Whether the L2 meta-controller is enabled.
+    pub l2_enabled: bool,
+    /// Whether L2 is currently in a fixed-point regime.
+    pub l2_in_fixed_point: bool,
+    /// Whether L2 is operating in defensive mode.
+    pub l2_defensive_mode: bool,
+    /// Current L2 gate state.
+    pub l2_gate_state: crate::l2::control::L2GateState,
+    /// Number of steps spent in the current L2 regime or arm.
+    pub l2_dwell_steps: u64,
+    /// Most recent L2 alignment score.
+    pub l2_alignment_score: f64,
+    /// L2 policy learning-rate parameter.
+    pub l2_alpha: f64,
+    /// L2 policy regularization parameter.
+    pub l2_beta: f64,
+    /// Current Lyapunov stability potential.
+    pub l2_lyapunov_potential: f64,
+    /// Residual used by the L2 Dayan stability calculation.
+    pub l2_dayan_residual: f64,
+    /// Whether the stability monitor vetoed an L2 change.
+    pub l2_lyapunov_veto: bool,
+    /// Whether the most recent L2 lookup hit the meta-cache.
+    pub l2_meta_cache_hit: bool,
+    /// Number of entries currently held by the L2 meta-cache.
+    pub l2_meta_cache_entries: usize,
+    /// Steps remaining before another L2 policy commit is allowed.
+    pub l2_commit_cooldown_remaining: u64,
+    /// Number of consecutive negative consequences observed by L2.
+    pub l2_negative_consequence_streak: u32,
+    /// Most recent consequence score observed by L2.
+    pub l2_last_consequence_score: f64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 /// Summary of the steps, accepted patches, and prediction-error change from a run.
@@ -1158,6 +1227,13 @@ where
         goal: &str,
         mut before_dispatch: impl FnMut() -> Result<()>,
     ) -> Result<StepResult> {
+        let span = tracing::info_span!(
+            "kernel.step",
+            step_id = %step_id,
+            kernel_step = self.inner.total_steps.saturating_add(1),
+            user_content_redacted = self.redact_user_content
+        );
+        let _entered = span.enter();
         // Hold the per-ID lock through the final journal transition. A retry
         // must not make a read/append decision concurrently with another caller.
         #[cfg(any(unix, windows))]
@@ -1486,6 +1562,52 @@ where
         }
     }
 
+    /// Returns a read-only in-memory metrics snapshot for external exporters.
+    ///
+    /// Unlike [`Self::status`], this method does not query case memory through
+    /// its sampling API and does not inspect checkpoint files. It therefore
+    /// does not advance the case-memory sampling sequence or perform I/O.
+    pub fn metrics_snapshot(&self) -> KernelMetricsSnapshot {
+        let memory = &self.inner.l0.memory;
+        let effect = &memory.cognitive_effect;
+        KernelMetricsSnapshot {
+            steps_total: self.inner.total_steps,
+            cases_in_memory: memory.case.len(),
+            case_memory_capacity: memory.case.capacity(),
+            strategies_in_memory: memory.strategy.stats(0).strategy_count,
+            active_modules: self.inner.l1.store.active.len(),
+            retained_patch_history: self.inner.l1.store.history.len(),
+            average_prediction_error: memory.cas.avg_prediction_error,
+            adaptation_score: memory.cas.adaptation_score,
+            error_damping: effect.error_damping,
+            explore_bonus: effect.explore_bonus,
+            risk_tolerance: effect.risk_tolerance,
+            max_risk: self
+                .inner
+                .constraints
+                .get("max_risk")
+                .copied()
+                .unwrap_or(0.65),
+            self_modify_enabled: self.inner.l1.self_modify_enabled,
+            l2_enabled: self.inner.l2.enabled,
+            l2_in_fixed_point: self.inner.l2.in_fixed_point,
+            l2_defensive_mode: self.inner.l2.defensive_mode,
+            l2_gate_state: self.inner.l2.controller.gate_state,
+            l2_dwell_steps: self.inner.l2.dwell_steps,
+            l2_alignment_score: self.inner.l2.last_alignment_score,
+            l2_alpha: self.inner.l2.controller.trust.alpha,
+            l2_beta: self.inner.l2.controller.beta(),
+            l2_lyapunov_potential: self.inner.l2.controller.residual.powi(2),
+            l2_dayan_residual: self.inner.l2.controller.residual,
+            l2_lyapunov_veto: self.inner.l2.controller.certificate.lyapunov_veto,
+            l2_meta_cache_hit: self.inner.l2.controller.meta_cache_hit,
+            l2_meta_cache_entries: self.inner.l2.controller.cache.entries.len(),
+            l2_commit_cooldown_remaining: self.inner.l2.commit_cooldown_remaining,
+            l2_negative_consequence_streak: self.inner.l2.negative_consequence_streak,
+            l2_last_consequence_score: self.inner.l2.last_consequence_score,
+        }
+    }
+
     /// Performs snapshot for this type.
     pub fn snapshot(&self) -> KernelSnapshot {
         let mut snapshot = self.snapshot_base();
@@ -1666,6 +1788,12 @@ where
     }
     /// Saves the current value.
     pub fn save(&self) -> Result<()> {
+        let span = tracing::debug_span!(
+            "kernel.persistence.save",
+            kernel_step = self.inner.total_steps,
+            custom_store = self.custom_state_store.is_some()
+        );
+        let _entered = span.enter();
         let snapshot = self.persistence_snapshot();
         if let Some(ref store) = self.custom_state_store {
             store.save_snapshot(&snapshot)
@@ -1684,6 +1812,8 @@ where
 
     /// Loads the stored value.
     pub fn load(&mut self) -> Result<()> {
+        let span = tracing::debug_span!("kernel.persistence.load");
+        let _entered = span.enter();
         let snap = KernelSnapshot::load_from(&self.state_path)?;
         self.apply_snapshot(snap);
         Ok(())
