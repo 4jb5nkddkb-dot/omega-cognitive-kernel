@@ -24,7 +24,7 @@ use crate::memory::MemoryFacade;
 use crate::orchestrator::{CooldownTracker, OmegaOrchestrator, StepResult};
 use crate::persist::{
     resolve_state_path, ExternalLoopState, KernelSnapshot, CURRENT_SCHEMA_VERSION,
-    DEFAULT_STATE_PATH,
+    DEFAULT_STATE_PATH, FileStateStore, StateStore,
 };
 use crate::safety;
 use hashbrown::HashMap;
@@ -153,6 +153,7 @@ where
     /// Optional in-process hook invoked after each audit event is appended.
     event_hook: Option<EventHook>,
     pub external_loop_state: Option<ExternalLoopState>,
+    custom_state_store: Option<Box<dyn StateStore>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -585,6 +586,7 @@ impl Kernel<MultiModalObserver, ConstrainedDecisionMaker, SandboxedExecutor> {
             audit_max_bytes: DEFAULT_MAX_AUDIT_BYTES,
             event_hook: None,
             external_loop_state: None,
+            custom_state_store: None,
         }
     }
 
@@ -616,6 +618,7 @@ impl Kernel<MultiModalObserver, ConstrainedDecisionMaker, SandboxedExecutor> {
             audit_max_bytes: DEFAULT_MAX_AUDIT_BYTES,
             event_hook: None,
             external_loop_state: None,
+            custom_state_store: None,
         }
     }
 
@@ -630,6 +633,18 @@ impl Kernel<MultiModalObserver, ConstrainedDecisionMaker, SandboxedExecutor> {
         }
     }
 
+    /// Open a kernel backed by a pluggable [`StateStore`] (for example [`crate::persist::MemoryStateStore`]).
+    pub fn open_with_store(store: Box<dyn StateStore>) -> Result<Self> {
+        let mut kernel = Self::new();
+        kernel.dump_trajectory = false;
+        kernel.auto_checkpoint_on_patch = false;
+        if let Some(snap) = store.load_snapshot()? {
+            kernel.apply_snapshot(snap);
+        }
+        kernel.custom_state_store = Some(store);
+        Ok(kernel)
+    }
+    
     #[cfg(feature = "toml")]
     pub fn from_config_path(config_path: impl AsRef<Path>) -> Result<Self> {
         let cfg = config_toml::KernelConfig::load(config_path)?;
@@ -714,6 +729,7 @@ where
             audit_max_bytes: DEFAULT_MAX_AUDIT_BYTES,
             event_hook: None,
             external_loop_state: None,
+            custom_state_store: None,
         }
     }
 
@@ -1487,8 +1503,20 @@ where
         Ok(())
     }
 
+    pub fn set_state_store(&mut self, store: Box<dyn StateStore>) {
+        self.custom_state_store = Some(store);
+    }
+
+    pub fn has_custom_state_store(&self) -> bool {
+        self.custom_state_store.is_some()
+    }
     pub fn save(&self) -> Result<()> {
-        self.persistence_snapshot().save_to(&self.state_path)
+        let snapshot = self.persistence_snapshot();
+        if let Some(ref store) = self.custom_state_store {
+            store.save_snapshot(&snapshot)
+        } else {
+            FileStateStore::new(&self.state_path).save_snapshot(&snapshot)
+        }
     }
 
     fn persistence_snapshot(&self) -> KernelSnapshot {
@@ -2957,6 +2985,7 @@ where
 
         if let Some(prev) = self.last_external_step_id {
             if telemetry.step_id <= prev {
+                if !self.kernel.has_custom_state_store() {
                 let audit = AuditLog::beside_state(&self.kernel.state_path);
                 let _ = audit.append_with_privacy_and_max_bytes(
                     AuditEvent::ExternalStepDuplicate {
@@ -2966,6 +2995,7 @@ where
                     self.kernel.redact_user_content,
                     self.kernel.audit_max_bytes,
                 );
+                }
                 return Ok(ControlDirective {
                     step_id: telemetry.step_id,
                     l1_gate: resolve_l1_gate(self.switches, false, self.shadow_mode),
@@ -3090,6 +3120,7 @@ where
         } else {
             None
         };
+        if !self.kernel.has_custom_state_store() {
         let audit = AuditLog::beside_state(&self.kernel.state_path);
         if let Some(ref ckpt_id) = rollback_to_checkpoint {
             let _ = audit.append_with_privacy_and_max_bytes(
@@ -3115,6 +3146,7 @@ where
             self.kernel.redact_user_content,
             self.kernel.audit_max_bytes,
         );
+        }
         self.kernel.external_loop_state = Some(ExternalLoopState {
             last_external_step_id: self.last_external_step_id,
             cooldown: self.cooldown.clone(),
