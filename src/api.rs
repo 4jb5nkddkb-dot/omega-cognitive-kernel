@@ -5,7 +5,9 @@ use crate::prelude::*;
 
 use crate::audit::{AuditEvent, AuditLog, DEFAULT_MAX_AUDIT_BYTES};
 use crate::checkpoint::{CheckpointMeta, CheckpointStore};
-use crate::config::{KernelConfig, L1RuntimeGate, LayerSwitches, LoopMode, LoopPreset, PatchDirection, PolicySchema};
+use crate::config::{
+    KernelConfig, L1RuntimeGate, LayerSwitches, LoopMode, LoopPreset, PatchDirection, PolicySchema,
+};
 #[cfg(feature = "toml")]
 use crate::config_toml;
 use crate::error::{OmegaError, Result};
@@ -2835,26 +2837,32 @@ where
     E: Executor,
 {
     pub fn from_kernel(kernel: Kernel<O, D, E>, config: &KernelConfig) -> Self {
-        let (cooldown, last_external_step_id, last_checkpoint_id, last_checkpoint_uuid, mut current_params, last_checkpoint_params) =
-            if let Some(ref ext) = kernel.external_loop_state {
-                (
-                    ext.cooldown.clone(),
-                    ext.last_external_step_id,
-                    ext.last_checkpoint_id.clone(),
-                    ext.last_checkpoint_uuid.clone(),
-                    ext.current_params.clone(),
-                    ext.last_checkpoint_params.clone(),
-                )
-            } else {
-                (
-                    CooldownTracker::new(config.min_steps_between_patches),
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-            };
+        let (
+            cooldown,
+            last_external_step_id,
+            last_checkpoint_id,
+            last_checkpoint_uuid,
+            mut current_params,
+            last_checkpoint_params,
+        ) = if let Some(ref ext) = kernel.external_loop_state {
+            (
+                ext.cooldown.clone(),
+                ext.last_external_step_id,
+                ext.last_checkpoint_id.clone(),
+                ext.last_checkpoint_uuid.clone(),
+                ext.current_params.clone(),
+                ext.last_checkpoint_params.clone(),
+            )
+        } else {
+            (
+                CooldownTracker::new(config.min_steps_between_patches),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
         if current_params.is_none() {
             if let Some(ref schema) = config.policy_schema {
                 current_params = Some(schema.initial_values());
@@ -2965,7 +2973,7 @@ where
                     rollback_to_checkpoint: None,
                     checkpoint_uuid: None,
                     rollback_checkpoint_uuid: None,
-                active_params: self.current_params.clone(),
+                    active_params: self.current_params.clone(),
                 });
             }
         }

@@ -4,8 +4,8 @@
 use crate::prelude::*;
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 /// When the assistant/kernel may escalate beyond the user's local frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -475,7 +475,6 @@ impl KernelConfig {
         self
     }
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopMode {

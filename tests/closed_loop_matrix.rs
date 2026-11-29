@@ -5,7 +5,8 @@ use omega_cognitive_kernel::api::{
 use omega_cognitive_kernel::audit::AuditLog;
 use omega_cognitive_kernel::checkpoint::CheckpointStore;
 use omega_cognitive_kernel::config::{
-    KernelConfig, L1RuntimeGate, LayerSwitches, LoopMode, LoopPreset, ParameterSpec, PatchDirection, PolicySchema,
+    KernelConfig, L1RuntimeGate, LayerSwitches, LoopMode, LoopPreset, ParameterSpec,
+    PatchDirection, PolicySchema,
 };
 use omega_cognitive_kernel::orchestrator::CooldownTracker;
 
