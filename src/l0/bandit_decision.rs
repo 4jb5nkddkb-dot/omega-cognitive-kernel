@@ -136,21 +136,25 @@ impl BanditUcbDecisionMaker {
         if factor >= 1.0 {
             return;
         }
-        let scaled: Vec<f64> = self
-            .state
-            .counts
-            .iter()
-            .map(|&n| n as f64 * factor)
-            .collect();
+        let previous = self.state.counts;
+        let scaled: Vec<f64> = previous.iter().map(|&n| n as f64 * factor).collect();
         let total = scaled.iter().sum::<f64>();
-        let mut integer_total = 0_u64;
-        for (arm, value) in scaled.iter().enumerate() {
-            let mut count = libm::floor(*value) as u64;
-            integer_total += count;
-            if total - integer_total as f64 >= 1.0 {
-                count += 1;
-                integer_total += 1;
-            }
+        let mut counts = [0_u64; 2];
+        for arm in 0..2 {
+            counts[arm] = (libm::floor(scaled[arm]) as u64).min(previous[arm]);
+        }
+        // Preserve the established arm-order allocation of aggregate rounding
+        // remainder, but never assign to an arm with no prior samples or round
+        // it above its previous effective count.
+        let target_total = libm::floor(total) as u64;
+        let mut integer_total = counts[0] + counts[1];
+        while integer_total < target_total {
+            let candidate = (0..2).find(|&arm| counts[arm] < previous[arm]);
+            let Some(arm) = candidate else { break };
+            counts[arm] += 1;
+            integer_total += 1;
+        }
+        for (arm, count) in counts.into_iter().enumerate() {
             if self.state.discount_factor >= 1.0 && self.state.counts[arm] > 0 && count == 0 {
                 self.state.means[arm] = 0.5;
             }
@@ -826,6 +830,47 @@ mod tests {
         assert_eq!(dm.snapshot().total, 136);
         dm.observe(0, 1.0);
         assert_eq!(dm.snapshot().total, 137);
+    }
+
+    #[test]
+    fn history_discount_never_increases_arm_counts() {
+        let factors = [0.01, 0.1, 0.25, 0.5, 0.75, 0.85, 0.99];
+        for first in 0..=8 {
+            for second in 0..=8 {
+                for factor in factors {
+                    let mut dm = BanditUcbDecisionMaker::default();
+                    dm.restore(BanditUcbSnapshot {
+                        counts: [first, second],
+                        total: first + second,
+                        ..BanditUcbSnapshot::default()
+                    });
+                    dm.discount_history(factor);
+                    let discounted = dm.snapshot();
+                    assert!(discounted.counts[0] <= first, "{first}, {second}, {factor}");
+                    assert!(
+                        discounted.counts[1] <= second,
+                        "{first}, {second}, {factor}"
+                    );
+                    assert_eq!(
+                        discounted.total,
+                        discounted.counts[0] + discounted.counts[1]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn history_discount_does_not_allocate_rounding_remainder_to_empty_arm() {
+        let mut dm = BanditUcbDecisionMaker::default();
+        dm.restore(BanditUcbSnapshot {
+            counts: [0, 10],
+            total: 10,
+            ..BanditUcbSnapshot::default()
+        });
+        dm.discount_history(0.2);
+        assert_eq!(dm.snapshot().counts, [0, 2]);
+        assert_eq!(dm.snapshot().total, 2);
     }
 
     #[test]
