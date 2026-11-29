@@ -199,6 +199,55 @@ def test_audit_log_reports_corrupt_records(state_path):
         log.summarize()
 
 
+def test_audit_log_reads_external_event_variants_without_panicking(state_path):
+    events = [
+        {
+            "kind": "external_step",
+            "step_id": 11,
+            "prediction_error": 0.25,
+            "observed_risk": 0.4,
+            "l1_gate": "active",
+            "keep_steady": False,
+            "patch_id": "patch-11",
+        },
+        {
+            "kind": "external_rollback",
+            "step_id": 12,
+            "checkpoint_id": "checkpoint-12",
+            "consecutive_rollbacks": 2,
+            "next_cooldown": 8,
+        },
+        {"kind": "external_step_duplicate", "step_id": 13, "last_step_id": 12},
+    ]
+    audit_path = state_path.parent / "audit.jsonl"
+    audit_path.write_text(
+        "".join(
+            json.dumps({"ts": f"2026-01-01T00:00:0{index}Z", "event": event}) + "\n"
+            for index, event in enumerate(events)
+        ),
+        encoding="utf-8",
+    )
+
+    records = ok.AuditLog.beside_state(str(state_path)).read_all()
+
+    assert len(records) == 3
+    assert type(records[0].event).__name__ == "ExternalStep"
+    assert records[0].event.step_id == 11
+    assert records[0].event.prediction_error == pytest.approx(0.25)
+    assert records[0].event.observed_risk == pytest.approx(0.4)
+    assert records[0].event.l1_gate == "active"
+    assert records[0].event.keep_steady is False
+    assert records[0].event.patch_id == "patch-11"
+    assert type(records[1].event).__name__ == "ExternalRollback"
+    assert records[1].event.step_id == 12
+    assert records[1].event.checkpoint_id == "checkpoint-12"
+    assert records[1].event.consecutive_rollbacks == 2
+    assert records[1].event.next_cooldown == 8
+    assert type(records[2].event).__name__ == "ExternalStepDuplicate"
+    assert records[2].event.step_id == 13
+    assert records[2].event.last_step_id == 12
+
+
 def test_checkpoint_store_skips_corrupt_metadata(state_path):
     checkpoint_dir = state_path.parent / "checkpoints"
     checkpoint_dir.mkdir()

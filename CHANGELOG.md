@@ -23,6 +23,9 @@
 
 ### Reliability
 - Bound trajectory JSONL growth to 64 MiB by default, with a per-kernel Rust/Python override and serialized local appends. Oversized appends fail closed without truncating history; existing logs remain replayable.
+### Python API compatibility
+- Preserve `ExternalStep`, `ExternalRollback`, and `ExternalStepDuplicate` audit records when reading JSONL through the Python bindings.
+
 ## [0.10.0] - 2026-11-28
 
 ### Added
