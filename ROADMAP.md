@@ -237,10 +237,26 @@ Graduate the external control plane from single-scalar weight adjustments to a s
 ### Exit Criteria
 - Multi-parameter `PolicySchema` updates stay strictly within `[min, max]` and `max_step` under noisy/degraded stress tests and restore exact pre-patch parameters across process restarts.
 - All new `v0.10.0` public types avoid exposing `0.x` external crate types and use `OmegaError` for error reporting.
+## v0.11.0 — Pre-1.0 P0 Clearance & Pluggable Storage Wiring
+
+**Prerequisite:** `v0.10.0` released with `PolicySchema`, `OmegaError` unification, and `StateStore` trait definitions.
+
+### Goal
+Clear all remaining P0 architectural and SemVer blockers before freezing `v1.0.0`: remove `0.x` external crate exposure (`hashbrown`) from public Rust signatures, wire `StateStore` directly into `Kernel` / `ClosedLoopSession`, add `#[non_exhaustive]` forward-compatibility guards, and couple `L2` confidence into multi-parameter step sizing.
+
+### Planned Phases
+- [ ] **Phase 1 — Wire `StateStore` into `Kernel` (`src/persist.rs`, `src/api.rs`, `tests/`):** Store `Box<dyn StateStore>` inside `Kernel` (defaulting to `FileStateStore`), add `Kernel::open_with_store(...)`, and route `Kernel::save()` / `ClosedLoopSession` persistence through the pluggable store so in-memory and future SQLite/Redis backends work natively.
+- [ ] **Phase 2 — Eliminate Public `0.x` (`hashbrown`) Exposure (`src/api.rs`, `src/orchestrator.rs`, `src/persist.rs`, `src/l2/`):** Replace `hashbrown::HashMap` in public structs (`KernelStatus`, `TrajectoryReplayRow`, `OmegaOrchestrator`, `KernelSnapshot`, `L2Result`) with `alloc::collections::BTreeMap` or encapsulated accessors so `hashbrown` remains strictly internal.
+- [ ] **Phase 3 — Forward Compatibility & L2 Step Coupling (`src/audit.rs`, `src/api.rs`, `src/config.rs`):** Apply `#[non_exhaustive]` to evolving public enums and output structs (`AuditEvent`, `ControlDirective`, `L2PriorPayload`, `RulePatchPayload`, `LoopPreset`, `L1RuntimeGate`), scale `PolicySchema` step sizes with L2 stability (`alpha` / `lyapunov_potential`), and enable `missing_docs` auditing on public items.
+
+### Exit Criteria
+- Zero `0.x` third-party crate types (`hashbrown`) appear in public Rust API signatures.
+- `Kernel::open_with_store(Box::new(MemoryStateStore::new()))` passes full closed-loop and rollback tests with zero disk I/O.
+- Public evolving structs and enums carry `#[non_exhaustive]`, and all CI checks (`std`, `no_std`, `wasm`, `gui`, CPython 3.10–3.15) pass cleanly.
 
 ## v1.0.0 — Public API Freeze, SemVer Stability & Multi-Registry Release
 
-**Prerequisite:** `v0.10.x` field-tested in real workloads with no further structural API changes required.
+**Prerequisite:** `v0.11.x` P0 clearance complete and field-tested with zero remaining SemVer or architectural blockers.
 
 ### Goal
 Satisfy Rust ecosystem `1.0.0` SemVer stability commitments: zero `0.x` external crate exposure in public signatures, forward-compatible public structs/enums, idiomatic error and documentation coverage, and synchronized publishing across GitHub Releases, PyPI, and crates.io.
