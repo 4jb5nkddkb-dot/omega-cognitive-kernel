@@ -129,7 +129,7 @@ fn deterministic_soak_keeps_metrics_and_bounded_outputs_valid_across_toggles() {
     let state_path = directory.join("state.json");
     let audit_path = directory.join("audit.jsonl");
     let trajectory_path = directory.join("trajectory.jsonl");
-    let mut kernel = Kernel::with_state_path(&state_path);
+    let mut kernel = Kernel::with_state_path(state_path);
     kernel.set_autosave(false);
     kernel.set_audit_max_bytes(FILE_LIMIT_BYTES);
     kernel.set_trajectory_max_bytes(FILE_LIMIT_BYTES);
@@ -185,13 +185,13 @@ fn deterministic_soak_keeps_metrics_and_bounded_outputs_valid_across_toggles() {
         SOAK_STEPS
     );
     assert!(
-        fs::metadata(&audit_path)
+        fs::metadata(audit_path)
             .expect("audit log should exist")
             .len()
             <= FILE_LIMIT_BYTES
     );
     assert!(
-        fs::metadata(&trajectory_path)
+        fs::metadata(trajectory_path)
             .expect("trajectory log should exist")
             .len()
             <= FILE_LIMIT_BYTES
