@@ -63,12 +63,24 @@ impl<O> AsyncObserverAdapter<O> {
             inner: Arc::new(Mutex::new(Some(observer))),
         }
     }
-
-    pub fn into_inner(self) -> O {
+    /// Attempt to unwrap the inner observer without panicking.
+    ///
+    /// Returns `None` if another clone or in-flight task still holds the adapter.
+    pub fn try_into_inner(self) -> Option<O> {
         Arc::try_unwrap(self.inner)
             .ok()
             .and_then(|mutex| mutex.into_inner().ok())
             .and_then(Option::from)
+    }
+
+    /// Unwrap the inner observer.
+    ///
+    /// # Panics
+    ///
+    /// Panics if another clone or in-flight task still holds the adapter.
+    /// Prefer [`Self::try_into_inner`] when exclusive ownership is not guaranteed.
+    pub fn into_inner(self) -> O {
+        self.try_into_inner()
             .expect("AsyncObserverAdapter is still in use")
     }
 }
