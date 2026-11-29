@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn audit_summary_from_records() {
-        let now = chrono::Utc::now();
+        let now = omega_cognitive_kernel::UtcTimestamp::now();
         let rows = vec![
             AuditRecord {
                 ts: now,
