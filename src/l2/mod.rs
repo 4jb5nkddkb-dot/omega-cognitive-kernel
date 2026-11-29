@@ -16,10 +16,10 @@ pub use spectral_gate::{
 
 use crate::error::Result;
 use crate::types::{MetaMetrics, RuleEffect, SystemState};
+use alloc::collections::BTreeMap;
 use control::{L2GateState, ResidentController, KEEP_L0};
 use emergence::EmergenceDetector;
 use fixed_point::{OmegaDayanFixedPoint, ScoreSignals};
-use hashbrown::HashMap;
 use modulator::MetaModulator;
 use monitor::MetaMonitor;
 
@@ -27,8 +27,8 @@ use monitor::MetaMonitor;
 pub struct L2Result {
     pub metrics: MetaMetrics,
     pub in_fixed_point: bool,
-    pub biases: HashMap<String, f64>,
-    pub constraints: HashMap<String, f64>,
+    pub biases: BTreeMap<String, f64>,
+    pub constraints: BTreeMap<String, f64>,
     pub entered_fixed_point: bool,
     pub exited_fixed_point: bool,
     pub alignment_score: f64,
@@ -38,7 +38,7 @@ pub struct L2Result {
     pub modulation_proposed: bool,
     pub modulation_committed: bool,
     pub modulation_gain: f64,
-    pub score_breakdown: HashMap<String, f64>,
+    pub score_breakdown: BTreeMap<String, f64>,
     /// Optional bounded `RuleEffect` update for compatibility paths. The
     /// ordinary UCB intervention path uses `L2Policy` instead.
     pub effect_nudge: Option<RuleEffect>,
@@ -49,7 +49,7 @@ pub struct L2Result {
     pub gate_state: L2GateState,
     pub alpha: f64,
     pub beta: f64,
-    pub expert_weights: HashMap<String, f64>,
+    pub expert_weights: BTreeMap<String, f64>,
     pub lyapunov_potential: f64,
     pub lyapunov_veto: bool,
     pub meta_cache_hit: bool,
@@ -168,8 +168,8 @@ impl L2MetaLayer {
     pub fn step(
         &mut self,
         state: &SystemState,
-        biases: HashMap<String, f64>,
-        constraints: HashMap<String, f64>,
+        biases: BTreeMap<String, f64>,
+        constraints: BTreeMap<String, f64>,
         _current_effect: &RuleEffect,
     ) -> Result<L2Result> {
         let metrics = self.monitor.evaluate(state)?;
@@ -410,11 +410,11 @@ impl L2MetaLayer {
     fn result(
         &self,
         metrics: crate::types::MetaMetrics,
-        biases: HashMap<String, f64>,
-        constraints: HashMap<String, f64>,
+        biases: BTreeMap<String, f64>,
+        constraints: BTreeMap<String, f64>,
         candidate_score: f64,
         candidate_alignment: f64,
-        score_breakdown: HashMap<String, f64>,
+        score_breakdown: BTreeMap<String, f64>,
         entered: bool,
         exited: bool,
         in_fixed_point: bool,
@@ -533,7 +533,7 @@ impl Default for L2MetaLayer {
 mod tests {
     use super::{control, L2MetaLayer};
     use crate::types::{L2Policy, RuleEffect, SystemState};
-    use hashbrown::HashMap;
+    use alloc::collections::BTreeMap;
 
     #[test]
     fn spectral_permission_is_required_only_for_new_proposals() {
@@ -559,8 +559,8 @@ mod tests {
             let result = layer
                 .step(
                     &state,
-                    HashMap::new(),
-                    HashMap::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
                     &RuleEffect::default(),
                 )
                 .unwrap();
@@ -570,8 +570,8 @@ mod tests {
         let steady = layer
             .step(
                 &state,
-                HashMap::new(),
-                HashMap::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
                 &RuleEffect::default(),
             )
             .unwrap();
@@ -623,8 +623,8 @@ mod tests {
         assert!(layer.controller.surprise_started);
         let _ = layer.step(
             &state,
-            HashMap::new(),
-            HashMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
             &RuleEffect::default(),
         );
         for _ in 0..5 {
@@ -705,8 +705,8 @@ mod tests {
         let result = layer
             .step(
                 &state,
-                HashMap::new(),
-                HashMap::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
                 &RuleEffect::default(),
             )
             .unwrap();
@@ -744,7 +744,7 @@ mod tests {
         l2.detector.cooldown_steps = 0;
         l2.commit_threshold = 0.90;
 
-        let mut active_code = HashMap::new();
+        let mut active_code = BTreeMap::new();
         active_code.insert(
             "cognitive_rules".to_string(),
             "self-model bias damp rule".to_string(),
@@ -763,8 +763,8 @@ mod tests {
             let result = l2
                 .step(
                     &state,
-                    HashMap::new(),
-                    HashMap::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
                     &RuleEffect::default(),
                 )
                 .expect("L2 step");

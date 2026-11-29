@@ -4,20 +4,20 @@ use crate::prelude::*;
 use crate::error::Result;
 use crate::l1::sandbox::ValidationReport;
 use crate::types::CognitivePatch;
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 
 pub const MAX_HISTORY: usize = 64;
 
 pub struct VersionedStore {
     pub history: Vec<(CognitivePatch, String)>,
-    pub active: HashMap<String, String>,
+    pub active: BTreeMap<String, String>,
 }
 
 impl VersionedStore {
     pub fn new() -> Self {
         Self {
             history: Vec::new(),
-            active: HashMap::new(),
+            active: BTreeMap::new(),
         }
     }
 
@@ -32,12 +32,12 @@ impl VersionedStore {
         Ok(())
     }
 
-    pub fn snapshot(&self) -> (HashMap<String, String>, Vec<(CognitivePatch, String)>) {
+    pub fn snapshot(&self) -> (BTreeMap<String, String>, Vec<(CognitivePatch, String)>) {
         (self.active.clone(), self.history.clone())
     }
 
     pub fn restore(
-        active: HashMap<String, String>,
+        active: BTreeMap<String, String>,
         history: Vec<(CognitivePatch, String)>,
     ) -> Self {
         let mut h = history;

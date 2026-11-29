@@ -290,10 +290,10 @@ impl Default for CaseMemory {
 mod tests {
     use super::*;
     use crate::types::Trajectory;
-    use hashbrown::HashMap;
+    use alloc::collections::BTreeMap;
 
     fn sample_traj(goal: &str, err: f64) -> Trajectory {
-        let mut meta = HashMap::new();
+        let mut meta = BTreeMap::new();
         meta.insert("goal".into(), serde_json::Value::String(goal.into()));
         Trajectory {
             observations: vec![],

@@ -503,12 +503,12 @@ impl AsyncExecutor for AsyncLoggingExecutor {
 mod tests {
     use super::*;
     use crate::types::Action;
-    use hashbrown::HashMap;
+    use alloc::collections::BTreeMap;
 
     fn action(name: &str, checked: bool) -> Action {
         Action {
             name: name.into(),
-            params: HashMap::new(),
+            params: BTreeMap::new(),
             constraints_checked: checked,
         }
     }
@@ -698,7 +698,7 @@ mod tests {
         let mut gate = ToolGateExecutor::new(["http_get".into()])
             .enable_http_get(true)
             .echo(false);
-        let mut params = HashMap::new();
+        let mut params = BTreeMap::new();
         params.insert("url".into(), serde_json::json!("file:///etc/passwd"));
         let act = Action {
             name: "http_get".into(),

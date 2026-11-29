@@ -13,7 +13,7 @@ use crate::l0::decision::DecisionMaker;
 use crate::types::{
     Action, BanditConfig, DecisionFeedback, Intent, L2DecisionReason, L2DecisionRecord, Prediction,
 };
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -436,8 +436,8 @@ impl DecisionMaker for BanditUcbDecisionMaker {
         &mut self,
         intent: &Intent,
         _predictions: &[Prediction],
-        _constraints: &HashMap<String, f64>,
-        memory_ctx: &HashMap<String, serde_json::Value>,
+        _constraints: &BTreeMap<String, f64>,
+        memory_ctx: &BTreeMap<String, serde_json::Value>,
     ) -> Result<Vec<Action>> {
         let record = self.decide_arm();
         let name = record.selected_bias.clone();
@@ -445,7 +445,7 @@ impl DecisionMaker for BanditUcbDecisionMaker {
             .get("cognitive_effect")
             .cloned()
             .unwrap_or_default();
-        let mut params = HashMap::new();
+        let mut params = BTreeMap::new();
         params.insert(
             "goal".into(),
             serde_json::Value::String(intent.goal.clone()),

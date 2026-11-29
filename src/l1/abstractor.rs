@@ -3,7 +3,7 @@ use crate::prelude::*;
 
 use crate::error::Result;
 use crate::types::Trajectory;
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
 pub struct Abstraction {
@@ -14,7 +14,7 @@ pub struct Abstraction {
     /// Fraction of actions that look "successful" (low following error or non-noop).
     pub success_rate: f64,
     /// Action name → count.
-    pub action_dist: HashMap<String, usize>,
+    pub action_dist: BTreeMap<String, usize>,
 }
 
 pub struct Abstractor;
@@ -39,7 +39,7 @@ impl Abstractor {
                 / (n - 1) as f64
         };
 
-        let mut action_dist: HashMap<String, usize> = HashMap::new();
+        let mut action_dist: BTreeMap<String, usize> = BTreeMap::new();
         for a in &traj.actions {
             *action_dist.entry(a.name.clone()).or_insert(0) += 1;
         }
@@ -85,7 +85,7 @@ impl Abstractor {
 mod tests {
     use super::*;
     use crate::types::{Action, Observation, Trajectory};
-    use hashbrown::HashMap;
+    use alloc::collections::BTreeMap;
 
     fn empty_traj() -> Trajectory {
         Trajectory {
@@ -94,7 +94,7 @@ mod tests {
             actions: vec![],
             outcomes: vec![],
             prediction_errors: vec![],
-            meta: HashMap::new(),
+            meta: BTreeMap::new(),
         }
     }
 
@@ -113,12 +113,12 @@ mod tests {
         traj.actions = vec![
             Action {
                 name: "stabilize".into(),
-                params: HashMap::new(),
+                params: BTreeMap::new(),
                 constraints_checked: true,
             },
             Action {
                 name: "explore".into(),
-                params: HashMap::new(),
+                params: BTreeMap::new(),
                 constraints_checked: true,
             },
         ];

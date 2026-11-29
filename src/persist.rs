@@ -7,7 +7,7 @@ use crate::error::{OmegaError, Result};
 use crate::memory::case::Case;
 use crate::memory::strategy::Strategy;
 use crate::types::{CognitivePatch, MetaMetrics, RuleEffect};
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -87,16 +87,16 @@ pub struct KernelSnapshot {
     #[serde(default = "default_schema_version")]
     pub version: u32,
     pub total_steps: u64,
-    pub biases: HashMap<String, f64>,
-    pub constraints: HashMap<String, f64>,
+    pub biases: BTreeMap<String, f64>,
+    pub constraints: BTreeMap<String, f64>,
     pub cas_total_steps: u64,
     pub cas_avg_prediction_error: f64,
     pub cas_adaptation_score: f64,
     pub cognitive_effect: RuleEffect,
     pub cases: Vec<Case>,
     pub case_capacity: usize,
-    pub strategies: HashMap<String, Strategy>,
-    pub active_modules: HashMap<String, String>,
+    pub strategies: BTreeMap<String, Strategy>,
+    pub active_modules: BTreeMap<String, String>,
     pub patch_history: Vec<(CognitivePatch, String)>,
     #[serde(default = "default_l2_enabled")]
     pub l2_enabled: bool,
@@ -190,16 +190,16 @@ impl Default for KernelSnapshot {
         Self {
             version: CURRENT_SCHEMA_VERSION,
             total_steps: 0,
-            biases: HashMap::new(),
-            constraints: HashMap::new(),
+            biases: BTreeMap::new(),
+            constraints: BTreeMap::new(),
             cas_total_steps: 0,
             cas_avg_prediction_error: 0.0,
             cas_adaptation_score: 0.0,
             cognitive_effect: RuleEffect::default(),
             cases: Vec::new(),
             case_capacity: 256,
-            strategies: HashMap::new(),
-            active_modules: HashMap::new(),
+            strategies: BTreeMap::new(),
+            active_modules: BTreeMap::new(),
             patch_history: Vec::new(),
             l2_enabled: true,
             l2_in_fixed_point: false,
@@ -474,22 +474,22 @@ mod tests {
         let snap = KernelSnapshot {
             version: 1,
             total_steps: 7,
-            biases: HashMap::from([("stabilize".into(), 0.2)]),
-            constraints: HashMap::from([("max_risk".into(), 0.65)]),
+            biases: BTreeMap::from([("stabilize".into(), 0.2)]),
+            constraints: BTreeMap::from([("max_risk".into(), 0.65)]),
             cas_total_steps: 7,
             cas_avg_prediction_error: 0.33,
             cas_adaptation_score: 0.67,
             cognitive_effect: RuleEffect {
                 error_damping: 0.7,
-                action_preference: HashMap::from([("stabilize".into(), 1.5)]),
+                action_preference: BTreeMap::from([("stabilize".into(), 1.5)]),
                 min_uncertainty: 0.08,
                 explore_bonus: -0.2,
                 risk_tolerance: 0.4,
             },
             cases: vec![],
             case_capacity: 256,
-            strategies: HashMap::new(),
-            active_modules: HashMap::from([("cognitive_rules".into(), "fn x() {}".into())]),
+            strategies: BTreeMap::new(),
+            active_modules: BTreeMap::from([("cognitive_rules".into(), "fn x() {}".into())]),
             patch_history: vec![],
             ..KernelSnapshot::default()
         };
@@ -711,16 +711,16 @@ mod tests {
         let snap = KernelSnapshot {
             version: 99,
             total_steps: 0,
-            biases: HashMap::new(),
-            constraints: HashMap::new(),
+            biases: BTreeMap::new(),
+            constraints: BTreeMap::new(),
             cas_total_steps: 0,
             cas_avg_prediction_error: 0.0,
             cas_adaptation_score: 0.0,
             cognitive_effect: RuleEffect::default(),
             cases: vec![],
             case_capacity: 256,
-            strategies: HashMap::new(),
-            active_modules: HashMap::new(),
+            strategies: BTreeMap::new(),
+            active_modules: BTreeMap::new(),
             patch_history: vec![],
             ..KernelSnapshot::default()
         };

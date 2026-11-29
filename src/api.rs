@@ -27,9 +27,8 @@ use crate::persist::{
     CURRENT_SCHEMA_VERSION, DEFAULT_STATE_PATH,
 };
 use crate::safety;
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -183,7 +182,7 @@ pub struct KernelStatus {
     pub last_l2_decision: Option<crate::types::L2DecisionRecord>,
     pub l2_gate_state: crate::l2::control::L2GateState,
     pub l2_alpha: f64,
-    pub l2_expert_weights: HashMap<String, f64>,
+    pub l2_expert_weights: BTreeMap<String, f64>,
     pub l2_beta: f64,
     pub l2_lyapunov_potential: f64,
     pub l2_lyapunov_veto: bool,
@@ -229,7 +228,7 @@ pub struct TrajectoryReplayRow {
     pub l2_decision: Option<crate::types::L2DecisionRecord>,
     pub l2_gate_state: crate::l2::control::L2GateState,
     pub l2_alpha: f64,
-    pub l2_expert_weights: HashMap<String, f64>,
+    pub l2_expert_weights: BTreeMap<String, f64>,
     pub l2_beta: f64,
     pub l2_lyapunov_potential: f64,
     pub l2_lyapunov_veto: bool,
@@ -448,7 +447,7 @@ pub fn replay_trajectory_file(path: &Path, tail_n: usize) -> Result<TrajectoryRe
     let mut patches = 0usize;
     let mut first_avg_err = None;
     let mut last_avg_err = None;
-    let mut actions: HashMap<String, usize> = HashMap::new();
+    let mut actions: BTreeMap<String, usize> = BTreeMap::new();
     let mut tail_buf: Vec<TrajectoryReplayRow> = Vec::new();
 
     for line in data.lines().filter(|l| !l.trim().is_empty()) {
@@ -573,7 +572,7 @@ impl Kernel<MultiModalObserver, ConstrainedDecisionMaker, SandboxedExecutor> {
                 l0,
                 l1: L1CognitiveLayer::new(),
                 l2: L2MetaLayer::new(),
-                biases: HashMap::new(),
+                biases: BTreeMap::new(),
                 constraints: safety::default_constraints(),
                 total_steps: 0,
             },
@@ -605,7 +604,7 @@ impl Kernel<MultiModalObserver, ConstrainedDecisionMaker, SandboxedExecutor> {
                 l0,
                 l1: L1CognitiveLayer::new(),
                 l2: L2MetaLayer::new(),
-                biases: HashMap::new(),
+                biases: BTreeMap::new(),
                 constraints: safety::default_constraints(),
                 total_steps: 0,
             },
@@ -716,7 +715,7 @@ where
                 l0,
                 l1: L1CognitiveLayer::new(),
                 l2: L2MetaLayer::new(),
-                biases: HashMap::new(),
+                biases: BTreeMap::new(),
                 constraints: safety::default_constraints(),
                 total_steps: 0,
             },

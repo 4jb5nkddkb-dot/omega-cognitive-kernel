@@ -6,7 +6,7 @@ use crate::l0::L0WorldLayer;
 use crate::l1::{L1CognitiveLayer, L1Result};
 use crate::l2::{L2MetaLayer, L2Result};
 use crate::types::{Intent, SystemState, Trajectory};
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 
 pub struct OmegaOrchestrator<O, P, D, E>
 where
@@ -18,8 +18,8 @@ where
     pub l0: L0WorldLayer<O, P, D, E>,
     pub l1: L1CognitiveLayer,
     pub l2: L2MetaLayer,
-    pub biases: HashMap<String, f64>,
-    pub constraints: HashMap<String, f64>,
+    pub biases: BTreeMap<String, f64>,
+    pub constraints: BTreeMap<String, f64>,
     pub total_steps: u64,
 }
 
@@ -294,7 +294,7 @@ mod tests {
             l0,
             l1,
             l2: L2MetaLayer::new(),
-            biases: HashMap::new(),
+            biases: BTreeMap::new(),
             constraints: safety::default_constraints(),
             total_steps: 0,
         }
@@ -348,7 +348,7 @@ mod tests {
             l0,
             l1: L1CognitiveLayer::new(),
             l2: L2MetaLayer::new(),
-            biases: HashMap::new(),
+            biases: BTreeMap::new(),
             constraints: safety::default_constraints(),
             total_steps: 0,
         };

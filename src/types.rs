@@ -1,8 +1,8 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+use alloc::collections::BTreeMap;
 use chrono::{DateTime, Utc};
-use hashbrown::HashMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -35,13 +35,13 @@ pub struct Prediction {
 pub struct Intent {
     pub goal: String,
     pub priority: f64,
-    pub bias_from_memory: HashMap<String, f64>,
+    pub bias_from_memory: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Action {
     pub name: String,
-    pub params: HashMap<String, serde_json::Value>,
+    pub params: BTreeMap<String, serde_json::Value>,
     pub constraints_checked: bool,
 }
 
@@ -195,7 +195,7 @@ pub struct Trajectory {
     pub actions: Vec<Action>,
     pub outcomes: Vec<serde_json::Value>,
     pub prediction_errors: Vec<f64>,
-    pub meta: HashMap<String, serde_json::Value>,
+    pub meta: BTreeMap<String, serde_json::Value>,
 }
 
 /// Structured, safely-applied effect of a cognitive patch.
@@ -205,7 +205,7 @@ pub struct RuleEffect {
     /// Multiplies prediction error / uncertainty (1.0 = no change, lower = better).
     pub error_damping: f64,
     /// Additive preference scores for action names.
-    pub action_preference: HashMap<String, f64>,
+    pub action_preference: BTreeMap<String, f64>,
     /// Floor for reported uncertainty after damping.
     pub min_uncertainty: f64,
     /// Additive score bias toward "explore" (negative favors exploit/stabilize).
@@ -224,7 +224,7 @@ impl Default for RuleEffect {
     fn default() -> Self {
         Self {
             error_damping: 1.0,
-            action_preference: HashMap::new(),
+            action_preference: BTreeMap::new(),
             min_uncertainty: 0.05,
             explore_bonus: 0.0,
             risk_tolerance: 0.45,
@@ -327,7 +327,7 @@ pub struct MetaMetrics {
 
 #[derive(Debug, Clone, Default)]
 pub struct SystemState {
-    pub active_code: HashMap<String, String>,
+    pub active_code: BTreeMap<String, String>,
     pub highest_attractor: String,
     pub generative_base: Option<String>,
     pub last_trajectory_summary: Option<String>,

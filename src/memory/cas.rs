@@ -30,7 +30,7 @@ impl CasState {
 mod tests {
     use super::*;
     use crate::types::Trajectory;
-    use hashbrown::HashMap;
+    use alloc::collections::BTreeMap;
 
     fn traj_with_errors(errors: Vec<f64>) -> Trajectory {
         Trajectory {
@@ -39,7 +39,7 @@ mod tests {
             actions: vec![],
             outcomes: vec![],
             prediction_errors: errors,
-            meta: HashMap::new(),
+            meta: BTreeMap::new(),
         }
     }
 

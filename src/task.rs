@@ -8,12 +8,12 @@ use crate::api::Kernel;
 use crate::error::Result;
 use crate::l0::bandit_decision::BanditUcbDecisionMaker;
 use crate::l0::decision::DecisionMaker;
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 use serde::{Serialize, Serializer};
 use std::env::temp_dir;
 
 fn serialize_score_breakdown<S>(
-    values: &HashMap<String, f64>,
+    values: &BTreeMap<String, f64>,
     serializer: S,
 ) -> core::result::Result<S::Ok, S::Error>
 where
@@ -137,7 +137,7 @@ pub struct BanditReport {
     pub distinct_actions: usize,
     pub mean_l2_consequence_score: f64,
     #[serde(serialize_with = "serialize_score_breakdown")]
-    pub final_score_breakdown: HashMap<String, f64>,
+    pub final_score_breakdown: BTreeMap<String, f64>,
     pub final_alignment_score: f64,
     pub recovery_steps: Option<u32>,
     pub l1_rollback_count: u64,
@@ -188,7 +188,7 @@ pub struct L2BenchmarkAggregate {
     pub mean_distinct_actions: f64,
     pub mean_l2_consequence_score: f64,
     #[serde(serialize_with = "serialize_score_breakdown")]
-    pub mean_final_score_breakdown: HashMap<String, f64>,
+    pub mean_final_score_breakdown: BTreeMap<String, f64>,
     pub mean_final_alignment_score: f64,
     pub mean_recovery_steps: Option<f64>,
     pub recovery_rate: f64,
@@ -611,7 +611,7 @@ where
     let mut max_fixed_point_dwell = 0u64;
     let mut consequence_sum = 0.0;
     let mut early_err = None;
-    let mut final_score_breakdown = HashMap::new();
+    let mut final_score_breakdown = BTreeMap::new();
     let mut recovery_steps = None;
     let mut recovery_streak = 0;
     let mut l1_rollback_count = 0;
@@ -1137,7 +1137,7 @@ fn aggregate(reports: &[BanditReport]) -> L2BenchmarkAggregate {
             mean_post_commit_arm_changes: 0.0,
             mean_distinct_actions: 0.0,
             mean_l2_consequence_score: 0.0,
-            mean_final_score_breakdown: HashMap::new(),
+            mean_final_score_breakdown: BTreeMap::new(),
             mean_final_alignment_score: 0.0,
             mean_recovery_steps: None,
             recovery_rate: 0.0,
@@ -1192,9 +1192,8 @@ fn aggregate(reports: &[BanditReport]) -> L2BenchmarkAggregate {
         mean_distinct_actions: mean(|r| r.distinct_actions as f64),
         mean_l2_consequence_score: mean(|r| r.mean_l2_consequence_score),
         mean_final_score_breakdown: {
-            // Iterating each HashMap directly makes floating-point addition
-            // depend on its randomized hash seed. Accumulate in key order, then
-            // sum keys in the caller's deterministic report/seed order.
+            // BTreeMap keeps each report's keys ordered. Accumulate in key order, then
+            // sum across reports in the caller's deterministic report/seed order.
             let mut keys: Vec<&String> = reports
                 .iter()
                 .flat_map(|report| report.final_score_breakdown.keys())
@@ -2045,12 +2044,12 @@ mod tests {
         let mut left =
             run_bandit_task_seeded_scenario(&mut kernel, 2, 4, 73, "regime_shift", None).unwrap();
         let mut right = left.clone();
-        left.final_score_breakdown = HashMap::from_iter([
+        left.final_score_breakdown = BTreeMap::from_iter([
             ("a".into(), 1.0e16),
             ("b".into(), 1.0),
             ("c".into(), -1.0e16),
         ]);
-        right.final_score_breakdown = HashMap::from_iter([
+        right.final_score_breakdown = BTreeMap::from_iter([
             ("c".into(), -1.0e16),
             ("b".into(), 1.0),
             ("a".into(), 1.0e16),

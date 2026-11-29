@@ -6,11 +6,11 @@
 //! The async executors allow non-blocking action execution using tokio's async runtime.
 
 #[cfg(feature = "async")]
-use hashbrown::HashMap;
-#[cfg(feature = "async")]
 use omega_cognitive_kernel::{
     types::Action, AsyncExecutor, AsyncExecutorAdapter, AsyncLoggingExecutor, SandboxedExecutor,
 };
+#[cfg(feature = "async")]
+use std::collections::BTreeMap;
 #[cfg(feature = "async")]
 use tokio::fs;
 
@@ -32,12 +32,12 @@ async fn main() -> omega_cognitive_kernel::Result<()> {
     let actions = vec![
         Action {
             name: "observe".into(),
-            params: HashMap::new(),
+            params: BTreeMap::new(),
             constraints_checked: true,
         },
         Action {
             name: "stabilize".into(),
-            params: HashMap::new(),
+            params: BTreeMap::new(),
             constraints_checked: true,
         },
     ];
@@ -67,17 +67,17 @@ async fn main() -> omega_cognitive_kernel::Result<()> {
     let actions = vec![
         Action {
             name: "observe".into(),
-            params: HashMap::new(),
+            params: BTreeMap::new(),
             constraints_checked: true,
         },
         Action {
             name: "explore".into(),
-            params: HashMap::new(),
+            params: BTreeMap::new(),
             constraints_checked: true,
         },
         Action {
             name: "stabilize".into(),
-            params: HashMap::new(),
+            params: BTreeMap::new(),
             constraints_checked: true,
         },
     ];
@@ -114,7 +114,7 @@ async fn main() -> omega_cognitive_kernel::Result<()> {
 
     let actions = vec![Action {
         name: "test_action".into(),
-        params: HashMap::new(),
+        params: BTreeMap::new(),
         constraints_checked: true,
     }];
 

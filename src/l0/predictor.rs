@@ -3,27 +3,27 @@ use crate::prelude::*;
 
 use crate::error::Result;
 use crate::types::{Observation, Prediction, RuleEffect};
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 
 pub trait Predictor {
     fn predict(
         &self,
         observations: &[Observation],
-        memory_ctx: &HashMap<String, serde_json::Value>,
+        memory_ctx: &BTreeMap<String, serde_json::Value>,
     ) -> Result<Vec<Prediction>>;
 }
 
 pub struct ModelBasedPredictor;
 
 impl ModelBasedPredictor {
-    fn effect_from_ctx(memory_ctx: &HashMap<String, serde_json::Value>) -> RuleEffect {
+    fn effect_from_ctx(memory_ctx: &BTreeMap<String, serde_json::Value>) -> RuleEffect {
         memory_ctx
             .get("cognitive_effect")
             .and_then(|v| serde_json::from_value::<RuleEffect>(v.clone()).ok())
             .unwrap_or_default()
     }
 
-    fn strategy_confidence(memory_ctx: &HashMap<String, serde_json::Value>) -> f64 {
+    fn strategy_confidence(memory_ctx: &BTreeMap<String, serde_json::Value>) -> f64 {
         let Some(strategies) = memory_ctx.get("strategies").and_then(|v| v.as_array()) else {
             return 0.0;
         };
@@ -37,7 +37,7 @@ impl ModelBasedPredictor {
         ((best - 1.0) / 4.0).clamp(0.0, 1.0)
     }
 
-    fn recent_case_error(memory_ctx: &HashMap<String, serde_json::Value>) -> f64 {
+    fn recent_case_error(memory_ctx: &BTreeMap<String, serde_json::Value>) -> f64 {
         memory_ctx
             .get("cases")
             .and_then(|v| v.as_array())
@@ -52,7 +52,7 @@ impl Predictor for ModelBasedPredictor {
     fn predict(
         &self,
         observations: &[Observation],
-        memory_ctx: &HashMap<String, serde_json::Value>,
+        memory_ctx: &BTreeMap<String, serde_json::Value>,
     ) -> Result<Vec<Prediction>> {
         let effect = Self::effect_from_ctx(memory_ctx);
         let strat_conf = Self::strategy_confidence(memory_ctx);

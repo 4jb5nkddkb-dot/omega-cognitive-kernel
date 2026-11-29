@@ -8,11 +8,11 @@
 //! ```
 
 #[cfg(feature = "ureq")]
-use hashbrown::HashMap;
-#[cfg(feature = "ureq")]
 use omega_cognitive_kernel::types::Action;
 #[cfg(feature = "ureq")]
 use omega_cognitive_kernel::{AuditLog, Executor, Result, ToolGateExecutor};
+#[cfg(feature = "ureq")]
+use std::collections::BTreeMap;
 #[cfg(feature = "ureq")]
 use std::env::temp_dir;
 #[cfg(feature = "ureq")]
@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 #[cfg(feature = "ureq")]
 fn tool(name: &str, url: Option<&str>) -> Action {
-    let mut params = HashMap::new();
+    let mut params = BTreeMap::new();
     if let Some(u) = url {
         params.insert("url".into(), serde_json::json!(u));
     }
