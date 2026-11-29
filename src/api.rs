@@ -3056,10 +3056,10 @@ where
                     let mut next_params = base_params.clone();
                     let mut updates = Vec::with_capacity(schema.params.len());
                     for spec in &schema.params {
-                        let old_val = base_params.get(&spec.name).copied().unwrap_or(spec.default);
+                        let old_val = base_params.get(&spec.name).copied().unwrap_or(spec.initial);
                         let sign = match spec.direction {
-                            PatchDirection::Increase => 1.0,
-                            PatchDirection::Decrease => -1.0,
+                            PatchDirection::IncreaseOnError => 1.0,
+                            PatchDirection::DecreaseOnError => -1.0,
                         };
                         let new_val =
                             (old_val + sign * spec.max_step * excess).clamp(spec.min, spec.max);
