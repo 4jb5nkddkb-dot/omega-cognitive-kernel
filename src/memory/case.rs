@@ -45,7 +45,7 @@ fn default_priority() -> f64 {
 impl Case {
     /// Performs priority from error for this type.
     pub fn priority_from_error(error_mean: f64) -> f64 {
-        let e = error_mean.abs().max(PRIORITY_EPS);
+        let e = libm::fabs(error_mean).max(PRIORITY_EPS);
         libm::pow(e, PRIORITY_ALPHA)
     }
 }

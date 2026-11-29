@@ -109,8 +109,8 @@ impl L2Config {
 
     fn sanitized(mut self) -> Self {
         self.window_size = self.window_size.max(2);
-        self.enter_dc_drift = self.enter_dc_drift.abs();
-        self.exit_dc_drift = self.exit_dc_drift.abs().min(self.enter_dc_drift);
+        self.enter_dc_drift = libm::fabs(self.enter_dc_drift);
+        self.exit_dc_drift = libm::fabs(self.exit_dc_drift).min(self.enter_dc_drift);
         self.enter_lf_ratio = self.enter_lf_ratio.clamp(0.0, 1.0);
         self.anchor_ema_alpha = self.anchor_ema_alpha.clamp(0.0, 1.0);
         self.decay_gamma = self.decay_gamma.clamp(0.0, 0.999999);
@@ -233,7 +233,7 @@ impl L2CognitiveGate {
                     self.anchor_initialized = true;
                 }
 
-                dc_drift = (patch.dc_baseline - self.dc_anchor).abs();
+                dc_drift = libm::fabs(patch.dc_baseline - self.dc_anchor);
                 normalized_energy = patch.normalized_energy;
                 low_freq_ratio = 1.0 - patch.high_freq_ratio;
                 let anchor_power = self.dc_anchor * self.dc_anchor;
@@ -372,7 +372,7 @@ impl L2CognitiveGate {
         if !self.cfg.purity_prior_enabled {
             return [0.1, 0.9];
         }
-        let strength = (output.bias.abs() / self.cfg.max_bias).clamp(0.0, 1.0);
+        let strength = (libm::fabs(output.bias) / self.cfg.max_bias).clamp(0.0, 1.0);
         [1.0 - strength, strength]
     }
 
@@ -384,7 +384,7 @@ impl L2CognitiveGate {
     fn decay_bias_only(&mut self) {
         self.bias *= self.cfg.decay_gamma;
         self.clamp_bias();
-        if self.state == L2State::Dormant && self.bias.abs() < self.cfg.deadband_eps {
+        if self.state == L2State::Dormant && libm::fabs(self.bias) < self.cfg.deadband_eps {
             self.bias = 0.0;
         }
     }

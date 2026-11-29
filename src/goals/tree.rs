@@ -148,7 +148,7 @@ impl GoalTree {
                 let mut total_dist = 0.0;
                 for (k, target) in &node.targets {
                     let cur = state.get(k).copied().unwrap_or(0.0);
-                    total_dist += (cur - target).abs();
+                    total_dist += libm::fabs(cur - target);
                 }
                 let mean_dist = total_dist / node.targets.len() as f64;
                 let prog = (1.0 - mean_dist).clamp(0.0, 1.0);

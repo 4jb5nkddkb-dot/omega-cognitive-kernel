@@ -31,7 +31,7 @@ pub fn obs_distance(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>) -> f64
     }
     let mut diff = 0.0;
     for k in &keys {
-        diff += (a.get(*k).copied().unwrap_or(0.0) - b.get(*k).copied().unwrap_or(0.0)).abs();
+        diff += libm::fabs(a.get(*k).copied().unwrap_or(0.0) - b.get(*k).copied().unwrap_or(0.0));
     }
     diff / keys.len() as f64
 }

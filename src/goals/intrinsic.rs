@@ -45,7 +45,7 @@ impl IntrinsicMotivation {
         let mut count = 0usize;
         for (k, v) in state {
             let base = self.baseline_state.get(k).copied().unwrap_or(*v);
-            novelty_sum += (v - base).abs();
+            novelty_sum += libm::fabs(v - base);
             let updated = (1.0 - self.alpha) * base + self.alpha * (*v);
             self.baseline_state.insert(k.clone(), updated);
             count += 1;

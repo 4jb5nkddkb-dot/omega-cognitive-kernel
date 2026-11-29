@@ -304,12 +304,12 @@ impl L2Policy {
             && self.confidence.is_finite()
             && (0.0..=1.0).contains(&self.confidence)
             && self.prior.iter().all(|p| p.is_finite() && *p > 0.0)
-            && (prior_sum - 1.0).abs() < 1.0e-6
+            && libm::fabs(prior_sum - 1.0) < 1.0e-6
             && self
                 .expert_probabilities
                 .iter()
                 .all(|p| p.is_finite() && *p > 0.0)
-            && (probabilities_sum - 1.0).abs() < 1.0e-6;
+            && libm::fabs(probabilities_sum - 1.0) < 1.0e-6;
         if valid {
             self
         } else {
