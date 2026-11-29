@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+- Add optional `sqlite` feature with `SqliteStateStore` for SQLite-backed state persistence (#181).
+- Add Python PEP 561 type stubs and in-memory backend support (#183).
+- Add Criterion microbenchmarks (`benches/core_bench.rs`) and complete non-test `unwrap()`/`expect()` audit (#180).
+
+### Changed
+- Encapsulate `Kernel` fields behind accessors, implement `Debug`, and add `#[non_exhaustive]` to `TrajectoryReplaySummary` and `TrajectoryReplayRow` (#169, #170, #176).
+- Replace `chrono::DateTime` public exposure with `UtcTimestamp`, narrow internal `pub mod` surface, and add `doc_cfg` annotations (#171, #172).
+- Enable `missing_docs` auditing, add runnable doctests, and expand API contract tests (#182).
+
+### Correctness / safety
+- Harden SSRF guards, L2 gating, non-finite number handling, step saturation, audit shim clamping, and Python 3.10+ compatibility checks (#173–#179).
+
 ## [0.11.0] - 2026-11-29
 
 ### Added
