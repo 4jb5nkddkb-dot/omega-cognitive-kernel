@@ -7,7 +7,9 @@ use crate::l1::patch::{PatchContext, PatchGenerator};
 use crate::types::{CognitivePatch, Trajectory};
 use alloc::collections::BTreeMap;
 
+/// Data structure representing reflector.
 pub struct Reflector {
+    /// Error threshold for this value.
     pub error_threshold: f64,
     /// Minimum steps between accepted patches (cooldown).
     pub min_steps_between_patches: u64,
@@ -23,6 +25,7 @@ impl Default for Reflector {
 }
 
 impl Reflector {
+    /// Performs reflect for this type.
     pub fn reflect(
         &self,
         traj: &Trajectory,

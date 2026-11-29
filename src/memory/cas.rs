@@ -5,13 +5,18 @@ use crate::types::Trajectory;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Data structure representing CAS state.
 pub struct CasState {
+    /// Total number of kernel steps completed.
     pub total_steps: u64,
+    /// Average prediction error recorded by the kernel.
     pub avg_prediction_error: f64,
+    /// Current score summarizing the kernel's adaptation.
     pub adaptation_score: f64,
 }
 
 impl CasState {
+    /// Performs update for this type.
     pub fn update(&mut self, traj: &Trajectory) {
         let mean_err = if traj.prediction_errors.is_empty() {
             0.0
@@ -24,7 +29,7 @@ impl CasState {
             return;
         }
 
-        self.total_steps += 1;
+        self.total_steps = self.total_steps.saturating_add(1);
 
         let alpha = 0.1;
         self.avg_prediction_error = (1.0 - alpha) * self.avg_prediction_error + alpha * mean_err;
@@ -104,5 +109,19 @@ mod tests {
         assert_eq!(cas.total_steps, before.total_steps);
         assert_eq!(cas.avg_prediction_error, before.avg_prediction_error);
         assert_eq!(cas.adaptation_score, before.adaptation_score);
+    }
+
+    #[test]
+    fn total_steps_saturates_at_u64_max() {
+        let mut cas = CasState {
+            total_steps: u64::MAX,
+            ..CasState::default()
+        };
+
+        cas.update(&traj_with_errors(vec![0.25]));
+
+        assert_eq!(cas.total_steps, u64::MAX);
+        assert!(cas.avg_prediction_error.is_finite());
+        assert!(cas.adaptation_score.is_finite());
     }
 }

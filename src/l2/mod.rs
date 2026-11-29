@@ -2,11 +2,17 @@
 use crate::prelude::*;
 
 pub mod control;
+/// Emergence signals and regime-transition logic for L2.
 pub mod emergence;
+/// Fixed-point detection and stability criteria for L2.
 pub mod fixed_point;
+/// Cache structures used by the L2 meta-controller.
 pub mod meta_cache;
+/// L2 policy modulation and bounded parameter updates.
 pub mod modulator;
+/// Runtime monitors for L2 stability and safety.
 pub mod monitor;
+/// Spectral checks that gate L2 policy changes.
 pub mod spectral_gate;
 
 pub use spectral_gate::{
@@ -24,20 +30,35 @@ use modulator::MetaModulator;
 use monitor::MetaMonitor;
 
 #[derive(Debug)]
+/// Data structure representing L2 result.
 pub struct L2Result {
+    /// Metrics for this value.
     pub metrics: MetaMetrics,
+    /// Whether L2 is currently in a fixed-point regime.
     pub in_fixed_point: bool,
+    /// Mapping of biases.
     pub biases: BTreeMap<String, f64>,
+    /// Mapping of constraints.
     pub constraints: BTreeMap<String, f64>,
+    /// Whether entered fixed point is enabled or active.
     pub entered_fixed_point: bool,
+    /// Whether exited fixed point is enabled or active.
     pub exited_fixed_point: bool,
+    /// Alignment score for this value.
     pub alignment_score: f64,
+    /// Candidate alignment score for this value.
     pub candidate_alignment_score: f64,
+    /// Number of steps spent in the current regime or arm.
     pub dwell_steps: u64,
+    /// Candidate score for this value.
     pub candidate_score: f64,
+    /// Whether modulation proposed is enabled or active.
     pub modulation_proposed: bool,
+    /// Whether modulation committed is enabled or active.
     pub modulation_committed: bool,
+    /// Modulation gain for this value.
     pub modulation_gain: f64,
+    /// Mapping of score breakdown.
     pub score_breakdown: BTreeMap<String, f64>,
     /// Optional bounded `RuleEffect` update for compatibility paths. The
     /// ordinary UCB intervention path uses `L2Policy` instead.
@@ -46,27 +67,44 @@ pub struct L2Result {
     pub decision: Option<crate::types::L2DecisionRecord>,
     /// Latest candidate fixed-point residual: alignment target minus raw alignment.
     pub dayan_residual: f64,
+    /// Gate state for this value.
     pub gate_state: L2GateState,
+    /// Alpha for this value.
     pub alpha: f64,
+    /// Beta for this value.
     pub beta: f64,
+    /// Mapping of expert weights.
     pub expert_weights: BTreeMap<String, f64>,
+    /// Lyapunov potential for this value.
     pub lyapunov_potential: f64,
+    /// Whether lyapunov veto is enabled or active.
     pub lyapunov_veto: bool,
+    /// Whether meta cache hit is enabled or active.
     pub meta_cache_hit: bool,
+    /// Selected expert for this value.
     pub selected_expert: String,
+    /// L2 policy for this value.
     pub l2_policy: crate::types::L2Policy,
     /// Policy that governed the L0 action in this result, not the policy queued
     /// for the next action. This distinction makes IPS and replay causal.
     pub applied_policy: crate::types::L2Policy,
+    /// Optional veto reason.
     pub veto_reason: Option<String>,
+    /// Optional rejection reason.
     pub rejection_reason: Option<String>,
+    /// Optional spectral output.
     pub spectral_output: Option<KernelStepOutput>,
 }
 
+/// Data structure representing L2 meta layer.
 pub struct L2MetaLayer {
+    /// Monitor for this value.
     pub monitor: MetaMonitor,
+    /// Detector for this value.
     pub detector: EmergenceDetector,
+    /// Fixed point for this value.
     pub fixed_point: OmegaDayanFixedPoint,
+    /// Modulator for this value.
     pub modulator: MetaModulator,
     /// Whether L2 is allowed to change biases, constraints, or RuleEffect.
     /// The monitor still runs when disabled so benchmark baselines retain
@@ -75,37 +113,65 @@ pub struct L2MetaLayer {
     /// New kernels enable bounded interventions by default. Use
     /// `Kernel::set_l2_enabled(false)` for an observational baseline.
     pub enabled: bool,
+    /// Whether L2 is currently in a fixed-point regime.
     pub in_fixed_point: bool,
     /// How many consecutive steps we have been inside the fixed point.
     pub dwell_steps: u64,
+    /// Most recent L2 alignment score.
     pub last_alignment_score: f64,
+    /// Commit threshold for this value.
     pub commit_threshold: f64,
+    /// Number of commit cooldown.
     pub commit_cooldown_steps: u64,
+    /// Commit cooldown remaining for this value.
     pub commit_cooldown_remaining: u64,
+    /// Most recent consequence score.
     pub last_consequence_score: f64,
+    /// Whether defensive mode is enabled or active.
     pub defensive_mode: bool,
+    /// Negative consequence streak for this value.
     pub negative_consequence_streak: u32,
+    /// Optional rollback effect.
     pub rollback_effect: Option<RuleEffect>,
+    /// Whether external attention is enabled or active.
     pub external_attention: bool,
+    /// Number of stable consequence.
     pub stable_consequence_steps: u32,
+    /// Reward change score for this value.
     pub reward_change_score: f64,
+    /// Error change score for this value.
     pub error_change_score: f64,
+    /// Whether awaiting consequence is enabled or active.
     pub awaiting_consequence: bool,
+    /// Negative reward streak for this value.
     pub negative_reward_streak: u32,
+    /// Negative reward required for this value.
     pub negative_reward_required: u32,
+    /// Controller for this value.
     pub controller: ResidentController,
+    /// Whether pending L1 rollback is enabled or active.
     pub pending_l1_rollback: bool,
+    /// Most recent rejection reason.
     pub last_rejection_reason: Option<String>,
+    /// Pending policy for this value.
     pub pending_policy: crate::types::L2Policy,
     /// Validated policy used by the current L0 decision and its outcome.
     pub applied_policy: crate::types::L2Policy,
+    /// Most recent error.
     pub last_error: Option<f64>,
+    /// Most recent reward.
     pub last_reward: f64,
+    /// Consecutive l1 rollbacks for this value.
     pub consecutive_l1_rollbacks: u32,
+    /// Current cycle recoveries for this value.
     pub current_cycle_recoveries: u32,
+    /// Spectral reflector for this value.
     pub spectral_reflector: crate::l1::spectral::L1SpectralReflector,
+    /// Spectral gate for this value.
     pub spectral_gate: L2CognitiveGate,
+    /// Collection of spectral history.
     pub spectral_history: Vec<f64>,
+    /// Whether spectral control enabled.
     pub spectral_control_enabled: bool,
 }
 
@@ -122,6 +188,7 @@ impl L2MetaLayer {
             || self.commit_cooldown_remaining > 0
             || self.applied_policy.committed
     }
+    /// Creates a new value of this type.
     pub fn new() -> Self {
         let mut gate_cfg = SpectralGateConfig::with_window(16);
         gate_cfg.history_discount_enabled = true;
@@ -165,6 +232,7 @@ impl L2MetaLayer {
         }
     }
 
+    /// Performs step for this type.
     pub fn step(
         &mut self,
         state: &SystemState,
@@ -390,6 +458,7 @@ impl L2MetaLayer {
         Ok(result)
     }
 
+    /// Performs configure spectral control for this type.
     pub fn configure_spectral_control(&mut self, enabled: bool) {
         self.spectral_control_enabled = enabled;
         self.spectral_gate.configure_control(enabled);
@@ -513,6 +582,7 @@ impl L2MetaLayer {
         }
     }
 
+    /// Performs take rollback effect for this type.
     pub fn take_rollback_effect(&mut self) -> Option<RuleEffect> {
         if self.last_consequence_score < -0.05 {
             self.rollback_effect.take()

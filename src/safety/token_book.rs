@@ -7,11 +7,14 @@ use serde::{Deserialize, Serialize};
 use super::crypto::{ct_eq, hex_encode, hmac_sha256};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Data structure representing action boundary.
 pub struct ActionBoundary {
+    /// Allowed actions for this value.
     pub allowed_actions: BTreeSet<String>,
 }
 
 impl ActionBoundary {
+    /// Creates a new value of this type.
     pub fn new<I, S>(actions: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -21,32 +24,47 @@ impl ActionBoundary {
         Self { allowed_actions }
     }
 
+    /// Performs permits for this type.
     pub fn permits(&self, action: &str) -> bool {
         self.allowed_actions.contains(action)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Data structure representing authorization token.
 pub struct AuthorizationToken {
+    /// Identifier for the token.
     pub token_id: String,
+    /// Identifier for the owner.
     pub owner_id: String,
+    /// Epoch for this value.
     pub epoch: u64,
+    /// Identifier for the suggestion.
     pub suggestion_id: String,
+    /// Action for this value.
     pub action: String,
+    /// Args hash for this value.
     pub args_hash: String,
+    /// Issued at step for this value.
     pub issued_at_step: u64,
+    /// Number of ttl.
     pub ttl_steps: u64,
+    /// Mac for this value.
     pub mac: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Data structure representing token book.
 pub struct TokenBook {
+    /// Collection of issued.
     pub issued: Vec<AuthorizationToken>,
+    /// Consumed for this value.
     pub consumed: BTreeSet<String>,
     next_seq: u64,
 }
 
 impl TokenBook {
+    /// Creates a new value of this type.
     pub fn new() -> Self {
         Self::default()
     }
@@ -70,6 +88,7 @@ impl TokenBook {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Performs issue for this type.
     pub fn issue(
         &mut self,
         key: &[u8],
@@ -114,6 +133,7 @@ impl TokenBook {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// Performs consume for this type.
     pub fn consume(
         &mut self,
         key: &[u8],

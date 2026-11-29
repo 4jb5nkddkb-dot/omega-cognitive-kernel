@@ -4,9 +4,11 @@ use crate::prelude::*;
 use crate::error::Result;
 use crate::types::{MetaMetrics, SystemState};
 
+/// Data structure representing meta monitor.
 pub struct MetaMonitor;
 
 impl MetaMonitor {
+    /// Performs evaluate for this type.
     pub fn evaluate(&self, state: &SystemState) -> Result<MetaMetrics> {
         let complexity =
             (state.active_code.len() as f64 * 0.12) + (state.total_steps as f64 * 0.01);

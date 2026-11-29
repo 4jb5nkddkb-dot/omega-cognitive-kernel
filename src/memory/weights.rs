@@ -7,16 +7,25 @@ use serde::{Deserialize, Serialize};
 use crate::error::{OmegaError, Result};
 use crate::safety::crypto::{hex_encode, sha256};
 
+/// Constant defining weights magic.
 pub const WEIGHTS_MAGIC: &str = "OMEGAWTS";
+/// Constant defining weights version.
 pub const WEIGHTS_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Data structure representing weights payload.
 pub struct WeightsPayload {
+    /// Magic for this value.
     pub magic: String,
+    /// Version for this value.
     pub version: u32,
+    /// Mapping of weights.
     pub weights: BTreeMap<String, f64>,
+    /// Collection of delta history.
     pub delta_history: Vec<BTreeMap<String, f64>>,
+    /// Mapping of extra.
     pub extra: BTreeMap<String, serde_json::Value>,
+    /// Checksum for this value.
     pub checksum: String,
 }
 
@@ -36,6 +45,7 @@ fn compute_checksum(
     Ok(hex_encode(&sha256(&bytes)))
 }
 
+/// Performs export weights for this type.
 pub fn export_weights(
     weights: BTreeMap<String, f64>,
     delta_history: Vec<BTreeMap<String, f64>>,
@@ -52,6 +62,7 @@ pub fn export_weights(
     })
 }
 
+/// Performs verify weights for this type.
 pub fn verify_weights(payload: &WeightsPayload) -> bool {
     if payload.magic != WEIGHTS_MAGIC || payload.version == 0 || payload.version > WEIGHTS_VERSION {
         return false;
@@ -70,6 +81,7 @@ pub fn verify_weights(payload: &WeightsPayload) -> bool {
     payload.checksum == expected
 }
 
+/// Performs migrate payload for this type.
 pub fn migrate_payload(payload: &WeightsPayload) -> Result<WeightsPayload> {
     if payload.magic != WEIGHTS_MAGIC || payload.version == 0 {
         return Err(OmegaError::Persist("invalid weights payload header".into()));
@@ -92,6 +104,7 @@ pub fn migrate_payload(payload: &WeightsPayload) -> Result<WeightsPayload> {
     export_weights(clean_weights, clean_deltas, extra)
 }
 
+/// Performs squash delta history for this type.
 pub fn squash_delta_history(payload: &mut WeightsPayload, keep_recent: usize) -> Result<usize> {
     if payload.delta_history.len() <= keep_recent {
         return Ok(0);

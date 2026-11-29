@@ -26,119 +26,198 @@ pub type KernelEvent = AuditEvent;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[non_exhaustive]
+/// Typed event emitted by the kernel and persisted in its append-only audit log.
 pub enum AuditEvent {
+    /// A kernel step completed.
     Step {
+        /// Kernel step number associated with the event.
         step: u64,
+        /// Goal submitted for the step.
         goal: String,
+        /// Action selected or produced by the kernel.
         action: String,
+        /// Average prediction error reported for the step.
         avg_err: f64,
+        /// Prediction-error damping factor used for the step.
         damping: f64,
     },
+    /// A proposed patch passed validation and was accepted.
     PatchAccepted {
+        /// Kernel step number associated with the patch.
         step: u64,
+        /// Unique identifier assigned to the accepted patch.
         patch_id: Uuid,
+        /// Prediction-error damping factor used for the step.
         damping: f64,
+        /// Human-readable summary of the accepted change.
         description: String,
     },
+    /// A proposed patch was rejected and not applied.
     PatchRejected {
+        /// Kernel step number associated with the proposal.
         step: u64,
+        /// Explanation for rejecting the patch.
         reason: String,
     },
+    /// A kernel snapshot was saved as a checkpoint.
     Checkpoint {
+        /// Identifier for the checkpoint.
         checkpoint_id: Uuid,
+        /// Kernel step captured by the checkpoint.
         step: u64,
+        /// Human-readable label for the checkpoint.
         label: String,
     },
+    /// Kernel state was restored from a checkpoint.
     Rollback {
+        /// Identifier for the checkpoint.
         checkpoint_id: Uuid,
+        /// Kernel step number before the restore.
         step_before: u64,
     },
+    /// A task episode completed and its reward was recorded.
     TaskEpisode {
+        /// Name or description of the completed task.
         task: String,
+        /// Reward observed for the episode.
         reward: f64,
+        /// Number of steps used by the episode.
         steps: u32,
     },
     /// Tool-call gate: proposed tool was on allow-list and recorded.
     ToolAllowed {
+        /// Name of the tool admitted by the gate.
         tool: String,
     },
     /// Tool-call gate: proposed tool blocked (deny-list or not allowed).
     ToolDenied {
+        /// Name of the tool rejected by the gate.
         tool: String,
+        /// Explanation for denying the tool call.
         reason: String,
     },
     /// L2 entered the fixed-point regime.
     FixedPointEntered {
+        /// Kernel step at which L2 entered the regime.
         step: u64,
+        /// Alignment score measured at entry.
         alignment_score: f64,
     },
     /// L2 exited the fixed-point regime.
     FixedPointExited {
+        /// Kernel step at which L2 exited the regime.
         step: u64,
+        /// Alignment score measured at exit.
         alignment_score: f64,
+        /// Number of steps spent in the current regime or arm.
         dwell_steps: u64,
     },
+    /// L2 proposed a policy modulation.
     L2ModulationProposed {
+        /// Kernel step associated with the proposal.
         step: u64,
+        /// Score assigned to the proposal.
         score: f64,
     },
+    /// L2 committed a proposed policy modulation.
     L2ModulationCommitted {
+        /// Kernel step at which the modulation was committed.
         step: u64,
+        /// Score assigned to the committed modulation.
         score: f64,
+        /// Gain applied when committing the modulation.
         gain: f64,
     },
+    /// Telemetry for a step executed by an external host was processed.
     ExternalStep {
+        /// Identifier of the step represented by this value.
         step_id: u64,
+        /// Prediction error measured for this step.
         prediction_error: f64,
+        /// Risk observed while executing this step.
         observed_risk: f64,
+        /// L1 gate decision returned to the host.
         l1_gate: String,
+        /// Whether the host was instructed to keep its current policy.
         keep_steady: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// Identifier of the patch proposed for this step, if any.
         patch_id: Option<String>,
     },
+    /// The host was instructed to restore a checkpoint after a degraded step.
     ExternalRollback {
+        /// Identifier of the step represented by this value.
         step_id: u64,
+        /// Identifier for the checkpoint.
         checkpoint_id: String,
+        /// Number of consecutive rollbacks at this point.
         consecutive_rollbacks: u32,
+        /// Remaining cooldown steps before another patch may be considered.
         next_cooldown: u64,
     },
+    /// A duplicate or out-of-order external step identifier was ignored.
     ExternalStepDuplicate {
+        /// Identifier of the step represented by this value.
         step_id: u64,
+        /// Most recent external step identifier already processed.
         last_step_id: u64,
     },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Timestamped event stored in the append-only audit log.
 pub struct AuditRecord {
+    /// UTC timestamp when the event was recorded.
     pub ts: crate::UtcTimestamp,
+    /// Audit event recorded at this timestamp.
     pub event: AuditEvent,
 }
 
 /// Operator-facing rollup of an audit.jsonl file.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct AuditSummary {
+    /// Total number of audit records summarized.
     pub total_events: usize,
+    /// Number of steps completed by the run.
     pub steps: usize,
+    /// Number of patches accepted during the run.
     pub patches_accepted: usize,
+    /// Number of rejected patches.
     pub patches_rejected: usize,
+    /// Number of checkpoint events.
     pub checkpoints: usize,
+    /// Number of rollback events.
     pub rollbacks: usize,
+    /// Number of completed task episodes.
     pub task_episodes: usize,
+    /// Number of tool calls allowed by the gate.
     pub tools_allowed: usize,
+    /// Number of tool calls denied by the gate.
     pub tools_denied: usize,
+    /// Number of entries into the L2 fixed-point regime.
     pub fixed_point_enters: usize,
+    /// Number of exits from the L2 fixed-point regime.
     pub fixed_point_exits: usize,
+    /// Number of L2 modulation proposals.
     pub l2_modulation_proposals: usize,
+    /// Number of L2 modulation commits.
     pub l2_modulation_commits: usize,
+    /// Timestamp of the first record, if the input was non-empty.
     pub first_ts: Option<crate::UtcTimestamp>,
+    /// Timestamp of the last record, if the input was non-empty.
     pub last_ts: Option<crate::UtcTimestamp>,
+    /// Most recent action.
     pub last_action: Option<String>,
+    /// Most recent average error.
     pub last_avg_err: Option<f64>,
+    /// Most recent damping.
     pub last_damping: Option<f64>,
+    /// Action names paired with their occurrence counts.
     pub action_counts: Vec<(String, usize)>,
 }
 
 impl AuditSummary {
+    /// Builds an operator-facing summary from audit records in input order.
     pub fn from_records(rows: &[AuditRecord]) -> Self {
         use hashbrown::HashMap;
         let mut s = AuditSummary {
@@ -195,7 +274,9 @@ impl AuditSummary {
     }
 }
 
+/// Data structure representing audit log.
 pub struct AuditLog {
+    /// Path for this value.
     pub path: PathBuf,
 }
 
@@ -253,6 +334,7 @@ impl AuditLog {
         ))
     }
 
+    /// Performs beside state for this type.
     pub fn beside_state(state_path: &Path) -> Self {
         let path = state_path
             .parent()
@@ -261,6 +343,7 @@ impl AuditLog {
         Self { path }
     }
 
+    /// Performs append for this type.
     pub fn append(&self, event: AuditEvent) -> Result<()> {
         self.append_with_max_bytes(event, DEFAULT_MAX_AUDIT_BYTES)
     }
@@ -339,6 +422,7 @@ impl AuditLog {
         Ok(())
     }
 
+    /// Performs tail for this type.
     pub fn tail(&self, n: usize) -> Result<Vec<AuditRecord>> {
         let mut rows = self.read_all()?;
         if rows.len() > n {
@@ -392,7 +476,7 @@ impl AuditLog {
         Ok(rows)
     }
 
-    /// Current file length in bytes (0 if missing). Use as the cursor for [`poll_after`].
+    /// Current file length in bytes (0 if missing). Use as the cursor for [`AuditLog::poll_after`].
     pub fn byte_len(&self) -> Result<u64> {
         if !self.path.exists() {
             return Ok(0);
@@ -465,6 +549,7 @@ impl AuditLog {
         Ok((rows, new_offset))
     }
 
+    /// Performs summarize for this type.
     pub fn summarize(&self) -> Result<AuditSummary> {
         let rows = self.read_all()?;
         Ok(AuditSummary::from_records(&rows))

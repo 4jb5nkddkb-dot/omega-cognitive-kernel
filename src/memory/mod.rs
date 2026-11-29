@@ -1,10 +1,14 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// Compare-and-swap state and step-counter support.
 pub mod cas;
 pub mod case;
+/// Utilities for consolidating memory traces.
 pub mod consolidation;
+/// Strategy-memory records and statistics.
 pub mod strategy;
+/// Serialization and validation for strategy weights.
 pub mod weights;
 
 use crate::error::Result;
@@ -20,19 +24,25 @@ pub use weights::{
 };
 
 #[derive(Debug, Default)]
+/// Data structure representing memory facade.
 pub struct MemoryFacade {
+    /// Case for this value.
     pub case: CaseMemory,
+    /// Strategy for this value.
     pub strategy: StrategyMemory,
+    /// Cas for this value.
     pub cas: CasState,
     /// Active structured cognitive effect (updated when L1 commits a patch).
     pub cognitive_effect: RuleEffect,
 }
 
 impl MemoryFacade {
+    /// Creates a new value of this type.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Performs retrieve for this type.
     pub fn retrieve(&self, query: &str, k: usize) -> Result<BTreeMap<String, serde_json::Value>> {
         let mut ctx = BTreeMap::new();
         let cases = self.case.retrieve(query, k);

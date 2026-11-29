@@ -5,19 +5,66 @@ use alloc::string::String;
 use core::fmt;
 use uuid::Uuid;
 
+/// Error returned by the kernel's public operations.
+///
+/// The type implements `std::error::Error` when the `std` feature is enabled; its `Display`
+/// implementation is also available in `no_std` builds.
+///
+/// # Examples
+///
+/// ```
+/// use omega_cognitive_kernel::OmegaError;
+///
+/// let error = OmegaError::ConstraintViolation("risk limit exceeded".into());
+/// assert_eq!(error.to_string(), "Constraint violation: risk limit exceeded");
+/// assert!(matches!(error, OmegaError::ConstraintViolation(_)));
+/// ```
 #[derive(Debug)]
 pub enum OmegaError {
+    /// A requested operation violated a kernel constraint.
     ConstraintViolation(String),
+    /// A proposed action or patch was rejected by sandbox validation.
     SandboxRejection(String),
+    /// Execution was blocked by policy or authorization.
     ExecutionBlocked(String),
+    /// A memory operation failed.
     Memory(String),
+    /// Loading or persisting kernel state failed.
     Persist(String),
-    StepNotExecuted { step_id: Uuid, reason: String },
-    StepExecutionOutcomeUnknown { step_id: Uuid, reason: String },
-    StepCommitIncomplete { step_id: Uuid, stage: String },
-    StepAlreadyCommitted { step_id: Uuid },
-    StepIdConflict { step_id: Uuid },
+    /// The step was not executed.
+    StepNotExecuted {
+        /// Identifier supplied for the step.
+        step_id: Uuid,
+        /// Why the step was not executed.
+        reason: String,
+    },
+    /// The step may have caused external effects, but its execution result is unknown.
+    StepExecutionOutcomeUnknown {
+        /// Identifier supplied for the step.
+        step_id: Uuid,
+        /// Why the outcome could not be established.
+        reason: String,
+    },
+    /// Step execution completed, but committing its state did not finish.
+    StepCommitIncomplete {
+        /// Identifier supplied for the step.
+        step_id: Uuid,
+        /// Commit stage that did not complete.
+        stage: String,
+    },
+    /// The step identifier was already committed, so the duplicate was not executed.
+    StepAlreadyCommitted {
+        /// Identifier supplied for the duplicate step.
+        step_id: Uuid,
+    },
+    /// The step identifier was previously used with a different goal.
+    StepIdConflict {
+        /// Identifier reused for a different goal.
+        step_id: Uuid,
+    },
+    /// Kernel configuration was invalid or could not be loaded.
     Config(String),
+    /// An underlying error that does not have a more specific kernel variant.
     Other(anyhow::Error),
 }
 
@@ -70,4 +117,5 @@ impl From<anyhow::Error> for OmegaError {
     }
 }
 
+/// Result type used by the kernel's public APIs.
 pub type Result<T> = core::result::Result<T, OmegaError>;

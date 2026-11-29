@@ -16,6 +16,7 @@ const H0: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
+/// Performs sha256 for this type.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut state = H0;
     let bit_len = (data.len() as u64) * 8;
@@ -76,6 +77,7 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
+/// Performs hmac sha256 for this type.
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut k_block = [0u8; 64];
     if key.len() > 64 {
@@ -103,6 +105,7 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     sha256(&outer)
 }
 
+/// Performs pbkdf2 hmac sha256 for this type.
 pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
     let iters = iterations.max(1);
     let mut msg = Vec::with_capacity(salt.len() + 4);
@@ -120,6 +123,7 @@ pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8;
     out
 }
 
+/// Performs ct eq for this type.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -131,6 +135,7 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// Performs hex encode for this type.
 pub fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);

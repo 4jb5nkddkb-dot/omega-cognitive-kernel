@@ -34,6 +34,7 @@ use url::Url;
 /// Implement this trait to feed real sensors, files, HTTP status, or any other
 /// source into the kernel. The default `MultiModalObserver` is a pure simulation.
 pub trait Observer {
+    /// Performs item for this type.
     fn observe(&mut self) -> Result<Vec<Observation>>;
 }
 
@@ -44,6 +45,7 @@ pub trait Observer {
 #[cfg(all(feature = "std", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "async"))))]
 pub trait AsyncObserver {
+    /// Performs output for this type.
     fn observe_async(&mut self) -> impl Future<Output = Result<Vec<Observation>>> + Send;
 }
 
@@ -58,6 +60,7 @@ pub struct AsyncObserverAdapter<O> {
 #[cfg(feature = "async")]
 #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
 impl<O> AsyncObserverAdapter<O> {
+    /// Creates a new value of this type.
     pub fn new(observer: O) -> Self {
         Self {
             inner: Arc::new(Mutex::new(Some(observer))),
@@ -116,11 +119,14 @@ impl<O: Observer + Send + 'static> From<O> for AsyncObserverAdapter<O> {
     }
 }
 
+/// Data structure representing multi modal observer.
 pub struct MultiModalObserver {
+    /// Step counter for this value.
     pub step_counter: u64,
 }
 
 impl MultiModalObserver {
+    /// Creates a new value of this type.
     pub fn new() -> Self {
         Self { step_counter: 0 }
     }
@@ -158,6 +164,7 @@ pub struct FileObserver {
 
 #[cfg(feature = "std")]
 impl FileObserver {
+    /// Creates a new value of this type.
     pub fn new(path: impl AsRef<Path>) -> Self {
         Self {
             path: path.as_ref().to_path_buf(),
@@ -206,6 +213,7 @@ pub struct DirSnapshotObserver {
 
 #[cfg(feature = "std")]
 impl DirSnapshotObserver {
+    /// Creates a new value of this type.
     pub fn new(path: impl AsRef<Path>) -> Self {
         Self {
             path: path.as_ref().to_path_buf(),
@@ -214,6 +222,7 @@ impl DirSnapshotObserver {
         }
     }
 
+    /// Performs maximum entries for this type.
     pub fn max_entries(mut self, n: usize) -> Self {
         self.max_entries = n.max(1);
         self
@@ -651,6 +660,7 @@ pub struct HttpObserver {
 
 #[cfg(feature = "std")]
 impl HttpObserver {
+    /// Creates a new value of this type.
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
@@ -663,16 +673,19 @@ impl HttpObserver {
         }
     }
 
+    /// Performs timeout for this type.
     pub fn timeout(mut self, d: Duration) -> Self {
         self.timeout = d;
         self
     }
 
+    /// Performs connect timeout for this type.
     pub fn connect_timeout(mut self, d: Duration) -> Self {
         self.connect_timeout = d;
         self
     }
 
+    /// Performs maximum response bytes for this type.
     pub fn max_response_bytes(mut self, max: usize) -> Self {
         self.max_response_bytes = max.max(1);
         self
@@ -729,6 +742,7 @@ pub struct AsyncFileObserver {
 #[cfg(all(feature = "std", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "async"))))]
 impl AsyncFileObserver {
+    /// Creates a new value of this type.
     pub fn new(path: impl AsRef<Path>) -> Self {
         Self {
             path: path.as_ref().to_path_buf(),
@@ -782,6 +796,7 @@ pub struct AsyncDirSnapshotObserver {
 #[cfg(all(feature = "std", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "async"))))]
 impl AsyncDirSnapshotObserver {
+    /// Creates a new value of this type.
     pub fn new(path: impl AsRef<Path>) -> Self {
         Self {
             path: path.as_ref().to_path_buf(),
@@ -790,6 +805,7 @@ impl AsyncDirSnapshotObserver {
         }
     }
 
+    /// Performs maximum entries for this type.
     pub fn max_entries(mut self, n: usize) -> Self {
         self.max_entries = n.max(1);
         self
@@ -988,6 +1004,7 @@ pub struct AsyncHttpObserver {
 #[cfg(all(feature = "std", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "async"))))]
 impl AsyncHttpObserver {
+    /// Creates a new value of this type.
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
@@ -998,16 +1015,19 @@ impl AsyncHttpObserver {
         }
     }
 
+    /// Performs timeout for this type.
     pub fn timeout(mut self, d: Duration) -> Self {
         self.timeout = d;
         self
     }
 
+    /// Performs connect timeout for this type.
     pub fn connect_timeout(mut self, d: Duration) -> Self {
         self.connect_timeout = d;
         self
     }
 
+    /// Performs maximum response bytes for this type.
     pub fn max_response_bytes(mut self, max: usize) -> Self {
         self.max_response_bytes = max.max(1);
         self
