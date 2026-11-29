@@ -1,6 +1,6 @@
 # Architecture — Omega Cognitive Kernel
 
-**Source baseline:** `0.9.0`
+**Source baseline:** `0.10.0`
 **State schema:** `6`
 **Positioning:** Training-free online strategy-patch runtime with an auditable control loop.
 
@@ -165,7 +165,7 @@ Stable design contracts are the bounded `RuleEffect` surface, independent L1/L2 
   - `CodeSandbox` performs static rule, keyword, and bounds checking only—it does **not** compile or execute arbitrary code.
 - **Built-in authorization and cryptographic primitives**: `TokenBook` implements built-in capability authorization using pure-Rust SHA-256 / HMAC-SHA256 primitives, while `Vault` uses `PBKDF2-HMAC-SHA256` key derivation and **XChaCha20-Poly1305** (with a 24-byte OS CSPRNG random nonce) for sealed storage while retaining read-only compatibility for legacy v1 payloads. These primitives and cryptographic wrappers have **not** undergone an external independent security audit.
   
-## Independent layer closed loops (v0.7.0 - v0.9.0)
+## Independent layer closed loops (v0.7.0 - v0.10.0)
 
 - **Static layer switches vs. dynamic runtime gate**: `LayerSwitches` and 7 `LoopPreset` configurations control static per-layer enablement (`L0`/`L1`/`L2`) independently from the dynamic `L1RuntimeGate`, allowing each closed loop to be toggled or isolated without altering runtime gating heuristics.
 - **External telemetry closed-loop contract**: `ClosedLoopSession` drives external host loops via `StepTelemetry` inputs and `ControlDirective` outputs across both Rust (`omega-kernel step-external`) and Python bindings.
@@ -176,3 +176,7 @@ Stable design contracts are the bounded `RuleEffect` surface, independent L1/L2 
 - **Non-finite telemetry guard (v0.8.0)**: `CooldownTracker::can_patch` rejects non-finite floats (`NaN` / `±inf`) at the entry boundary to prevent anomalous telemetry from corrupting policy weights.
 - **CheckpointStore UUID backing (v0.9.0)**: When `autosave` and `auto_checkpoint_on_patch` are enabled, `ClosedLoopSession::step_external` automatically calls `Kernel::checkpoint` under the `Active` patch path to persist a real `CheckpointStore` snapshot, while maintaining parallel compatibility with the original `"ckpt-<step_id>"` identifier in `ExternalLoopState` (`last_checkpoint_uuid`) and `ControlDirective` (`checkpoint_uuid` / `rollback_checkpoint_uuid`).
   
+- **Bounded multi-parameter policy space (v0.10.0)**: `PolicySchema` and `ParameterSpec` define a bounded multi-dimensional parameter space backed by standard-library `BTreeMap` with zero `0.x` crate exposure.
+- **Cross-process parameter persistence and rollback (v0.10.0)**: `ExternalLoopState` persists `current_params` and `last_checkpoint_params` across processes for automatic parameter rollback.
+- **Unified session error type (v0.10.0)**: `ClosedLoopSession` unifies its error type to `OmegaError`.
+- **Pluggable StateStore trait (v0.10.0)**: `StateStore` provides a pluggable persistence abstraction with `FileStateStore` and `MemoryStateStore` implementations.
