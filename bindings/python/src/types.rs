@@ -1,6 +1,10 @@
 use pyo3::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use omega_cognitive_kernel::{
+    l2::control::L2GateState, KernelMetricsSnapshot as CoreKernelMetricsSnapshot,
+};
+
 /// Kernel status information
 #[pyclass(from_py_object, get_all)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,6 +55,83 @@ impl KernelStatus {
             self.total_steps, self.avg_prediction_error, self.adaptation_score,
             self.checkpoint_count, self.in_fixed_point
         )
+    }
+}
+
+/// Read-only snapshot of the kernel's current in-memory operational metrics.
+#[pyclass(from_py_object, frozen, get_all)]
+#[derive(Debug, Clone)]
+pub struct KernelMetricsSnapshot {
+    pub steps_total: u64,
+    pub cases_in_memory: usize,
+    pub case_memory_capacity: usize,
+    pub strategies_in_memory: usize,
+    pub active_modules: usize,
+    pub retained_patch_history: usize,
+    pub average_prediction_error: f64,
+    pub adaptation_score: f64,
+    pub error_damping: f64,
+    pub explore_bonus: f64,
+    pub risk_tolerance: f64,
+    pub max_risk: f64,
+    pub self_modify_enabled: bool,
+    pub l2_enabled: bool,
+    pub l2_in_fixed_point: bool,
+    pub l2_defensive_mode: bool,
+    pub l2_gate_state: String,
+    pub l2_dwell_steps: u64,
+    pub l2_alignment_score: f64,
+    pub l2_alpha: f64,
+    pub l2_beta: f64,
+    pub l2_lyapunov_potential: f64,
+    pub l2_dayan_residual: f64,
+    pub l2_lyapunov_veto: bool,
+    pub l2_meta_cache_hit: bool,
+    pub l2_meta_cache_entries: usize,
+    pub l2_commit_cooldown_remaining: u64,
+    pub l2_negative_consequence_streak: u32,
+    pub l2_last_consequence_score: f64,
+}
+
+impl From<CoreKernelMetricsSnapshot> for KernelMetricsSnapshot {
+    fn from(snapshot: CoreKernelMetricsSnapshot) -> Self {
+        let l2_gate_state = match snapshot.l2_gate_state {
+            L2GateState::Dormant => "DORMANT",
+            L2GateState::Active => "ACTIVE",
+        }
+        .to_owned();
+
+        Self {
+            steps_total: snapshot.steps_total,
+            cases_in_memory: snapshot.cases_in_memory,
+            case_memory_capacity: snapshot.case_memory_capacity,
+            strategies_in_memory: snapshot.strategies_in_memory,
+            active_modules: snapshot.active_modules,
+            retained_patch_history: snapshot.retained_patch_history,
+            average_prediction_error: snapshot.average_prediction_error,
+            adaptation_score: snapshot.adaptation_score,
+            error_damping: snapshot.error_damping,
+            explore_bonus: snapshot.explore_bonus,
+            risk_tolerance: snapshot.risk_tolerance,
+            max_risk: snapshot.max_risk,
+            self_modify_enabled: snapshot.self_modify_enabled,
+            l2_enabled: snapshot.l2_enabled,
+            l2_in_fixed_point: snapshot.l2_in_fixed_point,
+            l2_defensive_mode: snapshot.l2_defensive_mode,
+            l2_gate_state,
+            l2_dwell_steps: snapshot.l2_dwell_steps,
+            l2_alignment_score: snapshot.l2_alignment_score,
+            l2_alpha: snapshot.l2_alpha,
+            l2_beta: snapshot.l2_beta,
+            l2_lyapunov_potential: snapshot.l2_lyapunov_potential,
+            l2_dayan_residual: snapshot.l2_dayan_residual,
+            l2_lyapunov_veto: snapshot.l2_lyapunov_veto,
+            l2_meta_cache_hit: snapshot.l2_meta_cache_hit,
+            l2_meta_cache_entries: snapshot.l2_meta_cache_entries,
+            l2_commit_cooldown_remaining: snapshot.l2_commit_cooldown_remaining,
+            l2_negative_consequence_streak: snapshot.l2_negative_consequence_streak,
+            l2_last_consequence_score: snapshot.l2_last_consequence_score,
+        }
     }
 }
 

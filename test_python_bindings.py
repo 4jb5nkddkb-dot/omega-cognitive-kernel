@@ -302,6 +302,110 @@ def test_self_modify_flag_survives_restart(state_path):
     assert reopened.status().self_modify_enabled is True
 
 
+def test_metrics_snapshot_maps_core_fields_and_is_read_only(kernel):
+    metrics = kernel.metrics_snapshot()
+    assert isinstance(metrics, ok.KernelMetricsSnapshot)
+    assert metrics.steps_total == 0
+
+    kernel.run("metrics snapshot", 2)
+    metrics = kernel.metrics_snapshot()
+    status = kernel.status()
+    expected_fields = {
+        "steps_total",
+        "cases_in_memory",
+        "case_memory_capacity",
+        "strategies_in_memory",
+        "active_modules",
+        "retained_patch_history",
+        "average_prediction_error",
+        "adaptation_score",
+        "error_damping",
+        "explore_bonus",
+        "risk_tolerance",
+        "max_risk",
+        "self_modify_enabled",
+        "l2_enabled",
+        "l2_in_fixed_point",
+        "l2_defensive_mode",
+        "l2_gate_state",
+        "l2_dwell_steps",
+        "l2_alignment_score",
+        "l2_alpha",
+        "l2_beta",
+        "l2_lyapunov_potential",
+        "l2_dayan_residual",
+        "l2_lyapunov_veto",
+        "l2_meta_cache_hit",
+        "l2_meta_cache_entries",
+        "l2_commit_cooldown_remaining",
+        "l2_negative_consequence_streak",
+        "l2_last_consequence_score",
+    }
+    assert all(hasattr(metrics, field) for field in expected_fields)
+    assert metrics.steps_total == status.total_steps == 2
+    assert metrics.cases_in_memory == status.case_count
+    assert metrics.strategies_in_memory == status.strategy_count
+    assert metrics.active_modules == status.active_modules
+    assert metrics.average_prediction_error == pytest.approx(
+        status.avg_prediction_error
+    )
+    assert metrics.l2_gate_state in {"DORMANT", "ACTIVE"}
+    assert isinstance(metrics.l2_negative_consequence_streak, int)
+    with pytest.raises(AttributeError):
+        metrics.steps_total = 99
+
+
+def test_kernel_context_manager_saves_on_exit_and_can_be_reused(state_path):
+    kernel = ok.Kernel.with_state_path(str(state_path))
+    kernel.set_autosave(False)
+
+    with kernel as entered:
+        assert entered is kernel
+        entered.step("context-managed kernel")
+        assert not state_path.exists()
+
+    assert state_path.is_file()
+    assert ok.Kernel.open(str(state_path)).status().total_steps == 1
+
+    with kernel as entered:
+        assert entered is kernel
+
+    assert ok.Kernel.open(str(state_path)).status().total_steps == 1
+
+
+def test_kernel_context_manager_saves_before_reraising_block_error(state_path):
+    kernel = ok.Kernel.with_state_path(str(state_path))
+    kernel.set_autosave(False)
+
+    with pytest.raises(RuntimeError, match="managed block failed"):
+        with kernel as entered:
+            entered.step("exceptional context exit")
+            assert not state_path.exists()
+            raise RuntimeError("managed block failed")
+
+    assert state_path.is_file()
+    assert ok.Kernel.open(str(state_path)).status().total_steps == 1
+
+
+def test_kernel_context_manager_propagates_save_failures(state_path):
+    failed_save_path = state_path.parent / "kernel-failed-save"
+    kernel = ok.Kernel.with_state_path(str(failed_save_path))
+
+    with pytest.raises(ValueError):
+        with kernel:
+            failed_save_path.mkdir()
+
+    chained_path = state_path.parent / "kernel-failed-save-with-body-error"
+    kernel = ok.Kernel.with_state_path(str(chained_path))
+    with pytest.raises(ValueError) as save_error:
+        with kernel:
+            chained_path.mkdir()
+            raise RuntimeError("managed block failed")
+
+    assert isinstance(save_error.value.__context__, RuntimeError)
+    assert str(save_error.value.__context__) == "managed block failed"
+
+
 def test_closed_loop_session_context_manager_saves_on_exit(state_path):
     session = ok.ClosedLoopSession.from_preset("deterministic", str(state_path))
 

@@ -32,6 +32,17 @@ kernel.save()
 
 `Kernel.open(path)` loads an existing state file or creates a new kernel at that path. `Kernel.in_memory()` instead stores kernel snapshots in an in-process `MemoryStateStore`; audit logs and explicit checkpoint files still use their existing file-backed paths. Always use a dedicated state directory with file-backed kernels.
 
+`Kernel` can also be used as a synchronous context manager. Leaving the `with` block saves state through the configured store, including when the block raises; the original exception is not suppressed. If the final save fails, the save error is raised and Python chains any block exception as its context. This is a persistence boundary, not a resource-close or rollback boundary: the kernel remains usable after the block, and repeated `with` blocks save again.
+
+```python
+import omega_cognitive_kernel_python as ok
+
+with ok.Kernel.with_state_path("./agent-state.json") as kernel:
+    kernel.run("maintain coherent self-model", 10)
+    metrics = kernel.metrics_snapshot()
+    print(metrics.steps_total, metrics.average_prediction_error)
+```
+
 ### `ClosedLoopSession` Quick start
 
 ```python
@@ -52,10 +63,10 @@ You can also pass the optional `policy_schema_json` parameter to `ClosedLoopSess
 
 ## Exposed API
 
-- `Kernel`: `new`, `with_state_path`, `in_memory`, `open`, `from_config_path`, `step`, `run`, `status`, `save`, `snapshot_json`, `apply_snapshot_json`.
+- `Kernel`: `new`, `with_state_path`, `in_memory`, `open`, `from_config_path`, `step`, `run`, `status`, `metrics_snapshot`, `save`, `snapshot_json`, `apply_snapshot_json`, and synchronous context-manager support.
 - Safety and policy controls: `create_checkpoint`, `list_checkpoints`, `rollback`, `set_strategy_weight`, `set_l2_enabled`, `set_audit_max_bytes`, `audit_max_bytes`, `redact_user_content`, `set_redact_user_content`, and `has_custom_state_store`.
 - Runtime settings: `autosave`, `auto_checkpoint_on_patch`, and `dump_trajectory` getters/setters; `trajectory_max_bytes()` / `set_trajectory_max_bytes()` control the default 64 MiB trajectory limit.
-- Observability: `replay_trajectory`, `AuditLog.beside_state`, `read_all`, `tail`, `poll_after`, `summarize`.
+- Observability: `KernelMetricsSnapshot` is a read-only snapshot of current counts, scalar gauges, and L2 gate state; `replay_trajectory`, `AuditLog.beside_state`, `read_all`, `tail`, `poll_after`, and `summarize`.
 - `CheckpointStore`: read persisted checkpoint metadata and snapshots.
 - `ClosedLoopSession`: closed-loop control session supporting all 7 `(L0, L1, L2)` presets (`deterministic`, `hot_patcher`, `meta_guard`, `fast_adapt`, `steady_prior`, `control_plane`, `full_kernel`), with `from_preset`, `switches_json`, `step_internal_json`, and `step_external_json`.
 
