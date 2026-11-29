@@ -8,6 +8,8 @@ The benchmark does **not** claim that one run proves improvement. It aggregates 
 
 ## Run
 
+Core hot-path microbenchmarks: `cargo bench --bench core_bench -- --json`.
+
 ```bash
 cargo run --release --bin omega-kernel -- benchmark-l2
 ```
