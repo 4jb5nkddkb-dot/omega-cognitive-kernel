@@ -896,13 +896,12 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
 
     #[test]
     fn parses_fixed_point_enter_and_exit_events() {
         let rows = vec![
             AuditRecord {
-                ts: Utc::now(),
+                ts: omega_cognitive_kernel::UtcTimestamp::now(),
                 event: AuditEvent::Step {
                     step: 1,
                     goal: "g".into(),
@@ -912,14 +911,14 @@ mod tests {
                 },
             },
             AuditRecord {
-                ts: Utc::now(),
+                ts: omega_cognitive_kernel::UtcTimestamp::now(),
                 event: AuditEvent::FixedPointEntered {
                     step: 4,
                     alignment_score: 0.91,
                 },
             },
             AuditRecord {
-                ts: Utc::now(),
+                ts: omega_cognitive_kernel::UtcTimestamp::now(),
                 event: AuditEvent::FixedPointExited {
                     step: 11,
                     alignment_score: 0.43,
