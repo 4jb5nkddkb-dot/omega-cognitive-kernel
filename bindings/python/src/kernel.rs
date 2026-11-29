@@ -56,14 +56,16 @@ impl Kernel {
 
     /// Execute a single step
     pub fn step(&mut self, goal: &str) -> PyResult<RunReport> {
+        let early_avg_err = self.inner.inner.l0.memory.cas.avg_prediction_error;
         let result = self.inner.step(goal).map_err(PythonBindingError::Kernel)?;
+        let final_avg_err = self.inner.inner.l0.memory.cas.avg_prediction_error;
         let report = RunReport {
             steps: 1,
             patches_accepted: if result.l1.patched { 1 } else { 0 },
-            early_avg_err: self.inner.inner.l0.memory.cas.avg_prediction_error,
-            final_avg_err: self.inner.inner.l0.memory.cas.avg_prediction_error,
+            early_avg_err,
+            final_avg_err,
             final_damping: self.inner.inner.l0.memory.cognitive_effect.error_damping,
-            error_decreased: false,
+            error_decreased: final_avg_err < early_avg_err,
             last_actions: result
                 .trajectory
                 .actions
@@ -121,6 +123,18 @@ impl Kernel {
             last_l2_decision: status
                 .last_l2_decision
                 .and_then(|decision| serde_json::to_string(&decision).ok()),
+            l2_gate_state: serde_json::to_string(&status.l2_gate_state).ok(),
+            l2_alpha: status.l2_alpha,
+            l2_expert_weights: status.l2_expert_weights,
+            l2_beta: status.l2_beta,
+            l2_lyapunov_potential: status.l2_lyapunov_potential,
+            l2_lyapunov_veto: status.l2_lyapunov_veto,
+            l2_meta_cache_hit: status.l2_meta_cache_hit,
+            l2_dayan_residual: status.l2_dayan_residual,
+            l2_applied_policy: serde_json::to_string(&status.l2_applied_policy).ok(),
+            l2_pending_policy: serde_json::to_string(&status.l2_pending_policy).ok(),
+            l2_meta_cache_entries: status.l2_meta_cache_entries,
+            l2_last_rejection_reason: status.l2_last_rejection_reason,
         };
         Ok(py_status)
     }
@@ -237,6 +251,19 @@ impl Kernel {
                     patched: r.patched,
                     avg_err: r.avg_err,
                     goal: r.goal,
+                    l2_decision: r
+                        .l2_decision
+                        .and_then(|decision| serde_json::to_string(&decision).ok()),
+                    l2_gate_state: serde_json::to_string(&r.l2_gate_state).ok(),
+                    l2_alpha: r.l2_alpha,
+                    l2_expert_weights: r.l2_expert_weights,
+                    l2_beta: r.l2_beta,
+                    l2_lyapunov_potential: r.l2_lyapunov_potential,
+                    l2_lyapunov_veto: r.l2_lyapunov_veto,
+                    l2_meta_cache_hit: r.l2_meta_cache_hit,
+                    l2_dayan_residual: r.l2_dayan_residual,
+                    l2_applied_policy: serde_json::to_string(&r.l2_applied_policy).ok(),
+                    l2_pending_policy: serde_json::to_string(&r.l2_pending_policy).ok(),
                 })
                 .collect(),
         };

@@ -62,6 +62,19 @@ def test_single_step_and_run(kernel):
     assert kernel.status().total_steps == 4
 
 
+def test_single_step_error_change_matches_before_and_after_state(kernel):
+    observed = set()
+    for index in range(64):
+        before = kernel.status().avg_prediction_error
+        report = kernel.step(f"varying prediction input {index}")
+        after = kernel.status().avg_prediction_error
+        assert report.early_avg_err == pytest.approx(before)
+        assert report.final_avg_err == pytest.approx(after)
+        assert report.error_decreased is (after < before)
+        observed.add(report.error_decreased)
+    assert observed == {False, True}
+
+
 def test_checkpoints_and_rollback(kernel):
     kernel.run("initial goal", 5)
     checkpoint = kernel.create_checkpoint("before_changes")
@@ -93,6 +106,11 @@ def test_snapshot_json_round_trip(kernel, state_path):
     assert restored.status().avg_prediction_error == pytest.approx(
         kernel.status().avg_prediction_error
     )
+    assert restored.status().l2_gate_state == kernel.status().l2_gate_state
+    assert restored.status().l2_applied_policy == kernel.status().l2_applied_policy
+    assert restored.status().l2_pending_policy == kernel.status().l2_pending_policy
+    assert restored.status().l2_alpha == pytest.approx(kernel.status().l2_alpha)
+    assert restored.status().l2_beta == pytest.approx(kernel.status().l2_beta)
 
     with pytest.raises(ValueError, match="expected ident"):
         restored.apply_snapshot_json("not valid JSON")
@@ -139,6 +157,19 @@ def test_trajectory_replay(kernel):
     assert [row.step for row in replay.tail] == [2, 3, 4]
     assert all(row.goal == "replay test" for row in replay.tail)
     assert sum(count for _, count in replay.action_counts) == 4
+    status = kernel.status()
+    assert status.l2_gate_state is not None
+    assert status.l2_applied_policy is not None
+    assert status.l2_pending_policy is not None
+    last = replay.tail[-1]
+    assert last.l2_gate_state is not None
+    assert last.l2_applied_policy is not None
+    assert last.l2_pending_policy is not None
+    assert last.l2_alpha == pytest.approx(status.l2_alpha)
+    assert last.l2_beta == pytest.approx(status.l2_beta)
+    assert last.l2_expert_weights.keys() == status.l2_expert_weights.keys()
+    for expert, weight in status.l2_expert_weights.items():
+        assert last.l2_expert_weights[expert] == pytest.approx(weight)
 
 
 def test_trajectory_size_limit_setting(kernel):

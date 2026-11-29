@@ -29,6 +29,18 @@ pub struct KernelStatus {
     pub l2_negative_consequence_streak: u32,
     /// JSON-encoded latest UCB/L2 decision; None when no UCB decision exists.
     pub last_l2_decision: Option<String>,
+    pub l2_gate_state: Option<String>,
+    pub l2_alpha: f64,
+    pub l2_expert_weights: std::collections::BTreeMap<String, f64>,
+    pub l2_beta: f64,
+    pub l2_lyapunov_potential: f64,
+    pub l2_lyapunov_veto: bool,
+    pub l2_meta_cache_hit: bool,
+    pub l2_dayan_residual: f64,
+    pub l2_applied_policy: Option<String>,
+    pub l2_pending_policy: Option<String>,
+    pub l2_meta_cache_entries: usize,
+    pub l2_last_rejection_reason: Option<String>,
 }
 
 #[pymethods]
@@ -244,6 +256,17 @@ pub struct TrajectoryReplayRow {
     pub patched: bool,
     pub avg_err: Option<f64>,
     pub goal: Option<String>,
+    pub l2_decision: Option<String>,
+    pub l2_gate_state: Option<String>,
+    pub l2_alpha: f64,
+    pub l2_expert_weights: std::collections::BTreeMap<String, f64>,
+    pub l2_beta: f64,
+    pub l2_lyapunov_potential: f64,
+    pub l2_lyapunov_veto: bool,
+    pub l2_meta_cache_hit: bool,
+    pub l2_dayan_residual: f64,
+    pub l2_applied_policy: Option<String>,
+    pub l2_pending_policy: Option<String>,
 }
 
 /// Trajectory replay summary
