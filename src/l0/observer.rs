@@ -272,7 +272,7 @@ const MAX_HTTP_REDIRECTS: usize = 5;
     feature = "std",
     any(feature = "ureq", all(feature = "async", feature = "reqwest"))
 ))]
-fn parse_http_url(raw: &str) -> Result<Url> {
+pub(crate) fn parse_http_url(raw: &str) -> Result<Url> {
     let url = Url::parse(raw)
         .map_err(|_| OmegaError::ExecutionBlocked("HttpObserver URL is invalid".into()))?;
     if !matches!(url.scheme(), "http" | "https")
@@ -478,13 +478,73 @@ fn redirected_http_url(current: &Url, status: u16, location: Option<&str>) -> Re
 }
 
 #[cfg(all(feature = "std", feature = "ureq"))]
+pub(crate) fn fetch_http_sync_preview(
+    current: Url,
+    timeout: Duration,
+    connect_timeout: Duration,
+    max_response_bytes: usize,
+) -> Result<(u16, Vec<u8>, bool)> {
+    fetch_http_sync_preview_with_resolver(
+        current,
+        timeout,
+        connect_timeout,
+        max_response_bytes,
+        resolve_public_http_target,
+    )
+}
+
+#[cfg(all(feature = "std", feature = "ureq"))]
+pub(crate) fn fetch_http_sync_preview_with_resolver<F>(
+    current: Url,
+    timeout: Duration,
+    connect_timeout: Duration,
+    max_response_bytes: usize,
+    resolve: F,
+) -> Result<(u16, Vec<u8>, bool)>
+where
+    F: FnMut(&Url, Duration) -> Result<Vec<SocketAddr>>,
+{
+    fetch_http_sync_with_resolver_mode(
+        current,
+        timeout,
+        connect_timeout,
+        max_response_bytes,
+        true,
+        resolve,
+    )
+}
+
+#[cfg(all(feature = "std", feature = "ureq"))]
 fn fetch_http_sync_with_resolver<F>(
+    current: Url,
+    timeout: Duration,
+    connect_timeout: Duration,
+    max_response_bytes: usize,
+    resolve: F,
+) -> Result<(u16, Vec<u8>)>
+where
+    F: FnMut(&Url, Duration) -> Result<Vec<SocketAddr>>,
+{
+    let (status, body, _) = fetch_http_sync_with_resolver_mode(
+        current,
+        timeout,
+        connect_timeout,
+        max_response_bytes,
+        false,
+        resolve,
+    )?;
+    Ok((status, body))
+}
+
+#[cfg(all(feature = "std", feature = "ureq"))]
+fn fetch_http_sync_with_resolver_mode<F>(
     mut current: Url,
     timeout: Duration,
     connect_timeout: Duration,
     max_response_bytes: usize,
+    truncate_to_limit: bool,
     mut resolve: F,
-) -> Result<(u16, Vec<u8>)>
+) -> Result<(u16, Vec<u8>, bool)>
 where
     F: FnMut(&Url, Duration) -> Result<Vec<SocketAddr>>,
 {
@@ -541,12 +601,14 @@ where
             .take(read_limit)
             .read_to_end(&mut body)
             .map_err(|_| OmegaError::ExecutionBlocked("HttpObserver body read failed".into()))?;
-        if body.len() > max_response_bytes {
+        let truncated = body.len() > max_response_bytes;
+        if truncated && !truncate_to_limit {
             return Err(OmegaError::ExecutionBlocked(
                 "HttpObserver response body exceeds configured limit".into(),
             ));
         }
-        return Ok((status, body));
+        body.truncate(max_response_bytes);
+        return Ok((status, body, truncated));
     }
     Err(OmegaError::ExecutionBlocked(
         "HttpObserver exceeded redirect limit".into(),
