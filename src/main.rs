@@ -332,7 +332,7 @@ fn open_kernel(cli: &Cli) -> anyhow::Result<Kernel> {
             .unwrap_or_else(|| cfg.resolved_state_path());
         let mut kernel = Kernel::open(Some(&state_path.to_string_lossy()))?;
         kernel.apply_config(&cfg);
-        kernel.state_path = state_path;
+        kernel.set_state_path(state_path);
         return Ok(kernel);
     }
     let mut kernel = Kernel::open(state_path(cli).as_deref())?;
@@ -418,7 +418,7 @@ fn main() -> anyhow::Result<()> {
         } => {
             let mut kernel = open_kernel(&cli)?;
             if *no_save {
-                kernel.autosave = false;
+                kernel.set_autosave(false);
             }
             let report = kernel.run(goal, *steps)?;
             if !*no_save {
@@ -480,7 +480,10 @@ fn main() -> anyhow::Result<()> {
             }
             let mut kernel = open_kernel(&cli)?;
             kernel.reset()?;
-            println!("reset ok; state cleared at {}", kernel.state_path.display());
+            println!(
+                "reset ok; state cleared at {}",
+                kernel.state_path().display()
+            );
         }
         Commands::Demo { steps } => {
             println!("Omega Kernel Demo (S3: audit · checkpoint · consequence)\n");
@@ -495,9 +498,9 @@ fn main() -> anyhow::Result<()> {
                 std::fs::create_dir_all(&demo_dir)?;
                 Kernel::with_state_path(demo_dir.join("state.json"))
             };
-            let demo_path = kernel.state_path.clone();
-            kernel.autosave = true;
-            kernel.dump_trajectory = true;
+            let demo_path = kernel.state_path().to_path_buf();
+            kernel.set_autosave(true);
+            kernel.set_dump_trajectory(true);
             let report =
                 kernel.run("maintain coherent self-model while acting in world", *steps)?;
             kernel.save()?;
@@ -521,7 +524,7 @@ fn main() -> anyhow::Result<()> {
         }
         Commands::Audit { tail, summary } => {
             let kernel = open_kernel(&cli)?;
-            let log = AuditLog::beside_state(&kernel.state_path);
+            let log = AuditLog::beside_state(kernel.state_path());
             if *summary {
                 let policy = load_intervention(&cli);
                 print_audit_summary(&log, &policy)?;
@@ -540,7 +543,7 @@ fn main() -> anyhow::Result<()> {
                 p.clone()
             } else {
                 let kernel = open_kernel(&cli)?;
-                let mut p = kernel.state_path.clone();
+                let mut p = kernel.state_path().to_path_buf();
                 p.set_file_name("trajectory.jsonl");
                 p
             };
@@ -608,7 +611,7 @@ fn main() -> anyhow::Result<()> {
             kernel.rollback(id)?;
             kernel.save()?;
             println!("rolled back to {id}");
-            println!("now at step {}", kernel.inner.total_steps);
+            println!("now at step {}", kernel.inner().total_steps);
         }
         Commands::Task { episodes, steps } => {
             let mut kernel = open_kernel(&cli)?;
@@ -900,7 +903,7 @@ fn main() -> anyhow::Result<()> {
         }
         Commands::AuditPoll { offset } => {
             let kernel = open_kernel(&cli)?;
-            let log = AuditLog::beside_state(&kernel.state_path);
+            let log = AuditLog::beside_state(kernel.state_path());
             let (rows, next) = log.poll_after(*offset)?;
             println!("offset_in  : {offset}");
             println!("offset_out : {next}");
@@ -924,7 +927,7 @@ fn main() -> anyhow::Result<()> {
             }
             let mut kernel = open_kernel(&cli)?;
             if *no_save {
-                kernel.autosave = false;
+                kernel.set_autosave(false);
             }
             let mut session = ClosedLoopSession::from_kernel(kernel, &cfg);
             let telemetry = StepTelemetry {

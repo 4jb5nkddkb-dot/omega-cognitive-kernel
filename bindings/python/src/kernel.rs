@@ -56,15 +56,15 @@ impl Kernel {
 
     /// Execute a single step
     pub fn step(&mut self, goal: &str) -> PyResult<RunReport> {
-        let early_avg_err = self.inner.inner.l0.memory.cas.avg_prediction_error;
+        let early_avg_err = self.inner.inner().l0.memory.cas.avg_prediction_error;
         let result = self.inner.step(goal).map_err(PythonBindingError::Kernel)?;
-        let final_avg_err = self.inner.inner.l0.memory.cas.avg_prediction_error;
+        let final_avg_err = self.inner.inner().l0.memory.cas.avg_prediction_error;
         let report = RunReport {
             steps: 1,
             patches_accepted: if result.l1.patched { 1 } else { 0 },
             early_avg_err,
             final_avg_err,
-            final_damping: self.inner.inner.l0.memory.cognitive_effect.error_damping,
+            final_damping: self.inner.inner().l0.memory.cognitive_effect.error_damping,
             error_decreased: final_avg_err < early_avg_err,
             last_actions: result
                 .trajectory
@@ -272,37 +272,37 @@ impl Kernel {
 
     /// Get state path
     pub fn state_path(&self) -> String {
-        self.inner.state_path.display().to_string()
+        self.inner.state_path().display().to_string()
     }
 
     /// Get autosave setting
     pub fn autosave(&self) -> bool {
-        self.inner.autosave
+        self.inner.autosave()
     }
 
     /// Set autosave
     pub fn set_autosave(&mut self, value: bool) {
-        self.inner.autosave = value;
+        self.inner.set_autosave(value);
     }
 
     /// Get auto_checkpoint_on_patch setting
     pub fn auto_checkpoint_on_patch(&self) -> bool {
-        self.inner.auto_checkpoint_on_patch
+        self.inner.auto_checkpoint_on_patch()
     }
 
     /// Set auto_checkpoint_on_patch
     pub fn set_auto_checkpoint_on_patch(&mut self, value: bool) {
-        self.inner.auto_checkpoint_on_patch = value;
+        self.inner.set_auto_checkpoint_on_patch(value);
     }
 
     /// Get dump_trajectory setting
     pub fn dump_trajectory(&self) -> bool {
-        self.inner.dump_trajectory
+        self.inner.dump_trajectory()
     }
 
     /// Set dump_trajectory
     pub fn set_dump_trajectory(&mut self, value: bool) {
-        self.inner.dump_trajectory = value;
+        self.inner.set_dump_trajectory(value);
     }
 
     /// Get the maximum trajectory JSONL file size in bytes.
@@ -318,8 +318,8 @@ impl Kernel {
     fn __repr__(&self) -> String {
         format!(
             "Kernel(state_path={}, steps={})",
-            self.inner.state_path.display(),
-            self.inner.inner.total_steps
+            self.inner.state_path().display(),
+            self.inner.inner().total_steps
         )
     }
 }

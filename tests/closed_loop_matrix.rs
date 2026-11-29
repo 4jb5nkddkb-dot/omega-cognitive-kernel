@@ -28,8 +28,8 @@ fn new_isolated_session(
     std::fs::create_dir_all(&dir).expect("create temp test dir");
     let state_path = dir.join("state.json");
     let mut kernel = DefaultKernel::with_state_path(state_path);
-    kernel.autosave = false;
-    kernel.dump_trajectory = false;
+    kernel.set_autosave(false);
+    kernel.set_dump_trajectory(false);
     (ClosedLoopSession::from_kernel(kernel, config), dir)
 }
 
@@ -346,8 +346,8 @@ fn external_loop_state_and_audit_survive_restart() {
 
     let ckpt_uuid = {
         let mut kernel = DefaultKernel::with_state_path(state_path.clone());
-        kernel.autosave = true;
-        kernel.dump_trajectory = false;
+        kernel.set_autosave(true);
+        kernel.set_dump_trajectory(false);
         let mut session = ClosedLoopSession::from_kernel(kernel, &cfg);
         let first = session
             .step_external(telemetry(1, 0.50, 0.20, None))
@@ -579,8 +579,8 @@ fn policy_schema_bounded_updates_and_cross_restart_rollback() {
 
     {
         let mut kernel = DefaultKernel::with_state_path(state_path.clone());
-        kernel.autosave = true;
-        kernel.dump_trajectory = false;
+        kernel.set_autosave(true);
+        kernel.set_dump_trajectory(false);
         let mut session = ClosedLoopSession::from_kernel(kernel, &cfg);
 
         let d1 = session
@@ -595,8 +595,8 @@ fn policy_schema_bounded_updates_and_cross_restart_rollback() {
 
     let state_str = state_path.to_str().expect("utf8 path");
     let mut reopened = DefaultKernel::open(Some(state_str)).expect("reopen");
-    reopened.autosave = true;
-    reopened.dump_trajectory = false;
+    reopened.set_autosave(true);
+    reopened.set_dump_trajectory(false);
     let mut session2 = ClosedLoopSession::from_kernel(reopened, &cfg);
 
     let rolled = session2
@@ -656,8 +656,8 @@ fn external_step_returns_audit_append_failure() {
     let blocker = root.join("not-a-directory");
     std::fs::write(&blocker, "file blocks audit parent").expect("create blocker");
     let mut kernel = DefaultKernel::with_state_path(blocker.join("state.json"));
-    kernel.autosave = false;
-    kernel.dump_trajectory = false;
+    kernel.set_autosave(false);
+    kernel.set_dump_trajectory(false);
     let cfg = KernelConfig::default().with_loop_preset(LoopPreset::HotPatcher);
     let mut session = ClosedLoopSession::from_kernel(kernel, &cfg);
 

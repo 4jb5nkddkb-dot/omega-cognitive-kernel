@@ -38,8 +38,8 @@ fn main() -> Result<()> {
     .echo_stdout(true);
 
     let mut kernel = Kernel::with_adapters(observer, executor, ConstrainedDecisionMaker);
-    kernel.autosave = false;
-    kernel.auto_checkpoint_on_patch = false;
+    kernel.set_autosave(false);
+    kernel.set_auto_checkpoint_on_patch(false);
 
     let report = kernel.run("adapt to external file signal", 5)?;
     println!(

@@ -144,8 +144,8 @@ fn resolve_state_path() -> Result<PathBuf> {
         omega_cognitive_kernel::new_uuid()
     ));
     let mut k = Kernel::with_state_path(&path);
-    k.autosave = true;
-    k.auto_checkpoint_on_patch = true;
+    k.set_autosave(true);
+    k.set_auto_checkpoint_on_patch(true);
     let _ = k.run("shim demo trail", 5)?;
     k.save()?;
     println!("(no state arg — wrote demo trail at {})", path.display());

@@ -6,9 +6,9 @@ use omega_cognitive_kernel::Kernel;
 
 fn main() {
     let mut source = Kernel::with_state_path("/tmp/omega-wasm-runtime-source.json");
-    source.autosave = false;
-    source.dump_trajectory = false;
-    source.auto_checkpoint_on_patch = false;
+    source.set_autosave(false);
+    source.set_dump_trajectory(false);
+    source.set_auto_checkpoint_on_patch(false);
 
     for _ in 0..4 {
         source
@@ -21,9 +21,9 @@ fn main() {
         .expect("snapshot serialization should work under WASI");
 
     let mut restored = Kernel::with_state_path("/tmp/omega-wasm-runtime-restored.json");
-    restored.autosave = false;
-    restored.dump_trajectory = false;
-    restored.auto_checkpoint_on_patch = false;
+    restored.set_autosave(false);
+    restored.set_dump_trajectory(false);
+    restored.set_auto_checkpoint_on_patch(false);
     restored
         .apply_snapshot_json(&snapshot)
         .expect("snapshot restore should work under WASI");

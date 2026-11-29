@@ -152,9 +152,9 @@ impl DashboardApp {
         if state.exists() {
             let _ = kernel.load();
         }
-        kernel.autosave = true;
-        kernel.dump_trajectory = true;
-        kernel.inner.l1.self_modify_enabled = false;
+        kernel.set_autosave(true);
+        kernel.set_dump_trajectory(true);
+        kernel.inner_mut().l1.self_modify_enabled = false;
 
         let slot = WorkspaceSlot {
             label: "default".into(),
@@ -183,13 +183,13 @@ impl DashboardApp {
     }
 
     fn refresh_flags_from_kernel(&mut self) {
-        self.self_modify = self.kernel.inner.l1.self_modify_enabled;
-        self.dump_trajectory = self.kernel.dump_trajectory;
+        self.self_modify = self.kernel.inner().l1.self_modify_enabled;
+        self.dump_trajectory = self.kernel.dump_trajectory();
     }
 
     fn apply_flags_to_kernel(&mut self) {
-        self.kernel.inner.l1.self_modify_enabled = self.self_modify;
-        self.kernel.dump_trajectory = self.dump_trajectory;
+        self.kernel.inner_mut().l1.self_modify_enabled = self.self_modify;
+        self.kernel.set_dump_trajectory(self.dump_trajectory);
     }
 
     fn refresh_fixed_point_events(&mut self) {
@@ -200,7 +200,7 @@ impl DashboardApp {
     }
 
     fn poll_audit_once(&mut self) {
-        let log = AuditLog::beside_state(&self.kernel.state_path);
+        let log = AuditLog::beside_state(self.kernel.state_path());
         match log.poll_after(self.audit_offset) {
             Ok((rows, next)) => {
                 for r in &rows {
@@ -244,7 +244,7 @@ impl DashboardApp {
         let _ = self.kernel.save();
         match Kernel::open(path.to_str()) {
             Ok(mut k) => {
-                k.autosave = true;
+                k.set_autosave(true);
                 self.kernel = k;
                 self.active_workspace = idx;
                 self.refresh_flags_from_kernel();
@@ -266,9 +266,9 @@ impl DashboardApp {
         {
             let _ = self.kernel.save();
             let mut k = Kernel::with_state_path(&path);
-            k.autosave = true;
-            k.dump_trajectory = self.dump_trajectory;
-            k.inner.l1.self_modify_enabled = self.self_modify;
+            k.set_autosave(true);
+            k.set_dump_trajectory(self.dump_trajectory);
+            k.inner_mut().l1.self_modify_enabled = self.self_modify;
             let _ = k.save();
             self.kernel = k;
             self.remember_workspace(path.clone(), None);
@@ -300,8 +300,8 @@ impl DashboardApp {
                     let line = format!(
                         "step {i:>2}  act={act:<10} patched={}  damp={:.2}  err={:.3}  fp={}",
                         r.l1.patched,
-                        self.kernel.inner.l0.memory.cognitive_effect.error_damping,
-                        self.kernel.inner.l0.memory.cas.avg_prediction_error,
+                        self.kernel.inner().l0.memory.cognitive_effect.error_damping,
+                        self.kernel.inner().l0.memory.cas.avg_prediction_error,
                         r.l2.in_fixed_point
                     );
                     self.last_log.push(line);
@@ -339,7 +339,7 @@ impl DashboardApp {
         {
             match Kernel::open(path.to_str()) {
                 Ok(mut k) => {
-                    k.autosave = true;
+                    k.set_autosave(true);
                     self.kernel = k;
                     self.remember_workspace(path.clone(), None);
                     self.refresh_flags_from_kernel();
@@ -406,7 +406,7 @@ impl eframe::App for DashboardApp {
 
         egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(format!("state: {}", self.kernel.state_path.display()));
+                ui.label(format!("state: {}", self.kernel.state_path().display()));
                 ui.separator();
                 let st = self.kernel.status();
                 ui.label(format!(
@@ -604,7 +604,7 @@ impl DashboardApp {
 
     fn ui_audit(&mut self, ui: &mut egui::Ui) {
         ui.heading("Audit");
-        let log = AuditLog::beside_state(&self.kernel.state_path);
+        let log = AuditLog::beside_state(self.kernel.state_path());
         match log.summarize() {
             Ok(s) => {
                 ui.label(format!("log: {}", log.path.display()));
@@ -742,7 +742,7 @@ impl DashboardApp {
                 .weak()
                 .small(),
         );
-        let strategies = self.kernel.inner.l0.memory.strategy.retrieve("", 50);
+        let strategies = self.kernel.inner().l0.memory.strategy.retrieve("", 50);
         if strategies.is_empty() {
             ui.label("(none yet — run some steps)");
             return;
@@ -798,7 +798,7 @@ impl DashboardApp {
         }
 
         ui.add_space(12.0);
-        ui.label(format!("state: {}", self.kernel.state_path.display()));
+        ui.label(format!("state: {}", self.kernel.state_path().display()));
         ui.horizontal(|ui| {
             if ui.button("Open state").clicked() {
                 self.load_state_dialog();
@@ -812,7 +812,7 @@ impl DashboardApp {
                     .set_file_name("state.json")
                     .save_file()
                 {
-                    self.kernel.state_path = path.clone();
+                    self.kernel.set_state_path(path.clone());
                     match self.kernel.save() {
                         Ok(()) => self.status_msg = format!("saved {}", path.display()),
                         Err(e) => self.error = Some(format!("{e}")),
