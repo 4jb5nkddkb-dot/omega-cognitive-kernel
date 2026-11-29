@@ -721,7 +721,7 @@ mod tests {
         assert!(msg.contains("newer") || msg.contains("99"), "{msg}");
         let _ = fs::remove_file(&path);
     }
-    
+
     #[test]
     fn memory_state_store_round_trip() {
         let store = MemoryStateStore::new();
