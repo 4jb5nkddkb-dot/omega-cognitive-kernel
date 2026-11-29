@@ -89,6 +89,9 @@ where
         prediction_error: f64,
         goal: &str,
     ) -> Result<L2Result> {
+        let span =
+            tracing::info_span!("orchestrator.external_telemetry", step_id, prediction_error);
+        let _entered = span.enter();
         self.total_steps = self.total_steps.max(step_id);
         let state = SystemState {
             active_code: self.l1.store.active.clone(),
@@ -135,7 +138,13 @@ where
         Before: FnMut() -> Result<()>,
         After: FnMut() -> Result<()>,
     {
+        let span = tracing::info_span!(
+            "orchestrator.step",
+            step = self.total_steps.saturating_add(1)
+        );
+        let _entered = span.enter();
         self.total_steps += 1;
+        tracing::debug!(step = self.total_steps, "orchestration step started");
 
         let intent = Intent {
             goal: high_level_goal.to_string(),
@@ -169,6 +178,12 @@ where
             }
         }
         let l1_write_blocked = self.l2.blocks_l1_write();
+        tracing::debug!(
+            step = self.total_steps,
+            blocked_by_l2 = l1_write_blocked,
+            self_modify_enabled = self.l1.self_modify_enabled,
+            "L1 write arbitration evaluated"
+        );
         let (l0, l1) = (&mut self.l0, &mut self.l1);
         let mut l1_result = if l1_write_blocked {
             RestoreSelfModifyGuard::with_disabled(l1, |l1| l1.process(&trajectory, &mut l0.memory))?
@@ -259,6 +274,17 @@ where
         if let Some(nudged) = &l2_result.effect_nudge {
             self.l0.memory.cognitive_effect = nudged.clone();
         }
+
+        tracing::info!(
+            step = self.total_steps,
+            patched = l1_result.patched,
+            blocked_by_l2 = l1_write_blocked,
+            l2_enabled = self.l2.enabled,
+            l2_in_fixed_point = self.l2.in_fixed_point,
+            l2_gate_state = ?self.l2.controller.gate_state,
+            l2_alignment_score = self.l2.last_alignment_score,
+            "orchestration step completed"
+        );
 
         Ok(StepResult {
             trajectory,
