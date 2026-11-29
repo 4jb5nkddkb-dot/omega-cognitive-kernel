@@ -5,7 +5,7 @@ use omega_cognitive_kernel::api::{
 use omega_cognitive_kernel::audit::AuditLog;
 use omega_cognitive_kernel::checkpoint::CheckpointStore;
 use omega_cognitive_kernel::config::{
-    KernelConfig, L1RuntimeGate, LayerSwitches, LoopMode, LoopPreset,
+    KernelConfig, L1RuntimeGate, LayerSwitches, LoopMode, LoopPreset, ParameterSpec, PatchDirection, PolicySchema,
 };
 use omega_cognitive_kernel::orchestrator::CooldownTracker;
 
@@ -495,4 +495,113 @@ fn external_loop_long_horizon_noisy_stress_stays_finite() {
         }
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+#[test]
+fn policy_schema_validation_rejects_invalid_specs() {
+    let valid = PolicySchema {
+        params: vec![
+            ParameterSpec {
+                name: String::from("temperature"),
+                min: 0.1,
+                max: 0.9,
+                initial: 0.7,
+                max_step: 0.2,
+                direction: PatchDirection::DecreaseOnError,
+            },
+            ParameterSpec {
+                name: String::from("retry_backoff_ms"),
+                min: 200.0,
+                max: 5000.0,
+                initial: 500.0,
+                max_step: 800.0,
+                direction: PatchDirection::IncreaseOnError,
+            },
+        ],
+    };
+    assert!(valid.validate().is_ok());
+
+    let dup = PolicySchema {
+        params: vec![valid.params[0].clone(), valid.params[0].clone()],
+    };
+    assert!(dup.validate().is_err());
+
+    let bad_bounds = ParameterSpec {
+        name: String::from("bad"),
+        min: 1.0,
+        max: 0.5,
+        initial: 0.7,
+        max_step: 0.1,
+        direction: PatchDirection::DecreaseOnError,
+    };
+    assert!(bad_bounds.validate().is_err());
+}
+
+#[test]
+fn policy_schema_bounded_updates_and_cross_restart_rollback() {
+    let dir = std::env::temp_dir().join(format!(
+        "omega-policy-schema-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let state_path = dir.join("state.json");
+
+    let schema = PolicySchema {
+        params: vec![
+            ParameterSpec {
+                name: String::from("temperature"),
+                min: 0.1,
+                max: 0.9,
+                initial: 0.7,
+                max_step: 0.2,
+                direction: PatchDirection::DecreaseOnError,
+            },
+            ParameterSpec {
+                name: String::from("retry_backoff_ms"),
+                min: 200.0,
+                max: 5000.0,
+                initial: 500.0,
+                max_step: 800.0,
+                direction: PatchDirection::IncreaseOnError,
+            },
+        ],
+    };
+    let cfg = KernelConfig::default()
+        .with_loop_preset(LoopPreset::ControlPlane)
+        .with_policy_schema(schema);
+
+    {
+        let mut kernel = DefaultKernel::with_state_path(state_path.clone());
+        kernel.autosave = true;
+        kernel.dump_trajectory = false;
+        let mut session = ClosedLoopSession::from_kernel(kernel, &cfg);
+
+        let d1 = session
+            .step_external(telemetry(1, 0.75, 0.20, None))
+            .expect("schema step 1");
+        let patch = d1.rule_patch.expect("patch emitted");
+        assert_eq!(patch.param_updates.len(), 2);
+        let active = d1.active_params.expect("active params");
+        assert!(active["temperature"] < 0.7 && active["temperature"] >= 0.1);
+        assert!(active["retry_backoff_ms"] > 500.0 && active["retry_backoff_ms"] <= 5000.0);
+    }
+
+    let state_str = state_path.to_str().expect("utf8 path");
+    let mut reopened = DefaultKernel::open(Some(state_str)).expect("reopen");
+    reopened.autosave = true;
+    reopened.dump_trajectory = false;
+    let mut session2 = ClosedLoopSession::from_kernel(reopened, &cfg);
+
+    let rolled = session2
+        .step_external(telemetry(2, 0.80, 0.20, Some(ExternalOutcome::Degraded)))
+        .expect("rollback across restart");
+    let restored = rolled.active_params.expect("restored params");
+    assert!((restored["temperature"] - 0.7).abs() < 1e-9);
+    assert!((restored["retry_backoff_ms"] - 500.0).abs() < 1e-9);
+
+    let _ = std::fs::remove_dir_all(dir);
 }
