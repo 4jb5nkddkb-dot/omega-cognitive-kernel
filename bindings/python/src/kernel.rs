@@ -426,7 +426,9 @@ impl ClosedLoopSession {
     /// Persist session state when leaving a Python `with` statement.
     ///
     /// The state is saved even when the managed block raises; returning `false`
-    /// leaves the original exception unsuppressed.
+    /// leaves the original exception unsuppressed when saving succeeds. A save
+    /// error is propagated and Python chains any block exception as its
+    /// `__context__`.
     pub fn __exit__(
         &mut self,
         _exc_type: Option<&Bound<'_, PyAny>>,
