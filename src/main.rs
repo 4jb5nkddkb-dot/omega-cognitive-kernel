@@ -934,9 +934,7 @@ fn main() -> anyhow::Result<()> {
                 signal_window: vec![*error],
                 last_outcome: outcome.map(Into::into),
             };
-            let directive = session
-                .step_external(telemetry)
-                ?;
+            let directive = session.step_external(telemetry)?;
             if *json {
                 println!("{}", serde_json::to_string_pretty(&directive)?);
             } else {

@@ -21,15 +21,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         kernel.autosave = true;
         kernel.dump_trajectory = false;
         let mut session = ClosedLoopSession::from_kernel(kernel, &cfg);
-        let d1 = session
-            .step_external(StepTelemetry {
-                step_id: 1,
-                prediction_error: 0.60,
-                observed_risk: 0.20,
-                signal_window: vec![0.60],
-                last_outcome: None,
-            })
-            ?;
+        let d1 = session.step_external(StepTelemetry {
+            step_id: 1,
+            prediction_error: 0.60,
+            observed_risk: 0.20,
+            signal_window: vec![0.60],
+            last_outcome: None,
+        })?;
         println!(
             "Process A -> gate={:?} patch={:?}",
             d1.l1_gate, d1.rule_patch
@@ -42,15 +40,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     reopened.dump_trajectory = false;
     let mut session = ClosedLoopSession::from_kernel(reopened, &cfg);
 
-    let d2 = session
-        .step_external(StepTelemetry {
-            step_id: 2,
-            prediction_error: 0.65,
-            observed_risk: 0.20,
-            signal_window: vec![0.65],
-            last_outcome: Some(ExternalOutcome::Degraded),
-        })
-        ?;
+    let d2 = session.step_external(StepTelemetry {
+        step_id: 2,
+        prediction_error: 0.65,
+        observed_risk: 0.20,
+        signal_window: vec![0.65],
+        last_outcome: Some(ExternalOutcome::Degraded),
+    })?;
     println!(
         "Process B -> gate={:?} rollback={:?} cooldown={}",
         d2.l1_gate,
