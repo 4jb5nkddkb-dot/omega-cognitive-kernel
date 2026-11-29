@@ -156,6 +156,7 @@ where
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct KernelStatus {
     pub schema_version: u32,
     pub total_steps: u64,
@@ -195,6 +196,7 @@ pub struct KernelStatus {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct RunReport {
     pub steps: u64,
     pub patches_accepted: u64,
@@ -2736,6 +2738,7 @@ pub struct StepTelemetry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ParamPatch {
     pub name: String,
     pub old_value: f64,
@@ -2744,6 +2747,7 @@ pub struct ParamPatch {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RulePatchPayload {
     pub patch_id: String,
     pub shadow_only: bool,
@@ -2754,6 +2758,7 @@ pub struct RulePatchPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct L2PriorPayload {
     pub regime_detected: bool,
     pub history_discount_enabled: bool,
@@ -2773,6 +2778,7 @@ pub struct L2PriorPayload {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ControlDirective {
     pub step_id: u64,
     pub l1_gate: L1RuntimeGate,
@@ -2831,6 +2837,27 @@ fn build_l2_prior(
         alpha: l2_result.alpha,
         beta: l2_result.beta,
         selected_expert: l2_result.selected_expert.clone(),
+    }
+}
+/// Compute a bounded `[0.25, 1.0]` step-size damping factor from L2 stability
+/// metrics (`lyapunov_potential` and `alpha`). Higher potential dampens
+/// multi-parameter L1 steps to prevent overshoot; returns `1.0` when L2 is off.
+pub fn l2_step_damping(l2_prior: Option<&L2PriorPayload>) -> f64 {
+    match l2_prior {
+        Some(prior) => {
+            let pot = if prior.lyapunov_potential.is_finite() && prior.lyapunov_potential > 0.0 {
+                prior.lyapunov_potential
+            } else {
+                0.0
+            };
+            let alpha = if prior.alpha.is_finite() && prior.alpha > 0.0 {
+                prior.alpha
+            } else {
+                0.0
+            };
+            (1.0 / (1.0 + pot + 0.5 * alpha)).clamp(0.25, 1.0)
+        }
+        None => 1.0,
     }
 }
 pub struct ClosedLoopSession<
@@ -3076,6 +3103,7 @@ where
                     let excess = ((telemetry.prediction_error - self.error_threshold)
                         / (1.0 - self.error_threshold).max(1e-6))
                     .clamp(0.1, 1.0);
+                    let damping = l2_step_damping(l2_prior.as_ref());
                     let base_params = self
                         .current_params
                         .clone()
@@ -3088,8 +3116,8 @@ where
                             PatchDirection::IncreaseOnError => 1.0,
                             PatchDirection::DecreaseOnError => -1.0,
                         };
-                        let new_val =
-                            (old_val + sign * spec.max_step * excess).clamp(spec.min, spec.max);
+                        let new_val = (old_val + sign * spec.max_step * excess * damping)
+                            .clamp(spec.min, spec.max);
                         next_params.insert(spec.name.clone(), new_val);
                         updates.push(ParamPatch {
                             name: spec.name.clone(),
@@ -3174,6 +3202,7 @@ where
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum LoopBenchmarkScenario {
     Steady,
     Shift,
@@ -3181,6 +3210,7 @@ pub enum LoopBenchmarkScenario {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LoopPresetBenchmarkRow {
     pub preset: String,
     pub mode: String,
@@ -3193,6 +3223,7 @@ pub struct LoopPresetBenchmarkRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LoopMatrixBenchmarkReport {
     pub scenario: LoopBenchmarkScenario,
     pub steps_per_preset: u32,
