@@ -237,37 +237,24 @@ impl Executor for LoggingExecutor {
 #[cfg(feature = "ureq")]
 const HTTP_GET_BODY_LIMIT: usize = 2048;
 
-/// Safe GET-only fetch for tool-gate. HTTPS/HTTP only; response previews are
-/// capped at 2 KiB without reading the rest of the response body.
+/// Safe GET-only fetch for tool-gate. Only public HTTP(S) targets are allowed;
+/// redirect targets are revalidated and response previews are capped at 2 KiB.
 #[cfg(feature = "ureq")]
 fn safe_http_get(url: &str) -> Result<serde_json::Value> {
-    let url = url.trim();
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err(OmegaError::ExecutionBlocked(
-            "http_get: only http:// or https:// URLs allowed".into(),
-        ));
-    }
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout_read(Duration::from_secs(10))
-        .build();
-    let resp = agent
-        .get(url)
-        .call()
-        .map_err(|e| OmegaError::ExecutionBlocked(format!("http_get failed: {e}")))?;
-    let status = resp.status();
-    let mut bytes = Vec::new();
-    let mut limited = std::io::Read::take(resp.into_reader(), HTTP_GET_BODY_LIMIT as u64 + 1);
-    std::io::Read::read_to_end(&mut limited, &mut bytes)
-        .map_err(|e| OmegaError::ExecutionBlocked(format!("http_get body: {e}")))?;
-    let truncated = bytes.len() > HTTP_GET_BODY_LIMIT;
-    bytes.truncate(HTTP_GET_BODY_LIMIT);
+    let input_url = url.trim();
+    let parsed = crate::l0::observer::parse_http_url(input_url)?;
+    let (status, bytes, truncated) = crate::l0::observer::fetch_http_sync_preview(
+        parsed,
+        Duration::from_secs(10),
+        Duration::from_secs(5),
+        HTTP_GET_BODY_LIMIT,
+    )?;
     let preview = String::from_utf8_lossy(&bytes).into_owned();
     Ok(serde_json::json!({
         "status": "ok",
         "action": "http_get",
         "http_status": status,
-        "url": url,
+        "url": input_url,
         "body_preview": preview,
         "truncated": truncated,
         "effect": "network_get",
@@ -699,10 +686,38 @@ mod tests {
             stream.write_all(&[b'x'; 8192]).unwrap();
         });
 
-        let result = safe_http_get(&format!("http://{address}/large")).unwrap();
+        let url = crate::l0::observer::parse_http_url(&format!("http://{address}/large")).unwrap();
+        let (status, body, truncated) = crate::l0::observer::fetch_http_sync_preview_with_resolver(
+            url,
+            Duration::from_secs(2),
+            Duration::from_millis(300),
+            HTTP_GET_BODY_LIMIT,
+            move |_, _| Ok(vec![address]),
+        )
+        .unwrap();
         server.join().unwrap();
-        assert_eq!(result["body_preview"].as_str().unwrap().len(), 2048);
-        assert_eq!(result["truncated"], true);
+        assert_eq!(status, 200);
+        assert_eq!(body.len(), HTTP_GET_BODY_LIMIT);
+        assert!(truncated);
+    }
+
+    #[test]
+    #[cfg(feature = "ureq")]
+    fn http_get_rejects_private_and_metadata_ip_literals() {
+        for url in [
+            "http://127.0.0.1/",
+            "http://10.0.0.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/",
+        ] {
+            assert!(safe_http_get(url).is_err(), "accepted unsafe target {url}");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "ureq")]
+    fn http_get_rejects_credentialed_urls() {
+        assert!(safe_http_get("http://user:password@example.com/").is_err());
     }
 
     #[test]
