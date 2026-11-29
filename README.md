@@ -241,6 +241,8 @@ The current on-disk schema is version `6`. It persists total steps, biases, cons
 
 The optional `sqlite` feature links to a system SQLite library instead of bundling SQLite. Building it requires the system SQLite development library and headers; the linked runtime must be version 3.54.0 or newer. `SqliteStateStore` checks the linked version before opening or creating a database and rejects older versions to avoid [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459).
 
+Rust applications can import `omega_cognitive_kernel::AsyncStateStore` when both Cargo features `std` and `async` are enabled (for example, `--features "std,async"`). This root re-export is gated on `std + async` and is unavailable in no-`std` or non-async builds.
+
 External closed-loop mode supports cross-process persistence (`ExternalLoopState`, compatible with `schema v6`), structured audit events (`ExternalStep`, `ExternalRollback`, `ExternalStepDuplicate`), and real `L2MetaLayer` engine bridging.
 State writes serialize to a same-directory temporary file, call `sync_all`, and atomically rename the file. Audit append, trajectory writes, and autosave failures are returned to the caller instead of being silently ignored. These failures do not roll back an external action that an executor already performed; custom executors need their own timeout, idempotency, and recovery policy.
 
