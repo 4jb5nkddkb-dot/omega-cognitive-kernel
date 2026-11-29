@@ -942,6 +942,17 @@ where
         }
     }
 
+    /// Whether L1 may apply self-modifying patches.
+    pub fn l1_self_modify_enabled(&self) -> bool {
+        self.inner.l1.self_modify_enabled
+    }
+
+    /// Enable or disable L1 self-modification without exposing the mutable
+    /// orchestrator or bypassing the Kernel lifecycle.
+    pub fn set_l1_self_modify_enabled(&mut self, enabled: bool) {
+        self.inner.l1.self_modify_enabled = enabled;
+    }
+
     /// Feed back the short-term consequence of the latest L2 modulation.
     pub fn observe_l2_consequence(&mut self, reward_delta: f64, error_delta: f64, risk_delta: f64) {
         self.inner
@@ -1739,8 +1750,9 @@ where
         &self.inner
     }
 
-    /// Performs inner mut for this type.
-    pub fn inner_mut(&mut self) -> &mut OmegaOrchestrator<O, ModelBasedPredictor, D, E> {
+    // Keep mutation crate-private so callers cannot bypass Kernel's audit,
+    // step journal, and autosave lifecycle through the orchestrator.
+    pub(crate) fn inner_mut(&mut self) -> &mut OmegaOrchestrator<O, ModelBasedPredictor, D, E> {
         &mut self.inner
     }
 
@@ -1847,6 +1859,10 @@ mod tests {
         let mut kernel = Kernel::with_state_path(PathBuf::from("initial_state.json"));
         let _ = kernel.inner();
         let _ = kernel.inner_mut();
+
+        let self_modify = kernel.l1_self_modify_enabled();
+        kernel.set_l1_self_modify_enabled(!self_modify);
+        assert_eq!(kernel.l1_self_modify_enabled(), !self_modify);
 
         assert_eq!(kernel.state_path(), Path::new("initial_state.json"));
         kernel.set_state_path("updated_state.json");
