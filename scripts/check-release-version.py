@@ -1,13 +1,23 @@
 #!/usr/bin/env python3
-"""Check release tag and package versions without third-party dependencies."""
+"""Check release versions; Python 3.10 uses the optional tomli fallback."""
 
 import argparse
 import json
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError as exc:
+        raise SystemExit(
+            "Python 3.10 requires tomli for the release check; install it with "
+            "`python -m pip install tomli`."
+        ) from exc
 
 ROOT = Path(__file__).resolve().parent.parent
 

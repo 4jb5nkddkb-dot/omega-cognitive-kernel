@@ -17,6 +17,10 @@ Verify the registry pages rather than inferring published versions from Git tags
 
 ## Preconditions
 
+The release version check works with Python 3.10–3.15. Python 3.11 and newer use
+the standard-library `tomllib`; Python 3.10 needs the `tomli` fallback installed
+once with `python3 -m pip install tomli` before running the check.
+
 ```bash
 cargo test
 cargo clippy --all-targets -- -D warnings
