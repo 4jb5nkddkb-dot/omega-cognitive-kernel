@@ -57,6 +57,20 @@ fn main() -> omega_cognitive_kernel::Result<()> {
 }
 ```
 
+For optional SQLite persistence, enable the `sqlite` feature and pass the store
+to `Kernel::open_with_store`:
+
+```toml
+omega-cognitive-kernel = { path = "/path/to/omega-cognitive-kernel", features = ["sqlite"] }
+```
+
+```rust
+use omega_cognitive_kernel::{persist::SqliteStateStore, Kernel};
+
+let store = SqliteStateStore::open("./agent-state.sqlite")?;
+let mut k = Kernel::open_with_store(Box::new(store))?;
+```
+
 ---
 
 ## 3. Config file

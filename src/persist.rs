@@ -549,6 +549,204 @@ impl StateStore for MemoryStateStore {
     }
 }
 
+/// SQLite-backed [`StateStore`] for applications that enable the `sqlite` feature.
+///
+/// The database stores one schema-versioned snapshot. File-backed stores use WAL
+/// mode, a five-second busy timeout, and transactional snapshot replacement.
+#[cfg(feature = "sqlite")]
+#[derive(Debug)]
+pub struct SqliteStateStore {
+    connection: std::sync::Mutex<rusqlite::Connection>,
+}
+
+#[cfg(feature = "sqlite")]
+impl SqliteStateStore {
+    /// Open or create a file-backed SQLite state database.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            crate::private_fs::create_dir_all(parent)
+                .map_err(|error| sqlite_persist_error("create SQLite state directory", error))?;
+        }
+        if !path.exists() {
+            match crate::private_fs::open_options()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
+                Ok(file) => drop(file),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => {
+                    return Err(sqlite_persist_error("create SQLite state database", error));
+                }
+            }
+        }
+        let connection = rusqlite::Connection::open(path)
+            .map_err(|error| sqlite_persist_error("open SQLite state database", error))?;
+        Self::from_connection(connection, true)
+    }
+
+    /// Create an ephemeral, in-memory SQLite state database.
+    pub fn open_in_memory() -> Result<Self> {
+        let connection = rusqlite::Connection::open_in_memory()
+            .map_err(|error| sqlite_persist_error("open in-memory SQLite state database", error))?;
+        Self::from_connection(connection, false)
+    }
+
+    fn from_connection(connection: rusqlite::Connection, use_wal: bool) -> Result<Self> {
+        connection
+            .busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(|error| sqlite_persist_error("configure SQLite busy timeout", error))?;
+
+        if use_wal {
+            let journal_mode: String = connection
+                .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+                .map_err(|error| sqlite_persist_error("enable SQLite WAL mode", error))?;
+            if !journal_mode.eq_ignore_ascii_case("wal") {
+                return Err(OmegaError::Persist(format!(
+                    "SQLite refused WAL mode (reported {journal_mode})"
+                )));
+            }
+        }
+
+        connection
+            .execute_batch(
+                "PRAGMA synchronous = FULL;
+                 CREATE TABLE IF NOT EXISTS omega_state (
+                     singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
+                     schema_version INTEGER NOT NULL,
+                     updated_at TEXT NOT NULL,
+                     payload TEXT NOT NULL
+                 );",
+            )
+            .map_err(|error| sqlite_persist_error("initialize SQLite state schema", error))?;
+
+        Ok(Self {
+            connection: std::sync::Mutex::new(connection),
+        })
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl StateStore for SqliteStateStore {
+    fn load_snapshot(&self) -> Result<Option<KernelSnapshot>> {
+        use rusqlite::OptionalExtension;
+
+        let connection = self
+            .connection
+            .lock()
+            .map_err(|_| OmegaError::Persist(String::from("SQLite state store lock poisoned")))?;
+        let record = connection
+            .query_row(
+                "SELECT schema_version, updated_at, payload
+                 FROM omega_state WHERE singleton_id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|error| sqlite_persist_error("read SQLite state snapshot", error))?;
+
+        let Some((schema_version, updated_at, payload)) = record else {
+            return Ok(None);
+        };
+        if schema_version < 0 {
+            return Err(OmegaError::Persist(format!(
+                "invalid negative SQLite state schema version {schema_version}"
+            )));
+        }
+        if schema_version > i64::from(CURRENT_SCHEMA_VERSION) {
+            return Err(OmegaError::Persist(format!(
+                "SQLite state schema version {schema_version} is newer than supported {CURRENT_SCHEMA_VERSION}"
+            )));
+        }
+        crate::types::UtcTimestamp::from_rfc3339(&updated_at).map_err(|error| {
+            OmegaError::Persist(format!(
+                "invalid SQLite state updated_at timestamp: {error}"
+            ))
+        })?;
+
+        if payload.len() as u64 > MAX_SNAPSHOT_BYTES {
+            return Err(OmegaError::Persist(format!(
+                "SQLite snapshot byte limit exceeded: maximum {MAX_SNAPSHOT_BYTES} bytes"
+            )));
+        }
+
+        let payload_value: serde_json::Value = serde_json::from_str(&payload)
+            .map_err(|error| sqlite_persist_error("decode SQLite snapshot schema", error))?;
+        let payload_version = match payload_value.get("version") {
+            None => 0,
+            Some(version) => {
+                let version = version.as_u64().ok_or_else(|| {
+                    OmegaError::Persist(String::from(
+                        "SQLite snapshot schema version is not a non-negative integer",
+                    ))
+                })?;
+                u32::try_from(version).map_err(|_| {
+                    OmegaError::Persist(String::from(
+                        "SQLite snapshot schema version exceeds the supported integer range",
+                    ))
+                })?
+            }
+        };
+        if i64::from(payload_version) != schema_version {
+            return Err(OmegaError::Persist(format!(
+                "SQLite state schema metadata ({schema_version}) does not match snapshot payload ({payload_version})"
+            )));
+        }
+
+        KernelSnapshot::from_json(&payload).map(Some)
+    }
+
+    fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
+        let mut persisted_snapshot = snapshot.clone();
+        persisted_snapshot.version = CURRENT_SCHEMA_VERSION;
+        let payload = serde_json::to_string(&persisted_snapshot)
+            .map_err(|error| sqlite_persist_error("serialize SQLite state snapshot", error))?;
+        if payload.len() as u64 > MAX_SNAPSHOT_BYTES {
+            return Err(OmegaError::Persist(format!(
+                "SQLite snapshot byte limit exceeded: maximum {MAX_SNAPSHOT_BYTES} bytes"
+            )));
+        }
+        let updated_at = crate::types::UtcTimestamp::now().to_rfc3339();
+
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| OmegaError::Persist(String::from("SQLite state store lock poisoned")))?;
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| sqlite_persist_error("begin SQLite snapshot transaction", error))?;
+        transaction
+            .execute(
+                "INSERT INTO omega_state (singleton_id, schema_version, updated_at, payload)
+                 VALUES (1, ?1, ?2, ?3)
+                 ON CONFLICT(singleton_id) DO UPDATE SET
+                     schema_version = excluded.schema_version,
+                     updated_at = excluded.updated_at,
+                     payload = excluded.payload",
+                rusqlite::params![i64::from(CURRENT_SCHEMA_VERSION), updated_at, payload],
+            )
+            .map_err(|error| sqlite_persist_error("write SQLite state snapshot", error))?;
+        transaction
+            .commit()
+            .map_err(|error| sqlite_persist_error("commit SQLite snapshot transaction", error))
+    }
+}
+
+#[cfg(feature = "sqlite")]
+fn sqlite_persist_error(context: &str, error: impl core::fmt::Display) -> OmegaError {
+    OmegaError::Persist(format!("{context}: {error}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

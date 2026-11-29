@@ -44,6 +44,8 @@ std = [
 ]
 # Optional toml support (requires indexmap 2.x / Rust 2024).
 toml = ["dep:toml"]
+# Optional SQLite-backed snapshot persistence; not enabled by default.
+sqlite = ["std", "dep:rusqlite"]
 # Network deps (ureq/reqwest) pulled out of std for MSRV compatibility.
 # ureq/reqwest pull in idna_adapter requiring Rust 2024 edition.
 ureq = ["dep:ureq", "dep:url"]
@@ -85,6 +87,7 @@ reqwest = { version = "0.12", optional = true, features = ["json", "rustls-tls",
 chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"], optional = true }
 url = { version = "2.5", optional = true }
 getrandom = { version = "0.2", optional = true }
+rusqlite = { version = "=0.31.0", default-features = false, features = ["bundled"], optional = true }
 
 [target.'cfg(any(unix, windows))'.dependencies]
 fs2 = "0.4"
