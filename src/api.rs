@@ -2899,25 +2899,25 @@ where
     D: crate::l0::decision::DecisionMaker,
     E: Executor,
 {
-    type Error = String;
+    type Error = OmegaError;
 
     fn switches(&self) -> LayerSwitches {
         self.switches
     }
 
     fn step_internal(&mut self) -> std::result::Result<ControlDirective, Self::Error> {
-        let mode = self.switches.validate().map_err(String::from)?;
+        let mode = self.switches.validate().map_err(|e| OmegaError::Config(String::from(e)))?;
         if mode != LoopMode::InternalWorld {
-            return Err(String::from(
+            return Err(OmegaError::Config(String::from(
                 "step_internal requires L0 to be enabled in LayerSwitches",
-            ));
+         )   ));
         }
 
         let res = self
             .kernel
             .inner
             .run_once(&self.default_goal)
-            .map_err(|e| format!("{e}"))?;
+            ?;
         let l1_gate = resolve_l1_gate(self.switches, res.l1_blocked_by_l2, self.shadow_mode);
         let l2_prior = if self.switches.l2 {
             Some(build_l2_prior(
@@ -2946,11 +2946,11 @@ where
         &mut self,
         telemetry: StepTelemetry,
     ) -> std::result::Result<ControlDirective, Self::Error> {
-        let mode = self.switches.validate().map_err(String::from)?;
+        let mode = self.switches.validate().map_err(|e| OmegaError::Config(String::from(e)))?;
         if mode != LoopMode::ExternalTelemetry {
-            return Err(String::from(
+            return Err(OmegaError::Config(String::from(
                 "step_external requires L0 to be disabled in LayerSwitches",
-            ));
+           ) ));
         }
 
         if let Some(prev) = self.last_external_step_id {
@@ -3006,7 +3006,7 @@ where
                     telemetry.prediction_error,
                     &self.default_goal,
                 )
-                .map_err(|e| format!("{e}"))?;
+                ?;
             let spectral_regime = l2_res
                 .spectral_output
                 .is_some_and(|output| output.regime_detected);
@@ -3126,7 +3126,7 @@ where
             last_checkpoint_params: self.last_checkpoint_params.clone(),
         });
         if self.kernel.autosave {
-            self.kernel.save().map_err(|e| format!("{e}"))?;
+            self.kernel.save()?;
         }
 
         Ok(ControlDirective {
