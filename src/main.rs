@@ -10,6 +10,8 @@ use omega_cognitive_kernel::audit::AuditLog;
 use omega_cognitive_kernel::config::{InterventionPolicy, KernelConfig, LoopPreset};
 #[cfg(feature = "toml")]
 use omega_cognitive_kernel::config_toml;
+#[cfg(feature = "sqlite")]
+use omega_cognitive_kernel::persist::{KernelSnapshot, SqliteStateStore, StateStore};
 use omega_cognitive_kernel::task::{
     run_bandit_task, run_l1_l2_factorial_benchmark, run_l2_benchmark_scenario_with_gate,
     run_l2_gain_matrix, L2ExperimentSettings, L2_GAIN_DEFAULT_EPISODES, L2_GAIN_DEFAULT_RUNS,
@@ -86,8 +88,13 @@ struct Cli {
     /// Path to omega.toml (optional). Applied after open; --state overrides config state_path.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
-    #[arg(long, global = true)]
+    #[arg(long, global = true, conflicts_with = "store")]
     state: Option<PathBuf>,
+    /// State store URI (default: file storage). Use `sqlite://<path>` with the sqlite feature.
+    /// Relative paths resolve from the current working directory; use `sqlite:///path` for absolute paths.
+    /// This replaces state_path from --config and cannot be combined with --state.
+    #[arg(long, global = true, value_name = "URI")]
+    store: Option<String>,
     /// Closed-loop layer preset (deterministic, hot-patcher, meta-guard, fast-adapt, steady-prior, control-plane, full-kernel).
     #[arg(long, global = true, value_enum)]
     preset: Option<CliLoopPreset>,
@@ -319,7 +326,50 @@ fn resolve_effective_config(cli: &Cli) -> anyhow::Result<KernelConfig> {
     Ok(cfg)
 }
 
+fn sqlite_store_path(uri: &str) -> anyhow::Result<PathBuf> {
+    let path = uri.strip_prefix("sqlite://").ok_or_else(|| {
+        anyhow::anyhow!(
+            "unsupported state store URI {uri:?}; use sqlite://<path> or omit --store for file storage"
+        )
+    })?;
+    if path.is_empty() {
+        anyhow::bail!("SQLite store path must not be empty; use sqlite://<path>");
+    }
+    Ok(PathBuf::from(path))
+}
+
+fn validate_store_option(cli: &Cli) -> anyhow::Result<()> {
+    if let Some(store_uri) = cli.store.as_deref() {
+        let _ = sqlite_store_path(store_uri)?;
+        #[cfg(not(feature = "sqlite"))]
+        anyhow::bail!(
+            "SQLite state store requested, but this binary was built without the `sqlite` feature; rebuild with `--features sqlite`"
+        );
+    }
+    Ok(())
+}
+
 fn open_kernel(cli: &Cli) -> anyhow::Result<Kernel> {
+    if let Some(store_uri) = cli.store.as_deref() {
+        let path = sqlite_store_path(store_uri)?;
+        #[cfg(feature = "sqlite")]
+        {
+            let cfg = resolve_effective_config(cli)?;
+            let store = SqliteStateStore::open(&path)?;
+            let mut kernel = Kernel::open_with_store(Box::new(store))?;
+            kernel.apply_config(&cfg);
+            kernel.set_state_path(path);
+            return Ok(kernel);
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = path;
+            anyhow::bail!(
+                "SQLite state store requested, but this binary was built without the `sqlite` feature; rebuild with `--features sqlite`"
+            );
+        }
+    }
+
     #[cfg(feature = "toml")]
     if let Some(ref cfg_path) = cli.config {
         let mut cfg = config_toml::KernelConfig::load(cfg_path)?;
@@ -409,6 +459,7 @@ fn print_audit_summary(log: &AuditLog, policy: &InterventionPolicy) -> anyhow::R
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    validate_store_option(&cli)?;
 
     match &cli.command {
         Commands::Run {
@@ -478,19 +529,33 @@ fn main() -> anyhow::Result<()> {
             if !*yes {
                 anyhow::bail!("pass --yes to confirm reset (deletes state file)");
             }
-            let mut kernel = open_kernel(&cli)?;
-            kernel.reset()?;
-            println!(
-                "reset ok; state cleared at {}",
-                kernel.state_path().display()
-            );
+            if let Some(store_uri) = cli.store.as_deref() {
+                #[cfg(feature = "sqlite")]
+                {
+                    let path = sqlite_store_path(store_uri)?;
+                    SqliteStateStore::open(&path)?.save_snapshot(&KernelSnapshot::default())?;
+                    println!("reset ok; SQLite state cleared at {}", path.display());
+                }
+                #[cfg(not(feature = "sqlite"))]
+                {
+                    let _ = store_uri;
+                    let _ = open_kernel(&cli)?;
+                }
+            } else {
+                let mut kernel = open_kernel(&cli)?;
+                kernel.reset()?;
+                println!(
+                    "reset ok; state cleared at {}",
+                    kernel.state_path().display()
+                );
+            }
         }
         Commands::Demo { steps } => {
             println!("Omega Kernel Demo (S3: audit · checkpoint · consequence)\n");
             // Keep the default demo isolated, including its sibling audit and
             // trajectory files. An explicit --state or config path must be
             // honored so a subsequent status/audit command reads the same run.
-            let mut kernel = if cli.state.is_some() || cli.config.is_some() {
+            let mut kernel = if cli.state.is_some() || cli.config.is_some() || cli.store.is_some() {
                 open_kernel(&cli)?
             } else {
                 let demo_dir = std::env::temp_dir()
