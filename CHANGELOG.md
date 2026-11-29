@@ -12,6 +12,7 @@
 ### Correctness / safety
 - Ignore CAS updates whose prediction-error mean is non-finite, preserving all existing learning state; valid updates and the public `update` signature are unchanged.
 - Reject weight-history squashes that would overflow finite values, preserving the original payload on failure.
+- Reject weights payload versions newer than the supported schema during migration, avoiding destructive downgrade and loss of future-version data.
 - Prevent discounted bandit-history rounding from assigning a sample to an arm with no prior observations or increasing an arm's previous sample count.
 
 ### Persistence / safety
