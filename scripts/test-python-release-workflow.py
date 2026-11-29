@@ -1,14 +1,34 @@
 #!/usr/bin/env python3
 """Regression checks for reproducible, tested Python release artifacts."""
-from pathlib import Path
+import importlib.util
 import re
+import sys
+import types
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SUPPORTED = ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
 
 
 class PythonReleaseWorkflowTests(unittest.TestCase):
+    def test_python310_tomli_fallback_is_documented_and_importable(self):
+        script = ROOT / "scripts/check-release-version.py"
+        fake_tomli = types.ModuleType("tomli")
+        spec = importlib.util.spec_from_file_location("release_version_compat_test", script)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+
+        with patch.dict(sys.modules, {"tomllib": None, "tomli": fake_tomli}):
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            self.assertIs(module.tomllib, fake_tomli)
+
+        release_guide = (ROOT / "RELEASING.md").read_text()
+        self.assertIn("Python 3.10 needs the `tomli` fallback", release_guide)
+        self.assertIn("python3 -m pip install tomli", release_guide)
+
     def test_build_tools_are_pinned(self):
         release = (ROOT / ".github/workflows/release-pypi.yml").read_text()
         self.assertNotIn("maturin:latest", release)
