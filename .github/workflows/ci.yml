@@ -186,6 +186,9 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Check browser library with the WASM backend feature
+        run: cargo check --locked --target wasm32-unknown-unknown --no-default-features --features wasm
+
       # Browser target (wasm32-unknown-unknown): test no_std core library
       - name: Build browser library surface (no_std core)
         run: cargo build --locked --lib --no-default-features --target wasm32-unknown-unknown
