@@ -5,7 +5,9 @@ use crate::prelude::*;
 
 use crate::audit::{AuditEvent, AuditLog, DEFAULT_MAX_AUDIT_BYTES};
 use crate::checkpoint::{CheckpointMeta, CheckpointStore};
-use crate::config::{KernelConfig, L1RuntimeGate, LayerSwitches, LoopMode, LoopPreset};
+use crate::config::{
+    KernelConfig, L1RuntimeGate, LayerSwitches, LoopMode, LoopPreset, PatchDirection, PolicySchema,
+};
 #[cfg(feature = "toml")]
 use crate::config_toml;
 use crate::error::{OmegaError, Result};
@@ -27,6 +29,7 @@ use crate::persist::{
 use crate::safety;
 use hashbrown::HashMap;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -2706,11 +2709,21 @@ pub struct StepTelemetry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParamPatch {
+    pub name: String,
+    pub old_value: f64,
+    pub new_value: f64,
+    pub delta: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RulePatchPayload {
     pub patch_id: String,
     pub shadow_only: bool,
     pub target_rule: String,
     pub delta_weight: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_updates: Vec<ParamPatch>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2744,6 +2757,8 @@ pub struct ControlDirective {
     pub checkpoint_uuid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollback_checkpoint_uuid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_params: Option<BTreeMap<String, f64>>,
 }
 
 pub trait ClosedLoopKernel {
@@ -2810,6 +2825,9 @@ pub struct ClosedLoopSession<
     last_external_step_id: Option<u64>,
     last_checkpoint_id: Option<String>,
     last_checkpoint_uuid: Option<String>,
+    policy_schema: Option<PolicySchema>,
+    current_params: Option<BTreeMap<String, f64>>,
+    last_checkpoint_params: Option<BTreeMap<String, f64>>,
 }
 
 impl<O, D, E> ClosedLoopSession<O, D, E>
@@ -2819,22 +2837,37 @@ where
     E: Executor,
 {
     pub fn from_kernel(kernel: Kernel<O, D, E>, config: &KernelConfig) -> Self {
-        let (cooldown, last_external_step_id, last_checkpoint_id, last_checkpoint_uuid) =
-            if let Some(ref ext) = kernel.external_loop_state {
-                (
-                    ext.cooldown.clone(),
-                    ext.last_external_step_id,
-                    ext.last_checkpoint_id.clone(),
-                    ext.last_checkpoint_uuid.clone(),
-                )
-            } else {
-                (
-                    CooldownTracker::new(config.min_steps_between_patches),
-                    None,
-                    None,
-                    None,
-                )
-            };
+        let (
+            cooldown,
+            last_external_step_id,
+            last_checkpoint_id,
+            last_checkpoint_uuid,
+            mut current_params,
+            last_checkpoint_params,
+        ) = if let Some(ref ext) = kernel.external_loop_state {
+            (
+                ext.cooldown.clone(),
+                ext.last_external_step_id,
+                ext.last_checkpoint_id.clone(),
+                ext.last_checkpoint_uuid.clone(),
+                ext.current_params.clone(),
+                ext.last_checkpoint_params.clone(),
+            )
+        } else {
+            (
+                CooldownTracker::new(config.min_steps_between_patches),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if current_params.is_none() {
+            if let Some(ref schema) = config.policy_schema {
+                current_params = Some(schema.initial_values());
+            }
+        }
         Self {
             kernel,
             switches: config.effective_switches(),
@@ -2849,6 +2882,9 @@ where
             last_external_step_id,
             last_checkpoint_id,
             last_checkpoint_uuid,
+            policy_schema: config.policy_schema.clone(),
+            current_params,
+            last_checkpoint_params,
         }
     }
 
@@ -2902,6 +2938,7 @@ where
             rollback_to_checkpoint: None,
             checkpoint_uuid: None,
             rollback_checkpoint_uuid: None,
+            active_params: self.current_params.clone(),
         })
     }
 
@@ -2936,6 +2973,7 @@ where
                     rollback_to_checkpoint: None,
                     checkpoint_uuid: None,
                     rollback_checkpoint_uuid: None,
+                    active_params: self.current_params.clone(),
                 });
             }
         }
@@ -2951,6 +2989,9 @@ where
             Some(ExternalOutcome::Degraded) => {
                 self.cooldown.record_rollback();
                 rollback_to_checkpoint = self.last_checkpoint_id.clone();
+                if let Some(ref prev_params) = self.last_checkpoint_params {
+                    self.current_params = Some(prev_params.clone());
+                }
                 rollback_checkpoint_uuid = self.last_checkpoint_uuid.clone();
             }
             Some(ExternalOutcome::TimeoutOrSkipped) | None => {}
@@ -3003,11 +3044,50 @@ where
                     }
                 }
             }
+            let param_updates = if let Some(ref schema) = self.policy_schema {
+                if schema.validate().is_ok() {
+                    let excess = ((telemetry.prediction_error - self.error_threshold)
+                        / (1.0 - self.error_threshold).max(1e-6))
+                    .clamp(0.1, 1.0);
+                    let base_params = self
+                        .current_params
+                        .clone()
+                        .unwrap_or_else(|| schema.initial_values());
+                    let mut next_params = base_params.clone();
+                    let mut updates = Vec::with_capacity(schema.params.len());
+                    for spec in &schema.params {
+                        let old_val = base_params.get(&spec.name).copied().unwrap_or(spec.initial);
+                        let sign = match spec.direction {
+                            PatchDirection::IncreaseOnError => 1.0,
+                            PatchDirection::DecreaseOnError => -1.0,
+                        };
+                        let new_val =
+                            (old_val + sign * spec.max_step * excess).clamp(spec.min, spec.max);
+                        next_params.insert(spec.name.clone(), new_val);
+                        updates.push(ParamPatch {
+                            name: spec.name.clone(),
+                            old_value: old_val,
+                            new_value: new_val,
+                            delta: new_val - old_val,
+                        });
+                    }
+                    if l1_gate == L1RuntimeGate::Active {
+                        self.last_checkpoint_params = Some(base_params);
+                        self.current_params = Some(next_params);
+                    }
+                    updates
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
             Some(RulePatchPayload {
                 patch_id: format!("patch-{}", telemetry.step_id),
                 shadow_only: l1_gate == L1RuntimeGate::ShadowOnly,
                 target_rule: String::from("external_policy_weight"),
                 delta_weight: -telemetry.prediction_error * 0.1,
+                param_updates,
             })
         } else {
             None
@@ -3042,6 +3122,8 @@ where
             cooldown: self.cooldown.clone(),
             last_checkpoint_id: self.last_checkpoint_id.clone(),
             last_checkpoint_uuid: self.last_checkpoint_uuid.clone(),
+            current_params: self.current_params.clone(),
+            last_checkpoint_params: self.last_checkpoint_params.clone(),
         });
         if self.kernel.autosave {
             self.kernel.save().map_err(|e| format!("{e}"))?;
@@ -3056,6 +3138,7 @@ where
             rollback_to_checkpoint,
             checkpoint_uuid: created_checkpoint_uuid,
             rollback_checkpoint_uuid,
+            active_params: self.current_params.clone(),
         })
     }
 }

@@ -65,7 +65,7 @@ fn default_l2_detector_cooldown() -> usize {
     5
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExternalLoopState {
     #[serde(default)]
     pub last_external_step_id: Option<u64>,
@@ -74,6 +74,10 @@ pub struct ExternalLoopState {
     pub last_checkpoint_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_checkpoint_uuid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_params: Option<std::collections::BTreeMap<String, f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_checkpoint_params: Option<std::collections::BTreeMap<String, f64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
