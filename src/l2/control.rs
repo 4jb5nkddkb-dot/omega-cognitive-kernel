@@ -5,24 +5,35 @@ use crate::prelude::*;
 use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
+/// Constant defining expert names.
 pub const EXPERT_NAMES: [&str; 4] = ["KEEP_L0", "STABILIZE", "EXPLORE", "OBSERVE"];
+/// Constant defining keep L0.
 pub const KEEP_L0: usize = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "UPPERCASE")]
+/// Identifies a supported L2 gate state.
 pub enum L2GateState {
     #[default]
+    /// Variant representing dormant.
     Dormant,
+    /// Variant representing active.
     Active,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+/// Data structure representing trust region.
 pub struct TrustRegion {
+    /// Alpha for this value.
     pub alpha: f64,
+    /// Alpha maximum for this value.
     pub alpha_max: f64,
+    /// Rise rate for this value.
     pub rise_rate: f64,
+    /// Number of cooldown.
     pub cooldown_steps: u32,
+    /// Cooldown remaining for this value.
     pub cooldown_remaining: u32,
 }
 impl Default for TrustRegion {
@@ -37,6 +48,7 @@ impl Default for TrustRegion {
     }
 }
 impl TrustRegion {
+    /// Performs update for this type.
     pub fn update(&mut self, active: bool, rollback: bool, reward_delta: f64, consequence: f64) {
         self.cooldown_remaining = self.cooldown_remaining.saturating_sub(1);
         if rollback || reward_delta < -0.15 {
@@ -54,23 +66,37 @@ impl TrustRegion {
 }
 
 #[derive(Debug, Clone, Copy)]
+/// Data structure representing control feedback.
 pub struct ControlFeedback {
+    /// Error for this value.
     pub error: f64,
+    /// Reward for this value.
     pub reward: f64,
+    /// Whether rollback is enabled or active.
     pub rollback: bool,
+    /// Consequence for this value.
     pub consequence: f64,
+    /// Kl policy for this value.
     pub kl_policy: [f64; 2],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+/// Data structure representing expert aggregator.
 pub struct ExpertAggregator {
+    /// Weights for this value.
     pub weights: [f64; 4],
+    /// Cumulative reward for this value.
     pub cumulative_reward: [f64; 4],
+    /// Most recent probabilities.
     pub last_probabilities: [f64; 4],
+    /// Forgetting for this value.
     pub forgetting: f64,
+    /// Learning rate for this value.
     pub learning_rate: f64,
+    /// Mixing for this value.
     pub mixing: f64,
+    /// Rounds for this value.
     pub rounds: u64,
 }
 impl Default for ExpertAggregator {
@@ -87,6 +113,7 @@ impl Default for ExpertAggregator {
     }
 }
 impl ExpertAggregator {
+    /// Performs probabilities for this type.
     pub fn probabilities(&self) -> [f64; 4] {
         let total: f64 = self.weights.iter().sum();
         if !total.is_finite() || total <= 0.0 {
@@ -98,6 +125,7 @@ impl ExpertAggregator {
         }
         p
     }
+    /// Performs select for this type.
     pub fn select(&self, surprise: f64) -> usize {
         let p = self.probabilities();
         // Deterministic pseudo-random draw: the complete decision is replayable.
@@ -140,6 +168,7 @@ impl ExpertAggregator {
         self.last_probabilities = probabilities;
         self.rounds = self.rounds.saturating_add(1);
     }
+    /// Performs warm start for this type.
     pub fn warm_start(&mut self, mut weights: [f64; 4]) {
         // Never turn an untrusted or zero-valued cached weight into a zero
         // probability: EXP3 support is required by the IPS estimator.
@@ -169,11 +198,17 @@ impl ExpertAggregator {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
+/// Data structure representing stability certificate.
 pub struct StabilityCertificate {
+    /// Potential for this value.
     pub potential: f64,
+    /// Predicted potential for this value.
     pub predicted_potential: f64,
+    /// Gamma for this value.
     pub gamma: f64,
+    /// Epsilon for this value.
     pub epsilon: f64,
+    /// Whether lyapunov veto is enabled or active.
     pub lyapunov_veto: bool,
 }
 impl Default for StabilityCertificate {
@@ -188,6 +223,7 @@ impl Default for StabilityCertificate {
     }
 }
 impl StabilityCertificate {
+    /// Validates this value and reports any violated constraints.
     pub fn check(&self, residual: f64, predicted_residual: f64) -> Self {
         let potential = residual * residual;
         let predicted_potential = predicted_residual * predicted_residual;
@@ -203,7 +239,7 @@ impl StabilityCertificate {
     }
 }
 
-/// Exact frozen solution of E[R] - beta KL(pi || prior) for two actions.
+/// Exact frozen solution of `E[R] - beta KL(pi || prior)` for two actions.
 pub fn kl_regularized_policy(rewards: [f64; 2], prior: [f64; 2], beta: f64) -> [f64; 2] {
     if beta <= 0.0 {
         return if rewards[1] > rewards[0] {
@@ -225,57 +261,101 @@ pub fn kl_regularized_policy(rewards: [f64; 2], prior: [f64; 2], beta: f64) -> [
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+/// Data structure representing resident controller.
 pub struct ResidentController {
+    /// Gate state for this value.
     pub gate_state: L2GateState,
     /// Normal recovery is finalized at consequence settlement. Until then
     /// the commit snapshot remains valid for execution and feedback.
     pub retire_requested: bool,
+    /// Whether feedback settled is enabled or active.
     pub feedback_settled: bool,
+    /// Trust for this value.
     pub trust: TrustRegion,
+    /// Experts for this value.
     pub experts: ExpertAggregator,
+    /// Certificate for this value.
     pub certificate: StabilityCertificate,
+    /// Cache for this value.
     pub cache: meta_cache::MetaCache,
+    /// Baseline error for this value.
     pub baseline_error: f64,
+    /// Ema error for this value.
     pub ema_error: f64,
+    /// Ema reward for this value.
     pub ema_reward: f64,
+    /// Baseline reward for this value.
     pub baseline_reward: f64,
+    /// Observations for this value.
     pub observations: u64,
+    /// Error margin for this value.
     pub error_margin: f64,
+    /// Reward drop margin for this value.
     pub reward_drop_margin: f64,
+    /// Rollback wakeup for this value.
     pub rollback_wakeup: u32,
+    /// Rollback streak for this value.
     pub rollback_streak: u32,
+    /// Calm streak for this value.
     pub calm_streak: u32,
+    /// Calm required for this value.
     pub calm_required: u32,
+    /// Maximum error history.
     pub max_error_history: usize,
+    /// Collection of errors.
     pub errors: Vec<f64>,
+    /// Collection of rewards.
     pub rewards: Vec<f64>,
+    /// Window rollbacks for this value.
     pub window_rollbacks: u32,
+    /// Window total for this value.
     pub window_total: u32,
+    /// Beta maximum for this value.
     pub beta_max: f64,
+    /// Whether meta cache hit is enabled or active.
     pub meta_cache_hit: bool,
     /// True only on the transition into ACTIVE, including a rollback wakeup.
     pub surprise_started: bool,
+    /// Whether cache prepared is enabled or active.
     pub cache_prepared: bool,
+    /// Optional cache prepared fingerprint.
     pub cache_prepared_fingerprint: Option<meta_cache::ContextFingerprint>,
+    /// Optional surprise fingerprint.
     pub surprise_fingerprint: Option<meta_cache::ContextFingerprint>,
+    /// Episode start residual for this value.
     pub episode_start_residual: f64,
+    /// Whether cached this episode is enabled or active.
     pub cached_this_episode: bool,
+    /// Entropy sum for this value.
     pub entropy_sum: f64,
+    /// Most recent selected expert.
     pub last_selected_expert: usize,
+    /// Most recent reward.
     pub last_reward: f64,
+    /// Residual for this value.
     pub residual: f64,
     /// Residual relaxation state and its most recent frozen target. These
     /// fields retain their v4 names for snapshot compatibility.
     pub dayan_state: f64,
+    /// Dayan relaxation for this value.
     pub dayan_relaxation: f64,
+    /// Residual ema for this value.
     pub residual_ema: f64,
+    /// Previous error for this value.
     pub previous_error: f64,
+    /// Residual slope for this value.
     pub residual_slope: f64,
+    /// Residual control gain for this value.
     pub residual_control_gain: f64,
+    /// Model confidence for this value.
     pub model_confidence: f64,
+    /// Number of veto.
     pub veto_count: u64,
+    /// Cache hits for this value.
     pub cache_hits: u64,
+    /// Best residual for this value.
     pub best_residual: f64,
+    /// Initial residual for this value.
     pub initial_residual: f64,
 }
 impl Default for ResidentController {
@@ -490,6 +570,7 @@ impl ResidentController {
         self.entropy_sum = 0.0;
         self.meta_cache_hit = false;
     }
+    /// Performs fingerprint for this type.
     pub fn fingerprint(&self) -> meta_cache::ContextFingerprint {
         meta_cache::ContextFingerprint::from_window(
             &self.errors,
@@ -498,6 +579,7 @@ impl ResidentController {
             self.entropy_sum / self.window_total.max(1) as f64,
         )
     }
+    /// Performs prior for this type.
     pub fn prior(&self) -> [f64; 2] {
         match self.last_selected_expert {
             1 => [0.90, 0.10],
@@ -506,6 +588,7 @@ impl ResidentController {
             _ => [0.5, 0.5],
         }
     }
+    /// Performs beta for this type.
     pub fn beta(&self) -> f64 {
         self.beta_for(false)
     }
@@ -577,6 +660,7 @@ impl ResidentController {
         self.best_residual = self.best_residual.min(self.residual);
         self.residual
     }
+    /// Performs expert weights for this type.
     pub fn expert_weights(&self) -> BTreeMap<String, f64> {
         let p = self.experts.probabilities();
         let mut result = BTreeMap::new();

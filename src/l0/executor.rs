@@ -30,6 +30,7 @@ use tokio::io::AsyncWriteExt;
 /// The default `SandboxedExecutor` only allows a fixed whitelist and returns
 /// synthetic success payloads (no side effects).
 pub trait Executor {
+    /// Performs actions for this type.
     fn execute(&mut self, actions: &[Action]) -> Result<Vec<serde_json::Value>>;
 }
 
@@ -40,6 +41,7 @@ pub trait Executor {
 #[cfg(all(feature = "std", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "async"))))]
 pub trait AsyncExecutor {
+    /// Performs item for this type.
     fn execute_async(
         &mut self,
         actions: &[Action],
@@ -60,6 +62,7 @@ pub struct AsyncExecutorAdapter<E> {
 #[cfg(feature = "async")]
 #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
 impl<E> AsyncExecutorAdapter<E> {
+    /// Creates a new value of this type.
     pub fn new(executor: E) -> Self {
         Self {
             inner: Arc::new(Mutex::new(Some(executor))),
@@ -128,11 +131,13 @@ impl<E: Executor + Send + 'static> From<E> for AsyncExecutorAdapter<E> {
     }
 }
 
+/// Data structure representing sandboxed executor.
 pub struct SandboxedExecutor {
     allowed: HashSet<String>,
 }
 
 impl SandboxedExecutor {
+    /// Creates a new value of this type.
     pub fn new(allowed: impl IntoIterator<Item = String>) -> Self {
         Self {
             allowed: allowed.into_iter().collect(),
@@ -173,6 +178,7 @@ pub struct LoggingExecutor {
 
 #[cfg(feature = "std")]
 impl LoggingExecutor {
+    /// Creates a new value of this type.
     pub fn new(allowed: impl IntoIterator<Item = String>) -> Self {
         Self {
             allowed: allowed.into_iter().collect(),
@@ -181,11 +187,13 @@ impl LoggingExecutor {
         }
     }
 
+    /// Creates or updates a value with log file.
     pub fn with_log_file(mut self, path: impl AsRef<Path>) -> Self {
         self.log_path = Some(path.as_ref().to_path_buf());
         self
     }
 
+    /// Performs echo stdout for this type.
     pub fn echo_stdout(mut self, enabled: bool) -> Self {
         self.echo_stdout = enabled;
         self
@@ -294,6 +302,7 @@ pub struct ToolGateExecutor {
 
 #[cfg(feature = "std")]
 impl ToolGateExecutor {
+    /// Creates a new value of this type.
     pub fn new(allowed: impl IntoIterator<Item = String>) -> Self {
         Self {
             allowed: allowed.into_iter().collect(),
@@ -306,11 +315,13 @@ impl ToolGateExecutor {
         }
     }
 
+    /// Performs deny for this type.
     pub fn deny(mut self, names: impl IntoIterator<Item = String>) -> Self {
         self.denied.extend(names);
         self
     }
 
+    /// Creates or updates a value with audit.
     pub fn with_audit(mut self, log: AuditLog) -> Self {
         self.audit = Some(log);
         self
@@ -322,11 +333,13 @@ impl ToolGateExecutor {
         self
     }
 
+    /// Performs echo for this type.
     pub fn echo(mut self, on: bool) -> Self {
         self.echo = on;
         self
     }
 
+    /// Performs fail closed for this type.
     pub fn fail_closed(mut self, on: bool) -> Self {
         self.fail_closed = on;
         self
@@ -438,6 +451,7 @@ pub struct AsyncLoggingExecutor {
 #[cfg(all(feature = "std", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "async"))))]
 impl AsyncLoggingExecutor {
+    /// Creates a new value of this type.
     pub fn new(allowed: impl IntoIterator<Item = String>) -> Self {
         Self {
             allowed: allowed.into_iter().collect(),
@@ -446,11 +460,13 @@ impl AsyncLoggingExecutor {
         }
     }
 
+    /// Creates or updates a value with log file.
     pub fn with_log_file(mut self, path: impl AsRef<Path>) -> Self {
         self.log_path = Some(path.as_ref().to_path_buf());
         self
     }
 
+    /// Performs echo stdout for this type.
     pub fn echo_stdout(mut self, enabled: bool) -> Self {
         self.echo_stdout = enabled;
         self

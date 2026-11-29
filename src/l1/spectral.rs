@@ -4,15 +4,22 @@ use crate::prelude::*;
 use core::f64::consts::PI;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Data structure representing spectral bin.
 pub struct SpectralBin {
+    /// Re for this value.
     pub re: f64,
+    /// Im for this value.
     pub im: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// Data structure representing spectral patch.
 pub struct SpectralPatch {
+    /// Dc baseline for this value.
     pub dc_baseline: f64,
+    /// High freq ratio for this value.
     pub high_freq_ratio: f64,
+    /// Total ac.
     pub total_ac: f64,
     /// AC energy divided by the squared anchor. A zero anchor uses a unit
     /// denominator, making the configured threshold absolute at the origin.
@@ -20,15 +27,20 @@ pub struct SpectralPatch {
     /// AC energy with the original `anchor² + 1e-6` diagnostic denominator.
     /// Unlike `normalized_energy`, this value is not exactly scale-invariant.
     pub snr: f64,
+    /// Collection of filtered spectrum.
     pub filtered_spectrum: Vec<SpectralBin>,
 }
 
 #[derive(Debug, Clone)]
+/// Data structure representing L1 spectral reflector.
 pub struct L1SpectralReflector {
+    /// Window size for this value.
     pub window_size: usize,
+    /// Energy threshold for this value.
     pub energy_threshold: f64,
     /// Relative AC energy threshold used by the anchored, scale-normalized API.
     pub snr_threshold: f64,
+    /// Low freq cutoff for this value.
     pub low_freq_cutoff: usize,
 }
 
@@ -44,6 +56,7 @@ impl Default for L1SpectralReflector {
 }
 
 impl L1SpectralReflector {
+    /// Creates a new value of this type.
     pub fn new(window_size: usize, energy_threshold: f64, low_freq_cutoff: usize) -> Self {
         Self {
             window_size: window_size.max(2),
@@ -141,6 +154,7 @@ impl L1SpectralReflector {
         })
     }
 
+    /// Performs inverse restore for this type.
     pub fn inverse_restore(filtered_spectrum: &[SpectralBin]) -> Vec<f64> {
         let n = filtered_spectrum.len();
         if n == 0 {

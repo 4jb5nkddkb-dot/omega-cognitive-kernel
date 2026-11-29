@@ -2,10 +2,15 @@
 use crate::prelude::*;
 
 pub mod bandit_decision;
+/// Decision-maker traits and policies for selecting actions.
 pub mod decision;
+/// Action-execution traits and synchronous or asynchronous adapters.
 pub mod executor;
+/// Predictors that combine model-based and lightweight learned dynamics.
 pub mod hybrid_predictor;
+/// Observation traits and adapters for files, directories, and HTTP sources.
 pub mod observer;
+/// Prediction traits and model implementations for world state.
 pub mod predictor;
 
 // Re-export async traits and adapters when async feature is enabled
@@ -28,6 +33,7 @@ use crate::memory::MemoryFacade;
 use crate::types::*;
 use alloc::collections::BTreeMap;
 
+/// Data structure representing L0 world layer.
 pub struct L0WorldLayer<O, P, D, E>
 where
     O: observer::Observer,
@@ -35,10 +41,15 @@ where
     D: decision::DecisionMaker,
     E: executor::Executor,
 {
+    /// Observer for this value.
     pub observer: O,
+    /// Predictor for this value.
     pub predictor: P,
+    /// Decision for this value.
     pub decision: D,
+    /// Executor for this value.
     pub executor: E,
+    /// Memory for this value.
     pub memory: MemoryFacade,
     /// Post-step learning (case/strategy/CAS + idle decay).
     pub learner: Learner,
@@ -51,6 +62,7 @@ where
     D: decision::DecisionMaker,
     E: executor::Executor,
 {
+    /// Performs step for this type.
     pub fn step(
         &mut self,
         intent: &Intent,

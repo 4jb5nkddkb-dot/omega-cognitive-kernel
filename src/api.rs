@@ -134,6 +134,37 @@ fn append_trajectory_record(path: &Path, record: &serde_json::Value, max_bytes: 
 }
 
 /// Product-facing kernel. Generic over world I/O and decision maker so callers can inject adapters.
+///
+/// The default `Kernel` is `Send` but not `Sync`: its event hook is `FnMut + Send` and does not
+/// require `Sync`. Use external synchronization, such as `Mutex`, before sharing it across
+/// threads. The hook signature is kept intentionally compatible with existing adapters.
+///
+/// # Examples
+///
+/// Run a few steps using an in-memory state store:
+///
+/// ```
+/// use omega_cognitive_kernel::{persist::MemoryStateStore, Kernel};
+///
+/// fn main() -> omega_cognitive_kernel::Result<()> {
+///     let mut kernel = Kernel::open_with_store(Box::new(MemoryStateStore::new()))?;
+///     let report = kernel.run("stabilize prediction error", 2)?;
+///     assert_eq!(report.steps, 2);
+///     assert!(report.final_avg_err.is_finite());
+///     Ok(())
+/// }
+/// ```
+///
+/// `Kernel` is not `Sync` even with the default adapters:
+///
+/// ```compile_fail
+/// use omega_cognitive_kernel::Kernel;
+///
+/// fn require_sync<T: Sync>() {}
+/// fn main() {
+///     require_sync::<Kernel>();
+/// }
+/// ```
 pub struct Kernel<O = MultiModalObserver, D = ConstrainedDecisionMaker, E = SandboxedExecutor>
 where
     O: Observer,
@@ -158,53 +189,97 @@ where
 
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
+/// Snapshot of the kernel's current operational status and L0/L2 metrics.
 pub struct KernelStatus {
+    /// Version of the serialized kernel-state schema.
     pub schema_version: u32,
+    /// Total number of kernel steps completed.
     pub total_steps: u64,
+    /// Average prediction error recorded by the kernel.
     pub avg_prediction_error: f64,
+    /// Current score summarizing the kernel's adaptation.
     pub adaptation_score: f64,
+    /// Factor applied to reduce prediction error.
     pub error_damping: f64,
+    /// Score adjustment that favors exploration over exploitation.
     pub explore_bonus: f64,
+    /// Risk threshold used when choosing actions.
     pub risk_tolerance: f64,
+    /// Number of active cognitive modules.
     pub active_modules: usize,
+    /// Number of stored strategies.
     pub strategy_count: usize,
+    /// Number of remembered cases.
     pub case_count: usize,
+    /// Path to the persisted kernel state.
     pub state_path: String,
+    /// Number of available checkpoints.
     pub checkpoint_count: usize,
+    /// Whether L2 is currently in a fixed-point regime.
     pub in_fixed_point: bool,
+    /// Number of steps spent in the current regime or arm.
     pub dwell_steps: u64,
+    /// Most recent L2 alignment score.
     pub last_alignment_score: f64,
+    /// Maximum risk permitted by the active policy.
     pub max_risk: f64,
+    /// Whether L1 self-modification is enabled.
     pub self_modify_enabled: bool,
+    /// Whether the L2 meta-controller is enabled.
     pub l2_enabled: bool,
+    /// Steps remaining before another L2 policy commit is allowed.
     pub l2_commit_cooldown: u64,
+    /// Most recent consequence score observed by L2.
     pub last_l2_consequence_score: f64,
+    /// Whether L2 is operating in defensive mode.
     pub l2_defensive_mode: bool,
+    /// Number of consecutive negative consequences observed by L2.
     pub l2_negative_consequence_streak: u32,
+    /// Most recent L2 decision, if one has been recorded.
     pub last_l2_decision: Option<crate::types::L2DecisionRecord>,
+    /// Current L2 gate state.
     pub l2_gate_state: crate::l2::control::L2GateState,
+    /// L2 policy learning-rate parameter.
     pub l2_alpha: f64,
+    /// Current weights assigned to L2 experts.
     pub l2_expert_weights: BTreeMap<String, f64>,
+    /// L2 policy regularization parameter.
     pub l2_beta: f64,
+    /// Current Lyapunov stability potential.
     pub l2_lyapunov_potential: f64,
+    /// Whether the stability monitor vetoed an L2 change.
     pub l2_lyapunov_veto: bool,
+    /// Whether the most recent L2 lookup hit the meta-cache.
     pub l2_meta_cache_hit: bool,
+    /// Residual used by the L2 Dayan stability calculation.
     pub l2_dayan_residual: f64,
+    /// L2 policy currently applied at the control boundary.
     pub l2_applied_policy: crate::types::L2Policy,
+    /// L2 policy proposed but not yet applied.
     pub l2_pending_policy: crate::types::L2Policy,
+    /// Number of entries currently held by the L2 meta-cache.
     pub l2_meta_cache_entries: usize,
+    /// Reason the most recent L2 policy proposal was rejected, if any.
     pub l2_last_rejection_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
+/// Summary of the steps, accepted patches, and prediction-error change from a run.
 pub struct RunReport {
+    /// Number of steps completed by the run.
     pub steps: u64,
+    /// Number of patches accepted during the run.
     pub patches_accepted: u64,
+    /// Average prediction error during the early part of the run.
     pub early_avg_err: f64,
+    /// Average prediction error at the end of the run.
     pub final_avg_err: f64,
+    /// Prediction-error damping factor at the end of the run.
     pub final_damping: f64,
+    /// Whether average prediction error fell during the run.
     pub error_decreased: bool,
+    /// Actions selected during the latest steps of the run.
     pub last_actions: Vec<String>,
 }
 
@@ -212,11 +287,17 @@ pub struct RunReport {
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct TrajectoryReplaySummary {
+    /// Path of the trajectory file that was read.
     pub path: String,
+    /// Number of valid trajectory rows parsed.
     pub rows: usize,
+    /// Number of rows that record an accepted patch.
     pub patches: usize,
+    /// First average error.
     pub first_avg_err: Option<f64>,
+    /// Most recent average error.
     pub last_avg_err: Option<f64>,
+    /// Action names paired with their occurrence counts.
     pub action_counts: Vec<(String, usize)>,
     /// Last N step lines (step, action, patched, avg_err) for operator view.
     pub tail: Vec<TrajectoryReplayRow>,
@@ -224,22 +305,39 @@ pub struct TrajectoryReplaySummary {
 
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
+/// One parsed trajectory row with the fields shown in replay summaries.
 pub struct TrajectoryReplayRow {
+    /// Kernel step number recorded in the row.
     pub step: u64,
+    /// Action recorded for the step.
     pub action: String,
+    /// Whether the step recorded an accepted patch.
     pub patched: bool,
+    /// Average prediction error reported for the step.
     pub avg_err: Option<f64>,
+    /// Goal associated with the step, when present in the file.
     pub goal: Option<String>,
+    /// L2 arm-selection record, when present in the file.
     pub l2_decision: Option<crate::types::L2DecisionRecord>,
+    /// Current L2 gate state.
     pub l2_gate_state: crate::l2::control::L2GateState,
+    /// L2 policy learning-rate parameter.
     pub l2_alpha: f64,
+    /// Current weights assigned to L2 experts.
     pub l2_expert_weights: BTreeMap<String, f64>,
+    /// L2 policy regularization parameter.
     pub l2_beta: f64,
+    /// Current Lyapunov stability potential.
     pub l2_lyapunov_potential: f64,
+    /// Whether the stability monitor vetoed an L2 change.
     pub l2_lyapunov_veto: bool,
+    /// Whether the most recent L2 lookup hit the meta-cache.
     pub l2_meta_cache_hit: bool,
+    /// Residual used by the L2 Dayan stability calculation.
     pub l2_dayan_residual: f64,
+    /// L2 policy currently applied at the control boundary.
     pub l2_applied_policy: crate::types::L2Policy,
+    /// L2 policy proposed but not yet applied.
     pub l2_pending_policy: crate::types::L2Policy,
 }
 
@@ -583,10 +681,12 @@ pub fn replay_trajectory_file(path: &Path, tail_n: usize) -> Result<TrajectoryRe
 }
 
 impl Kernel<MultiModalObserver, ConstrainedDecisionMaker, SandboxedExecutor> {
+    /// Creates a new value of this type.
     pub fn new() -> Self {
         Self::with_state_path(DEFAULT_STATE_PATH)
     }
 
+    /// Creates or updates a value with state path.
     pub fn with_state_path(path: impl Into<PathBuf>) -> Self {
         let l0 = L0WorldLayer {
             observer: MultiModalObserver::new(),
@@ -650,6 +750,7 @@ impl Kernel<MultiModalObserver, ConstrainedDecisionMaker, SandboxedExecutor> {
         }
     }
 
+    /// Performs open for this type.
     pub fn open(path: Option<&str>) -> Result<Self> {
         let path = resolve_state_path(path);
         if path.exists() {
@@ -674,6 +775,7 @@ impl Kernel<MultiModalObserver, ConstrainedDecisionMaker, SandboxedExecutor> {
     }
 
     #[cfg(feature = "toml")]
+    /// Creates a value from config path.
     pub fn from_config_path(config_path: impl AsRef<Path>) -> Result<Self> {
         let cfg = config_toml::KernelConfig::load(config_path)?;
         let mut k = Self::with_state_path(cfg.resolved_state_path());
@@ -684,6 +786,7 @@ impl Kernel<MultiModalObserver, ConstrainedDecisionMaker, SandboxedExecutor> {
         Ok(k)
     }
 
+    /// Performs reset for this type.
     pub fn reset(&mut self) -> Result<()> {
         let path = self.state_path.clone();
         let autosave = self.autosave;
@@ -721,10 +824,12 @@ where
     D: crate::l0::decision::DecisionMaker,
     E: Executor,
 {
+    /// Creates or updates a value with adapters.
     pub fn with_adapters(observer: O, executor: E, decision: D) -> Self {
         Self::with_adapters_and_path(observer, executor, decision, DEFAULT_STATE_PATH)
     }
 
+    /// Creates or updates a value with adapters and path.
     pub fn with_adapters_and_path(
         observer: O,
         executor: E,
@@ -761,6 +866,7 @@ where
         }
     }
 
+    /// Performs apply config for this type.
     pub fn apply_config(&mut self, cfg: &KernelConfig) {
         if let Some(ref p) = cfg.state_path {
             self.state_path = PathBuf::from(p);
@@ -963,6 +1069,7 @@ where
         p
     }
 
+    /// Performs replay trajectory for this type.
     pub fn replay_trajectory(&self, tail_n: usize) -> Result<TrajectoryReplaySummary> {
         replay_trajectory_file(&self.trajectory_path(), tail_n)
     }
@@ -1288,6 +1395,7 @@ where
         Ok(())
     }
 
+    /// Runs run and returns its result.
     pub fn run(&mut self, goal: &str, steps: u32) -> Result<RunReport> {
         let mut patches = 0u64;
         let mut actions = Vec::new();
@@ -1316,6 +1424,7 @@ where
         })
     }
 
+    /// Performs status for this type.
     pub fn status(&self) -> KernelStatus {
         let cases = self.inner.l0.memory.case.retrieve("", 10_000).len();
         let strategies = self.inner.l0.memory.strategy.retrieve("", 10_000).len();
@@ -1366,6 +1475,7 @@ where
         }
     }
 
+    /// Performs snapshot for this type.
     pub fn snapshot(&self) -> KernelSnapshot {
         let mut snapshot = self.snapshot_base();
         snapshot.bandit_ucb = self.inner.l0.decision.bandit_snapshot();
@@ -1429,6 +1539,7 @@ where
         }
     }
 
+    /// Performs apply snapshot for this type.
     pub fn apply_snapshot(&mut self, mut snap: KernelSnapshot) {
         let bandit_ucb = snap.bandit_ucb.take();
         self.apply_snapshot_base(snap);
@@ -1521,23 +1632,28 @@ where
         self.external_loop_state = snap.external_loop;
     }
 
+    /// Performs snapshot JSON for this type.
     pub fn snapshot_json(&self) -> Result<String> {
         self.persistence_snapshot().to_json()
     }
 
+    /// Performs apply snapshot JSON for this type.
     pub fn apply_snapshot_json(&mut self, json: &str) -> Result<()> {
         let snapshot = KernelSnapshot::from_json(json)?;
         self.apply_snapshot(snapshot);
         Ok(())
     }
 
+    /// Sets state store.
     pub fn set_state_store(&mut self, store: Box<dyn StateStore>) {
         self.custom_state_store = Some(store);
     }
 
+    /// Returns whether this value has custom state store.
     pub fn has_custom_state_store(&self) -> bool {
         self.custom_state_store.is_some()
     }
+    /// Saves the current value.
     pub fn save(&self) -> Result<()> {
         let snapshot = self.persistence_snapshot();
         if let Some(ref store) = self.custom_state_store {
@@ -1555,12 +1671,14 @@ where
         snapshot
     }
 
+    /// Loads the stored value.
     pub fn load(&mut self) -> Result<()> {
         let snap = KernelSnapshot::load_from(&self.state_path)?;
         self.apply_snapshot(snap);
         Ok(())
     }
 
+    /// Performs checkpoint for this type.
     pub fn checkpoint(&mut self, label: &str) -> Result<CheckpointMeta> {
         let snap = self.snapshot();
         let meta = self.checkpoints().save_with_privacy(
@@ -1579,10 +1697,12 @@ where
         Ok(meta)
     }
 
+    /// Performs list checkpoints for this type.
     pub fn list_checkpoints(&self) -> Result<Vec<CheckpointMeta>> {
         self.checkpoints().list()
     }
 
+    /// Performs rollback for this type.
     pub fn rollback(&mut self, checkpoint_id: Uuid) -> Result<()> {
         let snap = self.checkpoints().load_snapshot(checkpoint_id)?;
         let step_before = self.inner.total_steps;
@@ -1594,6 +1714,7 @@ where
         Ok(())
     }
 
+    /// Performs audit task for this type.
     pub fn audit_task(&mut self, task: &str, reward: f64, steps: u32) -> Result<()> {
         self.append_event(AuditEvent::TaskEpisode {
             task: task.into(),
@@ -1603,70 +1724,87 @@ where
         Ok(())
     }
 
+    /// Performs audit tail for this type.
     pub fn audit_tail(&self, n: usize) -> Result<Vec<crate::audit::AuditRecord>> {
         self.audit().tail(n)
     }
 
+    /// Performs audit summary for this type.
     pub fn audit_summary(&self) -> Result<crate::audit::AuditSummary> {
         self.audit().summarize()
     }
 
+    /// Performs inner for this type.
     pub fn inner(&self) -> &OmegaOrchestrator<O, ModelBasedPredictor, D, E> {
         &self.inner
     }
 
+    /// Performs inner mut for this type.
     pub fn inner_mut(&mut self) -> &mut OmegaOrchestrator<O, ModelBasedPredictor, D, E> {
         &mut self.inner
     }
 
+    /// Performs state path for this type.
     pub fn state_path(&self) -> &Path {
         &self.state_path
     }
 
+    /// Sets state path.
     pub fn set_state_path(&mut self, path: impl Into<PathBuf>) {
         self.state_path = path.into();
     }
 
+    /// Performs autosave for this type.
     pub fn autosave(&self) -> bool {
         self.autosave
     }
 
+    /// Sets autosave.
     pub fn set_autosave(&mut self, enabled: bool) {
         self.autosave = enabled;
     }
 
+    /// Performs auto checkpoint on patch for this type.
     pub fn auto_checkpoint_on_patch(&self) -> bool {
         self.auto_checkpoint_on_patch
     }
 
+    /// Sets auto checkpoint on patch.
     pub fn set_auto_checkpoint_on_patch(&mut self, enabled: bool) {
         self.auto_checkpoint_on_patch = enabled;
     }
 
+    /// Performs dump trajectory for this type.
     pub fn dump_trajectory(&self) -> bool {
         self.dump_trajectory
     }
 
+    /// Sets dump trajectory.
     pub fn set_dump_trajectory(&mut self, enabled: bool) {
         self.dump_trajectory = enabled;
     }
 
+    /// Performs redact user content for this type.
     pub fn redact_user_content(&self) -> bool {
         self.redact_user_content
     }
 
+    /// Sets redact user content.
     pub fn set_redact_user_content(&mut self, enabled: bool) {
         self.redact_user_content = enabled;
     }
 
+    /// Performs external loop state for this type.
     pub fn external_loop_state(&self) -> Option<&ExternalLoopState> {
         self.external_loop_state.as_ref()
     }
 
+    /// Sets external loop state.
     pub fn set_external_loop_state(&mut self, state: Option<ExternalLoopState>) {
         self.external_loop_state = state;
     }
 
+    /// Performs audit maximum bytes for this type.
     pub fn audit_max_bytes(&self) -> u64 {
         self.audit_max_bytes
     }
@@ -2880,90 +3018,137 @@ mod tests {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// Outcome reported for an externally executed step.
 pub enum ExternalOutcome {
+    /// The external action was accepted and improved the measured outcome.
     AcceptedAndImproved,
+    /// The external action degraded the measured outcome.
     Degraded,
+    /// The external action timed out or was skipped.
     TimeoutOrSkipped,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// External measurements supplied for one closed-loop step.
 pub struct StepTelemetry {
+    /// Identifier assigned to this external step.
     pub step_id: u64,
+    /// Prediction error observed for this step.
     pub prediction_error: f64,
+    /// Risk measured while executing this step.
     pub observed_risk: f64,
+    /// Recent signal samples used by the controller when evaluating feedback.
     pub signal_window: Vec<f64>,
+    /// Outcome of the preceding external step, when known.
     pub last_outcome: Option<ExternalOutcome>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
+/// Single named policy-parameter update.
 pub struct ParamPatch {
+    /// Name used to identify this parameter or action.
     pub name: String,
+    /// Parameter value before the proposed update.
     pub old_value: f64,
+    /// Parameter value after the proposed update.
     pub new_value: f64,
+    /// Difference between `new_value` and `old_value`.
     pub delta: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
+/// Serialized payload describing a proposed rule update.
 pub struct RulePatchPayload {
+    /// Identifier assigned to this proposed rule patch.
     pub patch_id: String,
+    /// Whether to evaluate the patch in shadow mode without applying it.
     pub shadow_only: bool,
+    /// Name of the rule targeted by the patch.
     pub target_rule: String,
+    /// Proposed change to the target rule's weight.
     pub delta_weight: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Parameter changes bundled with this rule patch.
     pub param_updates: Vec<ParamPatch>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
+/// L2 policy and stability data supplied to the control plane.
 pub struct L2PriorPayload {
+    /// Whether the L2 controller detected a regime change.
     pub regime_detected: bool,
+    /// Whether historical evidence is being discounted.
     pub history_discount_enabled: bool,
+    /// Per-action prior biases used by the KL-regularized policy.
     pub kl_prior_bias: Vec<f64>,
     #[serde(default)]
+    /// Whether L2 is currently in a fixed-point regime.
     pub in_fixed_point: bool,
     #[serde(default)]
+    /// Current Lyapunov stability potential.
     pub lyapunov_potential: f64,
     #[serde(default)]
+    /// Whether the Lyapunov monitor vetoed the proposed update.
     pub lyapunov_veto: bool,
     #[serde(default)]
+    /// L2 learning-rate parameter.
     pub alpha: f64,
     #[serde(default)]
+    /// L2 regularization parameter.
     pub beta: f64,
     #[serde(default)]
+    /// Identifier of the expert selected by the L2 controller.
     pub selected_expert: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
+/// Control decisions returned to an external closed-loop host.
 pub struct ControlDirective {
+    /// Identifier of the step to which this directive applies.
     pub step_id: u64,
+    /// L1 gate decision governing whether a proposed update may proceed.
     pub l1_gate: L1RuntimeGate,
+    /// Whether the host should keep its current policy unchanged.
     pub keep_steady: bool,
+    /// Optional L1 rule update proposed for the host.
     pub rule_patch: Option<RulePatchPayload>,
+    /// Optional L2 prior and stability data for the host.
     pub l2_prior: Option<L2PriorPayload>,
+    /// Checkpoint identifier requested for rollback, when present.
     pub rollback_to_checkpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// UUID of the checkpoint associated with this directive, when present.
     pub checkpoint_uuid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// UUID of the checkpoint to restore during rollback, when present.
     pub rollback_checkpoint_uuid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Current values of named active parameters, when supplied.
     pub active_params: Option<BTreeMap<String, f64>>,
 }
 
+/// Interface for a kernel that accepts internal steps or external telemetry.
 pub trait ClosedLoopKernel {
+    /// Error returned when a step cannot be processed.
     type Error;
 
+    /// Returns the layer switches currently used by the kernel.
     fn switches(&self) -> LayerSwitches;
 
+    /// Runs one step using the kernel's internal world adapters.
     fn step_internal(&mut self) -> std::result::Result<ControlDirective, Self::Error>;
 
+    /// Processes one externally measured step and returns the resulting control directive.
     fn step_external(
         &mut self,
         telemetry: StepTelemetry,
     ) -> std::result::Result<ControlDirective, Self::Error>;
 }
+/// Resolves the effective value from the supplied inputs.
 pub fn resolve_l1_gate(
     switches: LayerSwitches,
     blocked_by_l2: bool,
@@ -3018,6 +3203,33 @@ pub fn l2_step_damping(l2_prior: Option<&L2PriorPayload>) -> f64 {
         None => 1.0,
     }
 }
+/// Stateful coordinator for running the kernel with internal or external telemetry.
+///
+/// The session retains layer switches, cooldown state, and external-step bookkeeping between
+/// calls. Create it from a kernel and a [`KernelConfig`], then invoke one of the
+/// [`ClosedLoopKernel`] step methods.
+///
+/// # Examples
+///
+/// ```
+/// use omega_cognitive_kernel::{
+///     api::{ClosedLoopKernel, ClosedLoopSession},
+///     persist::MemoryStateStore,
+///     Kernel, KernelConfig,
+/// };
+///
+/// fn main() -> omega_cognitive_kernel::Result<()> {
+///     let config = KernelConfig::default();
+///     let kernel = Kernel::open_with_store(Box::new(MemoryStateStore::new()))?;
+///     let mut session = ClosedLoopSession::from_kernel(kernel, &config);
+///     assert!(session.switches().l0);
+///
+///     let directive = session.step_internal().expect("internal step succeeds");
+///     assert!(directive.step_id > 0);
+///     assert!(directive.keep_steady);
+///     Ok(())
+/// }
+/// ```
 pub struct ClosedLoopSession<
     O = MultiModalObserver,
     D = ConstrainedDecisionMaker,
@@ -3027,6 +3239,7 @@ pub struct ClosedLoopSession<
     D: crate::l0::decision::DecisionMaker,
     E: Executor,
 {
+    /// Kernel instance managed by this session.
     pub kernel: Kernel<O, D, E>,
     switches: LayerSwitches,
     cooldown: CooldownTracker,
@@ -3048,6 +3261,7 @@ where
     D: crate::l0::decision::DecisionMaker,
     E: Executor,
 {
+    /// Creates a session from a kernel and configuration, restoring saved loop state when present.
     pub fn from_kernel(kernel: Kernel<O, D, E>, config: &KernelConfig) -> Self {
         let (
             cooldown,
@@ -3100,6 +3314,7 @@ where
         }
     }
 
+    /// Returns the cooldown tracker used to limit consecutive policy updates.
     pub fn cooldown(&self) -> &CooldownTracker {
         &self.cooldown
     }
@@ -3363,30 +3578,47 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
+/// Identifies a supported loop benchmark scenario.
 pub enum LoopBenchmarkScenario {
+    /// Variant representing steady.
     Steady,
+    /// Variant representing shift.
     Shift,
+    /// Variant representing noisy.
     Noisy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
+/// Data structure representing loop preset benchmark row.
 pub struct LoopPresetBenchmarkRow {
+    /// Preset for this value.
     pub preset: String,
+    /// Mode for this value.
     pub mode: String,
+    /// Number of steps completed by the run.
     pub steps: u32,
+    /// Mean error for this value.
     pub mean_error: f64,
+    /// Patches emitted for this value.
     pub patches_emitted: u32,
+    /// Rollbacks for this value.
     pub rollbacks: u32,
+    /// Number of steady.
     pub steady_steps: u32,
+    /// Average step us.
     pub avg_step_us: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[non_exhaustive]
+/// Report of loop matrix benchmark.
 pub struct LoopMatrixBenchmarkReport {
+    /// Scenario for this value.
     pub scenario: LoopBenchmarkScenario,
+    /// Steps per preset for this value.
     pub steps_per_preset: u32,
+    /// Collection of rows.
     pub rows: Vec<LoopPresetBenchmarkRow>,
 }
 
@@ -3429,6 +3661,7 @@ fn scenario_telemetry(scenario: LoopBenchmarkScenario, step: u32, total: u32) ->
     }
 }
 
+/// Runs run closed loop matrix benchmark and returns its result.
 pub fn run_closed_loop_matrix_benchmark(
     scenario: LoopBenchmarkScenario,
     steps: u32,

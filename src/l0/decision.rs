@@ -5,7 +5,9 @@ use crate::error::Result;
 use crate::types::{Action, DecisionFeedback, Intent, L2DecisionRecord, Prediction, RuleEffect};
 use alloc::collections::BTreeMap;
 
+/// Defines the interface for decision maker.
 pub trait DecisionMaker {
+    /// Performs item for this type.
     fn decide(
         &mut self,
         intent: &Intent,
@@ -24,6 +26,7 @@ pub trait DecisionMaker {
         self.observe(arm, reward);
     }
 
+    /// Performs config for this type.
     fn set_bandit_config(&mut self, _config: crate::types::BanditConfig) {}
 
     /// Read-only feedback configuration for benchmark accounting. Non-bandit
@@ -32,24 +35,30 @@ pub trait DecisionMaker {
         None
     }
 
+    /// Performs policy for this type.
     fn set_l2_policy(&mut self, _policy: crate::types::L2Policy) {}
 
     /// Discount sufficient statistics after a confirmed regime transition.
     /// Decision makers without bandit statistics intentionally ignore this.
     fn discount_bandit_history(&mut self, _factor: f64) {}
 
+    /// Performs item for this type.
     fn l2_decision(&self) -> Option<L2DecisionRecord> {
         None
     }
 
+    /// Performs decision for this type.
     fn restore_l2_decision(&mut self, _decision: L2DecisionRecord) {}
 
+    /// Performs item for this type.
     fn request_safety_override(&mut self) {}
 
+    /// Performs crate for this type.
     fn bandit_snapshot(&self) -> Option<crate::l0::bandit_decision::BanditUcbSnapshot> {
         None
     }
 
+    /// Performs item for this type.
     fn restore_bandit_snapshot(
         &mut self,
         _snapshot: crate::l0::bandit_decision::BanditUcbSnapshot,
@@ -57,6 +66,7 @@ pub trait DecisionMaker {
     }
 }
 
+/// Data structure representing constrained decision maker.
 pub struct ConstrainedDecisionMaker;
 
 impl ConstrainedDecisionMaker {

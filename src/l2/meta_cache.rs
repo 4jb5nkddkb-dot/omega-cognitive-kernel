@@ -3,10 +3,15 @@ use crate::prelude::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+/// Data structure representing context fingerprint.
 pub struct ContextFingerprint {
+    /// Error mean for this value.
     pub error_mean: f64,
+    /// Error variance for this value.
     pub error_variance: f64,
+    /// Rollback rate for this value.
     pub rollback_rate: f64,
+    /// Action entropy for this value.
     pub action_entropy: f64,
 }
 impl ContextFingerprint {
@@ -23,6 +28,7 @@ impl ContextFingerprint {
             action_entropy,
         }
     }
+    /// Performs similarity for this type.
     pub fn similarity(&self, other: &Self) -> f64 {
         let distance = (self.error_mean - other.error_mean).abs()
             + libm::sqrt((self.error_variance - other.error_variance).abs())
@@ -33,20 +39,32 @@ impl ContextFingerprint {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Data structure representing meta cache entry.
 pub struct MetaCacheEntry {
+    /// Fingerprint for this value.
     pub fingerprint: ContextFingerprint,
+    /// Expert weights for this value.
     pub expert_weights: [f64; 4],
+    /// Alpha for this value.
     pub alpha: f64,
+    /// Credit for this value.
     pub credit: f64,
+    /// Most recent used.
     pub last_used: u64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+/// Data structure representing meta cache.
 pub struct MetaCache {
+    /// Collection of entries.
     pub entries: Vec<MetaCacheEntry>,
+    /// Capacity for this value.
     pub capacity: usize,
+    /// Hit threshold for this value.
     pub hit_threshold: f64,
+    /// Clock for this value.
     pub clock: u64,
+    /// Most recent hit.
     pub last_hit: bool,
 }
 impl Default for MetaCache {
@@ -61,6 +79,7 @@ impl Default for MetaCache {
     }
 }
 impl MetaCache {
+    /// Performs store for this type.
     pub fn store(
         &mut self,
         fingerprint: ContextFingerprint,
@@ -102,6 +121,7 @@ impl MetaCache {
             self.entries.remove(index);
         }
     }
+    /// Performs lookup for this type.
     pub fn lookup(&mut self, fingerprint: &ContextFingerprint) -> Option<(usize, [f64; 4], f64)> {
         self.last_hit = false;
         let best = self

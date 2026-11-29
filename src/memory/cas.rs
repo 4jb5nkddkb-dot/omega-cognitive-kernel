@@ -5,13 +5,18 @@ use crate::types::Trajectory;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Data structure representing CAS state.
 pub struct CasState {
+    /// Total number of kernel steps completed.
     pub total_steps: u64,
+    /// Average prediction error recorded by the kernel.
     pub avg_prediction_error: f64,
+    /// Current score summarizing the kernel's adaptation.
     pub adaptation_score: f64,
 }
 
 impl CasState {
+    /// Performs update for this type.
     pub fn update(&mut self, traj: &Trajectory) {
         let mean_err = if traj.prediction_errors.is_empty() {
             0.0

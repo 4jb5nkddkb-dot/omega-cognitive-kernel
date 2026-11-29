@@ -5,13 +5,19 @@ use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Data structure representing consolidated trace.
 pub struct ConsolidatedTrace {
+    /// Episodes merged for this value.
     pub episodes_merged: usize,
+    /// Mean error for this value.
     pub mean_error: f64,
+    /// Mapping of centroid.
     pub centroid: BTreeMap<String, f64>,
+    /// Whether write authorized is enabled or active.
     pub write_authorized: bool,
 }
 
+/// Performs obs distance for this type.
 pub fn obs_distance(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>) -> f64 {
     let mut keys = alloc::collections::BTreeSet::new();
     for k in a.keys() {
@@ -30,6 +36,7 @@ pub fn obs_distance(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>) -> f64
     diff / keys.len() as f64
 }
 
+/// Performs consolidate episodes for this type.
 pub fn consolidate_episodes(
     observations: &[BTreeMap<String, f64>],
     errors: &[f64],

@@ -1,6 +1,11 @@
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(feature = "std", doc = include_str!("../README.md"))]
+#![cfg_attr(
+    not(feature = "std"),
+    doc = "Core cognitive-kernel types and algorithms that can run without the Rust standard library. Enable the `std` feature for persistence, configuration files, and the product-facing `Kernel` API."
+)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 extern crate alloc;
@@ -17,16 +22,19 @@ pub fn new_uuid() -> uuid::Uuid {
     uuid::Uuid::from_u128(0x4f4d_4547_412d_4b45_524e_454c_0000_0000u128 | sequence)
 }
 
+/// Returns the current UTC time, or the Unix epoch when built without `std`.
 pub fn now_utc() -> crate::types::UtcTimestamp {
     crate::types::UtcTimestamp::now()
 }
 
+/// Returns the current UTC time as RFC 3339, or the Unix epoch without `std`.
 #[cfg(feature = "std")]
 pub fn now_utc_string() -> alloc::string::String {
     now_utc().to_rfc3339()
 }
 
 #[cfg(not(feature = "std"))]
+/// Returns the fixed Unix-epoch timestamp because `no_std` builds have no clock source.
 pub fn now_utc_string() -> alloc::string::String {
     "1970-01-01T00:00:00+00:00".into()
 }
@@ -67,12 +75,17 @@ pub mod error;
 pub mod goals;
 #[doc(hidden)]
 pub mod introspect;
+/// World-interaction layer for observation, prediction, decision-making, and execution.
 pub mod l0;
+/// Cognitive reflection, learning, and safely bounded policy-patching layer.
 pub mod l1;
+/// Meta-cognitive control, stability monitoring, and policy-gating layer.
 pub mod l2;
 #[doc(hidden)]
 pub mod llm;
+/// Memory stores and utilities for cases, strategies, and serialized weights.
 pub mod memory;
+/// Coordinates the L0, L1, and L2 layers for each kernel step.
 pub mod orchestrator;
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
@@ -83,10 +96,12 @@ pub mod planning;
 mod private_fs;
 #[doc(hidden)]
 pub mod reactor;
+/// Authorization, action-boundary, and storage-protection APIs.
 pub mod safety;
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod task;
+/// Shared domain and state types used by the public kernel API.
 pub mod types;
 
 #[cfg(feature = "std")]

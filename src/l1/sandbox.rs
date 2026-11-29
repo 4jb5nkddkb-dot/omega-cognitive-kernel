@@ -6,14 +6,21 @@ use crate::types::CognitivePatch;
 use uuid::Uuid;
 
 #[derive(Debug)]
+/// Report of validation.
 pub struct ValidationReport {
+    /// Whether accepted is enabled or active.
     pub accepted: bool,
+    /// Message for this value.
     pub message: String,
+    /// Identifier for the patch.
     pub patch_id: Uuid,
 }
 
+/// Data structure representing code sandbox.
 pub struct CodeSandbox {
+    /// Maximum risk permitted by the active policy.
     pub max_risk: f64,
+    /// Collection of forbidden keywords.
     pub forbidden_keywords: Vec<String>,
 }
 
@@ -33,6 +40,7 @@ impl Default for CodeSandbox {
 }
 
 impl CodeSandbox {
+    /// Validates this value and reports any violated constraints.
     pub fn validate(&self, patch: &CognitivePatch) -> Result<ValidationReport> {
         if patch.risk_level > self.max_risk {
             return Ok(ValidationReport {

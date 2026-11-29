@@ -6,10 +6,12 @@ use std::path::Path;
 use toml;
 
 impl KernelConfig {
+    /// Creates a value from toml.
     pub fn from_toml(s: &str) -> Result<Self> {
         toml::from_str(s).map_err(|e| OmegaError::Config(format!("parse TOML: {e}")))
     }
 
+    /// Loads the stored value.
     pub fn load(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let raw = std::fs::read_to_string(path)
@@ -17,6 +19,7 @@ impl KernelConfig {
         Self::from_toml(&raw)
     }
 
+    /// Saves the current value.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
         let path = path.as_ref();
         let body = toml::to_string_pretty(self)

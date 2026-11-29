@@ -5,10 +5,15 @@ use crate::types::MetaMetrics;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Data structure representing emergence detector.
 pub struct EmergenceDetector {
+    /// Collection of history.
     pub history: Vec<MetaMetrics>,
+    /// Window for this value.
     pub window: usize,
+    /// Pred threshold for this value.
     pub pred_threshold: f64,
+    /// Self ref threshold for this value.
     pub self_ref_threshold: f64,
     /// Minimum steps between successful triggers (cooldown / hysteresis).
     pub cooldown_steps: usize,

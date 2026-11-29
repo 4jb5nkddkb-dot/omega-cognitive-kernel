@@ -1,12 +1,19 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// Abstractions for deriving compact concepts from observations.
 pub mod abstractor;
+/// Learning algorithms for bounded cognitive updates.
 pub mod learner;
+/// Patch representation and validation for cognitive rules.
 pub mod patch;
+/// Reflection logic for proposing bounded cognitive patches.
 pub mod reflector;
+/// Sandbox checks that constrain proposed changes.
 pub mod sandbox;
+/// Spectral representations and signal-processing utilities.
 pub mod spectral;
+/// Persistence support for learned rule state.
 pub mod store;
 pub use spectral::{L1SpectralReflector, SpectralBin, SpectralPatch};
 
@@ -22,21 +29,32 @@ use sandbox::{CodeSandbox, ValidationReport};
 use store::VersionedStore;
 
 #[derive(Debug)]
+/// Data structure representing L1 result.
 pub struct L1Result {
+    /// Whether patched is enabled or active.
     pub patched: bool,
+    /// Identifier for the patch.
     pub patch_id: Option<uuid::Uuid>,
+    /// Optional reason.
     pub reason: Option<String>,
+    /// Optional effect damping.
     pub effect_damping: Option<f64>,
     /// Present only after an accepted effect is restored due to harmful feedback.
     /// Rejected patches are exposed separately as safety_degraded.
     pub rollback_effect: Option<crate::types::RuleEffect>,
+    /// Whether safety degraded is enabled or active.
     pub safety_degraded: bool,
 }
 
+/// Data structure representing L1 cognitive layer.
 pub struct L1CognitiveLayer {
+    /// Abstractor for this value.
     pub abstractor: Abstractor,
+    /// Reflector for this value.
     pub reflector: Reflector,
+    /// Sandbox for this value.
     pub sandbox: CodeSandbox,
+    /// Store for this value.
     pub store: VersionedStore,
     /// Available for post-patch learning hooks; primary update lives in L0.
     pub learner: Learner,
@@ -45,12 +63,16 @@ pub struct L1CognitiveLayer {
     /// Master switch: when false, no cognitive code/rule patches are applied.
     /// Set from KernelConfig.self_modify_enabled (default false).
     pub self_modify_enabled: bool,
+    /// Optional previous effect.
     pub previous_effect: Option<crate::types::RuleEffect>,
+    /// Whether pending rollback is enabled or active.
     pub pending_rollback: bool,
+    /// Whether shadow mode is enabled or active.
     pub shadow_mode: bool,
 }
 
 impl L1CognitiveLayer {
+    /// Creates a new value of this type.
     pub fn new() -> Self {
         Self {
             abstractor: Abstractor,
@@ -66,6 +88,7 @@ impl L1CognitiveLayer {
         }
     }
 
+    /// Performs process for this type.
     pub fn process(
         &mut self,
         trajectory: &Trajectory,
@@ -187,6 +210,7 @@ impl L1CognitiveLayer {
         false
     }
 
+    /// Performs take rollback effect for this type.
     pub fn take_rollback_effect(&mut self) -> Option<crate::types::RuleEffect> {
         self.pending_rollback = false;
         self.previous_effect.take()

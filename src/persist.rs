@@ -13,6 +13,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+/// Constant defining default state path.
 pub const DEFAULT_STATE_PATH: &str = ".omega/state.json";
 /// Maximum serialized snapshot accepted by file and string loaders.
 pub const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
@@ -71,81 +72,123 @@ fn default_l2_detector_cooldown() -> usize {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Data structure representing external loop state.
 pub struct ExternalLoopState {
     #[serde(default)]
+    /// Identifier for the last external step.
     pub last_external_step_id: Option<u64>,
+    /// Cooldown for this value.
     pub cooldown: crate::orchestrator::CooldownTracker,
     #[serde(default)]
+    /// Identifier for the last checkpoint.
     pub last_checkpoint_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Most recent checkpoint UUID.
     pub last_checkpoint_uuid: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional current params.
     pub current_params: Option<std::collections::BTreeMap<String, f64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Most recent checkpoint params.
     pub last_checkpoint_params: Option<std::collections::BTreeMap<String, f64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Serializable snapshot of the kernel state.
 pub struct KernelSnapshot {
     /// On-disk schema version. Missing / 0 treated as pre-0.5 and migrated up to
     /// [`CURRENT_SCHEMA_VERSION`] (currently 6) on load.
     #[serde(default = "default_schema_version")]
     pub version: u32,
+    /// Total number of kernel steps completed.
     pub total_steps: u64,
+    /// Mapping of biases.
     pub biases: BTreeMap<String, f64>,
+    /// Mapping of constraints.
     pub constraints: BTreeMap<String, f64>,
+    /// Number of CAS total.
     pub cas_total_steps: u64,
+    /// Cas average prediction error for this value.
     pub cas_avg_prediction_error: f64,
+    /// Cas adaptation score for this value.
     pub cas_adaptation_score: f64,
+    /// Cognitive effect for this value.
     pub cognitive_effect: RuleEffect,
+    /// Collection of cases.
     pub cases: Vec<Case>,
+    /// Case capacity for this value.
     pub case_capacity: usize,
+    /// Mapping of strategies.
     pub strategies: BTreeMap<String, Strategy>,
+    /// Number of active cognitive modules.
     pub active_modules: BTreeMap<String, String>,
+    /// Collection of patch history.
     pub patch_history: Vec<(CognitivePatch, String)>,
     #[serde(default = "default_l2_enabled")]
+    /// Whether the L2 meta-controller is enabled.
     pub l2_enabled: bool,
     #[serde(default)]
+    /// Whether L2 in fixed point is enabled or active.
     pub l2_in_fixed_point: bool,
     #[serde(default)]
+    /// Number of L2 dwell.
     pub l2_dwell_steps: u64,
     #[serde(default)]
+    /// L2 last alignment score for this value.
     pub l2_last_alignment_score: f64,
     #[serde(default = "default_l2_commit_threshold")]
+    /// L2 commit threshold for this value.
     pub l2_commit_threshold: f64,
     #[serde(default = "default_l2_commit_cooldown")]
+    /// Number of L2 commit cooldown.
     pub l2_commit_cooldown_steps: u64,
     #[serde(default)]
+    /// L2 commit cooldown remaining for this value.
     pub l2_commit_cooldown_remaining: u64,
     #[serde(default)]
+    /// L2 last consequence score for this value.
     pub l2_last_consequence_score: f64,
     #[serde(default)]
+    /// Whether L2 is operating in defensive mode.
     pub l2_defensive_mode: bool,
     #[serde(default)]
+    /// Number of consecutive negative consequences observed by L2.
     pub l2_negative_consequence_streak: u32,
     #[serde(default)]
+    /// Number of L2 stable consequence.
     pub l2_stable_consequence_steps: u32,
     #[serde(default)]
+    /// L2 reward change score for this value.
     pub l2_reward_change_score: f64,
     #[serde(default)]
+    /// L2 error change score for this value.
     pub l2_error_change_score: f64,
     #[serde(default)]
+    /// Whether L2 awaiting consequence is enabled or active.
     pub l2_awaiting_consequence: bool,
     #[serde(default)]
+    /// L2 negative reward streak for this value.
     pub l2_negative_reward_streak: u32,
     #[serde(default = "default_l2_negative_reward_required")]
+    /// L2 negative reward required for this value.
     pub l2_negative_reward_required: u32,
     #[serde(default)]
+    /// Collection of L2 detector history.
     pub l2_detector_history: Vec<MetaMetrics>,
     #[serde(default = "default_l2_detector_window")]
+    /// L2 detector window for this value.
     pub l2_detector_window: usize,
     #[serde(default = "default_l2_detector_pred_threshold")]
+    /// L2 detector pred threshold for this value.
     pub l2_detector_pred_threshold: f64,
     #[serde(default = "default_l2_detector_self_ref_threshold")]
+    /// L2 detector self ref threshold for this value.
     pub l2_detector_self_ref_threshold: f64,
     #[serde(default = "default_l2_detector_cooldown")]
+    /// Number of L2 detector cooldown.
     pub l2_detector_cooldown_steps: usize,
     #[serde(default)]
+    /// L2 detector cooldown remaining for this value.
     pub l2_detector_cooldown_remaining: usize,
     /// L1 self-modify master switch (v2+). Restored so that enabling L1 then
     /// restarting does not silently fall back to the safe default-off.
@@ -166,27 +209,35 @@ pub struct KernelSnapshot {
     #[serde(default)]
     pub bandit_ucb: Option<crate::l0::bandit_decision::BanditUcbSnapshot>,
     #[serde(default)]
+    /// Bandit config for this value.
     pub bandit_config: crate::types::BanditConfig,
     #[serde(default)]
+    /// Optional L1 previous effect.
     pub l1_previous_effect: Option<RuleEffect>,
     #[serde(default)]
+    /// Whether L1 pending rollback is enabled or active.
     pub l1_pending_rollback: bool,
     /// Resident L2 controller and one-step pending policy (v4+). Missing legacy
     /// state is dormant with zero trust, so migration cannot inject a bias.
     #[serde(default)]
     pub l2_controller: crate::l2::control::ResidentController,
     #[serde(default)]
+    /// L2 policy proposed but not yet applied.
     pub l2_pending_policy: crate::types::L2Policy,
     #[serde(default)]
+    /// L2 policy currently applied at the control boundary.
     pub l2_applied_policy: crate::types::L2Policy,
     #[serde(default)]
+    /// Whether L2 pending L1 rollback is enabled or active.
     pub l2_pending_l1_rollback: bool,
     #[serde(default)]
+    /// L2 last reward for this value.
     pub l2_last_reward: f64,
     /// Per-instance prioritized-replay cursor (v6+), independent of other kernels.
     #[serde(default)]
     pub case_sample_counter: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional external loop.
     pub external_loop: Option<ExternalLoopState>,
 }
 
@@ -316,6 +367,7 @@ impl KernelSnapshot {
         }
     }
 
+    /// Saves to.
     pub fn save_to(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             crate::private_fs::create_dir_all(parent)
@@ -353,6 +405,7 @@ impl KernelSnapshot {
         result
     }
 
+    /// Loads from.
     pub fn load_from(path: &Path) -> Result<Self> {
         let mut file = fs::File::open(path).map_err(|e| OmegaError::Persist(e.to_string()))?;
         let mut data = String::new();
@@ -368,10 +421,12 @@ impl KernelSnapshot {
         Self::from_json(&data)
     }
 
+    /// Converts this value to JSON.
     pub fn to_json(&self) -> Result<String> {
         serde_json::to_string(self).map_err(|e| OmegaError::Persist(e.to_string()))
     }
 
+    /// Creates a value from JSON.
     pub fn from_json(json: &str) -> Result<Self> {
         if json.len() as u64 > MAX_SNAPSHOT_BYTES {
             return Err(OmegaError::Persist(format!(
@@ -401,6 +456,7 @@ impl KernelSnapshot {
     }
 }
 
+/// Resolves the effective value from the supplied inputs.
 pub fn resolve_state_path(explicit: Option<&str>) -> PathBuf {
     explicit
         .map(PathBuf::from)
@@ -437,10 +493,12 @@ pub struct FileStateStore {
 }
 
 impl FileStateStore {
+    /// Creates a file-backed store that reads and writes snapshots at `path`.
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
     }
 
+    /// Returns the path used for the persisted snapshot.
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -466,6 +524,7 @@ pub struct MemoryStateStore {
 }
 
 impl MemoryStateStore {
+    /// Creates an empty in-memory snapshot store.
     pub fn new() -> Self {
         Self::default()
     }
