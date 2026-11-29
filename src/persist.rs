@@ -65,7 +65,7 @@ fn default_l2_detector_cooldown() -> usize {
     5
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExternalLoopState {
     #[serde(default)]
     pub last_external_step_id: Option<u64>,
