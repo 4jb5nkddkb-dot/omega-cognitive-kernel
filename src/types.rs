@@ -17,7 +17,10 @@ use uuid::Uuid;
 /// ```
 /// use omega_cognitive_kernel::UtcTimestamp;
 ///
-/// let epoch = UtcTimestamp::from_rfc3339("1970-01-01T00:00:00Z").unwrap();
+/// let epoch = match UtcTimestamp::from_rfc3339("1970-01-01T00:00:00Z") {
+///     Ok(epoch) => epoch,
+///     Err(error) => panic!("valid RFC 3339 timestamp should parse: {error}"),
+/// };
 /// assert_eq!(epoch, UtcTimestamp::UNIX_EPOCH);
 /// assert_eq!(epoch.timestamp(), 0);
 /// assert_eq!(epoch.timestamp_millis(), 0);
