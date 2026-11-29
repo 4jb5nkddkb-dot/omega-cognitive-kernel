@@ -371,6 +371,79 @@ pub fn resolve_state_path(explicit: Option<&str>) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(DEFAULT_STATE_PATH))
 }
+/// Pluggable persistence backend for [`KernelSnapshot`].
+///
+/// Default local file persistence is provided by [`FileStateStore`], and an
+/// in-memory backend for tests or ephemeral runtimes is provided by
+/// [`MemoryStateStore`]. Future server backends (SQLite, Redis, Postgres)
+/// can implement this trait without altering core orchestration.
+pub trait StateStore: Send + Sync {
+    /// Load the latest persisted snapshot, or `Ok(None)` if no state exists yet.
+    fn load_snapshot(&self) -> Result<Option<KernelSnapshot>>;
+
+    /// Persist a snapshot atomically to the backing store.
+    fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()>;
+}
+
+/// Local filesystem implementation of [`StateStore`] backed by [`KernelSnapshot::save_to`].
+#[derive(Debug, Clone)]
+pub struct FileStateStore {
+    path: PathBuf,
+}
+
+impl FileStateStore {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl StateStore for FileStateStore {
+    fn load_snapshot(&self) -> Result<Option<KernelSnapshot>> {
+        if !self.path.exists() {
+            return Ok(None);
+        }
+        KernelSnapshot::load_from(&self.path).map(Some)
+    }
+
+    fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
+        snapshot.save_to(&self.path)
+    }
+}
+
+/// Thread-safe in-memory [`StateStore`] for tests and ephemeral runtimes.
+#[derive(Debug, Default)]
+pub struct MemoryStateStore {
+    slot: std::sync::RwLock<Option<KernelSnapshot>>,
+}
+
+impl MemoryStateStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl StateStore for MemoryStateStore {
+    fn load_snapshot(&self) -> Result<Option<KernelSnapshot>> {
+        let guard = self
+            .slot
+            .read()
+            .map_err(|_| OmegaError::Persist(String::from("memory state store lock poisoned")))?;
+        Ok(guard.clone())
+    }
+
+    fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
+        let mut guard = self
+            .slot
+            .write()
+            .map_err(|_| OmegaError::Persist(String::from("memory state store lock poisoned")))?;
+        *guard = Some(snapshot.clone());
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -647,5 +720,66 @@ mod tests {
         let msg = format!("{err}");
         assert!(msg.contains("newer") || msg.contains("99"), "{msg}");
         let _ = fs::remove_file(&path);
+    }
+    
+    #[test]
+    fn memory_state_store_round_trip() {
+        let store = MemoryStateStore::new();
+        assert!(store.load_snapshot().expect("empty load").is_none());
+
+        let mut params = std::collections::BTreeMap::new();
+        params.insert(String::from("temperature"), 0.55);
+        let snap = KernelSnapshot {
+            total_steps: 7,
+            external_loop: Some(ExternalLoopState {
+                last_external_step_id: Some(7),
+                cooldown: crate::orchestrator::CooldownTracker::new(3),
+                last_checkpoint_id: Some(String::from("ckpt-7")),
+                last_checkpoint_uuid: None,
+                current_params: Some(params),
+                last_checkpoint_params: None,
+            }),
+            ..KernelSnapshot::default()
+        };
+        store.save_snapshot(&snap).expect("save memory snapshot");
+
+        let loaded = store
+            .load_snapshot()
+            .expect("reload memory snapshot")
+            .expect("snapshot present");
+        assert_eq!(loaded.total_steps, 7);
+        let ext = loaded.external_loop.expect("external loop state");
+        assert_eq!(ext.last_external_step_id, Some(7));
+        assert_eq!(ext.current_params.expect("params")["temperature"], 0.55);
+    }
+
+    #[test]
+    fn file_state_store_round_trip() {
+        let dir = std::env::temp_dir().join(format!(
+            "omega-file-store-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system time")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("state.json");
+        let store = FileStateStore::new(path.clone());
+        assert_eq!(store.path(), path.as_path());
+        assert!(store.load_snapshot().expect("missing file load").is_none());
+
+        let snap = KernelSnapshot {
+            total_steps: 11,
+            ..KernelSnapshot::default()
+        };
+        store.save_snapshot(&snap).expect("save file snapshot");
+        let loaded = store
+            .load_snapshot()
+            .expect("load file snapshot")
+            .expect("file snapshot present");
+        assert_eq!(loaded.total_steps, 11);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
