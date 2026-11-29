@@ -8,7 +8,7 @@ use uuid::Uuid;
 use omega_cognitive_kernel::api::{
     ClosedLoopKernel, ClosedLoopSession as CoreClosedLoopSession, ExternalOutcome, StepTelemetry,
 };
-use omega_cognitive_kernel::config::{KernelConfig, LoopPreset};
+use omega_cognitive_kernel::config::{KernelConfig, LoopPreset, PolicySchema};
 use pyo3::exceptions::PyValueError;
 
 /// Python wrapper for Kernel
@@ -330,15 +330,24 @@ pub struct ClosedLoopSession {
 #[pymethods]
 impl ClosedLoopSession {
     #[staticmethod]
-    #[pyo3(signature = (preset, state_path=None, shadow_mode=false))]
+    #[pyo3(signature = (preset, state_path=None, shadow_mode=false, policy_schema_json=None))]
     pub fn from_preset(
         preset: &str,
         state_path: Option<&str>,
         shadow_mode: bool,
+        policy_schema_json: Option<&str>,
     ) -> pyo3::PyResult<Self> {
         let parsed = parse_loop_preset(preset)?;
         let mut cfg = KernelConfig::default().with_loop_preset(parsed);
         cfg.l1_shadow_mode = shadow_mode;
+        if let Some(raw_schema) = policy_schema_json {
+            let schema: PolicySchema = serde_json::from_str(raw_schema)
+                .map_err(|e| PyValueError::new_err(format!("invalid policy_schema_json: {e}")))?;
+            schema
+                .validate()
+                .map_err(|e| PyValueError::new_err(format!("invalid policy schema: {e}")))?;
+            cfg = cfg.with_policy_schema(schema);
+        }
         let mut kernel = match state_path {
             Some(path) => omega_cognitive_kernel::Kernel::with_state_path(path),
             None => omega_cognitive_kernel::Kernel::new(),
@@ -355,7 +364,7 @@ impl ClosedLoopSession {
     }
 
     pub fn step_internal_json(&mut self) -> pyo3::PyResult<String> {
-        let directive = self.inner.step_internal().map_err(PyValueError::new_err)?;
+        let directive = self.inner.step_internal().map_err(|e| PyValueError::new_err(e.to_string()))?;
         serde_json::to_string(&directive)
             .map_err(|e| PyValueError::new_err(format!("serialize directive failed: {e}")))
     }
@@ -380,7 +389,7 @@ impl ClosedLoopSession {
             signal_window: signal_window.unwrap_or_else(|| vec![prediction_error]),
             last_outcome: parsed_outcome,
         };
-        let directive = self.inner.step_external(telemetry).map_err(PyValueError::new_err)?;
+        let directive = self.inner.step_external(telemetry).map_err(|e| PyValueError::new_err(e.to_string()))?;
         serde_json::to_string(&directive)
             .map_err(|e| PyValueError::new_err(format!("serialize directive failed: {e}")))
     }
