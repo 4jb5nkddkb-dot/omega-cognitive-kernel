@@ -1990,6 +1990,32 @@ mod tests {
     }
 
     #[test]
+    fn cas_counter_snapshot_at_maximum_saturates_on_update() {
+        let path = temp_dir().join(format!("omega-cas-max-{}.json", crate::new_uuid()));
+        let mut kernel = Kernel::with_state_path(&path);
+        kernel.autosave = false;
+        kernel.dump_trajectory = false;
+
+        let mut snapshot = kernel.snapshot();
+        snapshot.cas_total_steps = u64::MAX;
+        kernel.apply_snapshot(snapshot);
+        assert_eq!(kernel.snapshot().cas_total_steps, u64::MAX);
+
+        let trajectory = crate::types::Trajectory {
+            observations: vec![],
+            predictions: vec![],
+            actions: vec![],
+            outcomes: vec![],
+            prediction_errors: vec![0.25],
+            meta: alloc::collections::BTreeMap::new(),
+        };
+        kernel.inner.l0.memory.cas.update(&trajectory);
+
+        assert_eq!(kernel.snapshot().cas_total_steps, u64::MAX);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn restart_preserves_l1_self_modify_flag() {
         // Enable L1 self-modify, save, "restart" (reload from disk), verify the
         // switch is still on rather than falling back to the safe default-off.
