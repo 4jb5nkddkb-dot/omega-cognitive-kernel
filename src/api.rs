@@ -30,6 +30,7 @@ use crate::safety;
 use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
+
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -147,11 +148,11 @@ where
     pub dump_trajectory: bool,
     trajectory_max_bytes: u64,
     /// Whether known user-provided text is redacted from persisted output.
-    pub redact_user_content: bool,
+    redact_user_content: bool,
     audit_max_bytes: u64,
     /// Optional in-process hook invoked after each audit event is appended.
     event_hook: Option<EventHook>,
-    pub external_loop_state: Option<ExternalLoopState>,
+    external_loop_state: Option<ExternalLoopState>,
     custom_state_store: Option<Box<dyn StateStore>>,
 }
 
@@ -209,6 +210,7 @@ pub struct RunReport {
 
 /// Offline summary of a `trajectory.jsonl` file (no world re-execution).
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct TrajectoryReplaySummary {
     pub path: String,
     pub rows: usize,
@@ -221,6 +223,7 @@ pub struct TrajectoryReplaySummary {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct TrajectoryReplayRow {
     pub step: u64,
     pub action: String,
@@ -1607,6 +1610,91 @@ where
     pub fn audit_summary(&self) -> Result<crate::audit::AuditSummary> {
         self.audit().summarize()
     }
+
+    pub fn inner(&self) -> &OmegaOrchestrator<O, ModelBasedPredictor, D, E> {
+        &self.inner
+    }
+
+    pub fn inner_mut(&mut self) -> &mut OmegaOrchestrator<O, ModelBasedPredictor, D, E> {
+        &mut self.inner
+    }
+
+    pub fn state_path(&self) -> &Path {
+        &self.state_path
+    }
+
+    pub fn set_state_path(&mut self, path: impl Into<PathBuf>) {
+        self.state_path = path.into();
+    }
+
+    pub fn autosave(&self) -> bool {
+        self.autosave
+    }
+
+    pub fn set_autosave(&mut self, enabled: bool) {
+        self.autosave = enabled;
+    }
+
+    pub fn auto_checkpoint_on_patch(&self) -> bool {
+        self.auto_checkpoint_on_patch
+    }
+
+    pub fn set_auto_checkpoint_on_patch(&mut self, enabled: bool) {
+        self.auto_checkpoint_on_patch = enabled;
+    }
+
+    pub fn dump_trajectory(&self) -> bool {
+        self.dump_trajectory
+    }
+
+    pub fn set_dump_trajectory(&mut self, enabled: bool) {
+        self.dump_trajectory = enabled;
+    }
+
+    pub fn redact_user_content(&self) -> bool {
+        self.redact_user_content
+    }
+
+    pub fn set_redact_user_content(&mut self, enabled: bool) {
+        self.redact_user_content = enabled;
+    }
+
+    pub fn external_loop_state(&self) -> Option<&ExternalLoopState> {
+        self.external_loop_state.as_ref()
+    }
+
+    pub fn set_external_loop_state(&mut self, state: Option<ExternalLoopState>) {
+        self.external_loop_state = state;
+    }
+
+    pub fn audit_max_bytes(&self) -> u64 {
+        self.audit_max_bytes
+    }
+}
+
+impl<O, D, E> std::fmt::Debug for Kernel<O, D, E>
+where
+    O: Observer,
+    D: crate::l0::decision::DecisionMaker,
+    E: Executor,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Kernel")
+            .field("state_path", &self.state_path)
+            .field("autosave", &self.autosave)
+            .field("auto_checkpoint_on_patch", &self.auto_checkpoint_on_patch)
+            .field("dump_trajectory", &self.dump_trajectory)
+            .field("redact_user_content", &self.redact_user_content)
+            .field("trajectory_max_bytes", &self.trajectory_max_bytes)
+            .field("audit_max_bytes", &self.audit_max_bytes)
+            .field("has_event_hook", &self.event_hook.is_some())
+            .field("has_custom_state_store", &self.custom_state_store.is_some())
+            .field(
+                "has_external_loop_state",
+                &self.external_loop_state.is_some(),
+            )
+            .finish()
+    }
 }
 
 #[cfg(test)]
@@ -1615,6 +1703,44 @@ mod tests {
     use crate::l0::decision::DecisionMaker;
     use std::env::temp_dir;
     use std::io::Write;
+
+    #[test]
+    fn kernel_accessors_and_debug_work() {
+        let mut kernel = Kernel::with_state_path(PathBuf::from("initial_state.json"));
+        let _ = kernel.inner();
+        let _ = kernel.inner_mut();
+
+        assert_eq!(kernel.state_path(), Path::new("initial_state.json"));
+        kernel.set_state_path("updated_state.json");
+        assert_eq!(kernel.state_path(), Path::new("updated_state.json"));
+
+        let orig_autosave = kernel.autosave();
+        kernel.set_autosave(!orig_autosave);
+        assert_eq!(kernel.autosave(), !orig_autosave);
+
+        let orig_cp = kernel.auto_checkpoint_on_patch();
+        kernel.set_auto_checkpoint_on_patch(!orig_cp);
+        assert_eq!(kernel.auto_checkpoint_on_patch(), !orig_cp);
+
+        let orig_traj = kernel.dump_trajectory();
+        kernel.set_dump_trajectory(!orig_traj);
+        assert_eq!(kernel.dump_trajectory(), !orig_traj);
+
+        let orig_redact = kernel.redact_user_content();
+        kernel.set_redact_user_content(!orig_redact);
+        assert_eq!(kernel.redact_user_content(), !orig_redact);
+
+        assert!(kernel.external_loop_state().is_none());
+        kernel.set_external_loop_state(None);
+        assert!(kernel.external_loop_state().is_none());
+
+        let _ = kernel.audit_max_bytes();
+
+        let dbg = format!("{:?}", kernel);
+        assert!(dbg.contains("Kernel"));
+        assert!(dbg.contains("state_path"));
+        assert!(dbg.contains("has_external_loop_state"));
+    }
 
     struct FailingExecutor(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
