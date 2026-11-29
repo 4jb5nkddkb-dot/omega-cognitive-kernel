@@ -13,7 +13,20 @@
 
 ### Reliability
 - Bound trajectory JSONL growth to 64 MiB by default, with a per-kernel Rust/Python override and serialized local appends. Oversized appends fail closed without truncating history; existing logs remain replayable.
-## [0.9.0] - 2026-11-28
+## [0.10.0] - 2026-11-28
+
+### Added
+- Bounded multi-parameter policy engine (`PatchDirection`, `ParameterSpec`, `PolicySchema`, `KernelConfig::with_policy_schema`) backed by `BTreeMap` with zero `0.x` crate exposure, structured `ParamPatch` deltas on `RulePatchPayload`, `ControlDirective::active_params`, and cross-process parameter persistence/rollback in `ExternalLoopState` (`#147`).
+- Optional `policy_schema_json` argument on Python `ClosedLoopSession.from_preset`, multi-parameter `examples/python/llm_agent_guard.py` (`temperature`, `max_concurrency`, `retry_backoff_ms`), and Python cross-restart rollback regression tests (`#148`).
+- Pluggable `StateStore: Send + Sync` persistence trait with `FileStateStore` and `MemoryStateStore` implementations in `src/persist.rs` (`#149`).
+
+### Changed
+- Unified `ClosedLoopSession::Error` from `String` to `OmegaError` across core API, CLI, examples, and PyO3 bindings (`#148`).
+
+### Fixed
+- Loaded persisted disk state via `Kernel::open` instead of `Kernel::with_state_path` inside Python `ClosedLoopSession.from_preset` so cross-process restarts restore `ExternalLoopState` (`#148`).
+
+ ## [0.9.0] - 2026-11-28
 
 ### Added
 - Runnable real-world external control-plane integration examples for Python (`examples/python/llm_agent_guard.py`, `examples/python/service_policy_adapter.py`) and Rust (`examples/external_control_plane.rs`) (`#141`).
