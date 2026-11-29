@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(feature = "std", doc = include_str!("../README.md"))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 extern crate alloc;
 
@@ -48,34 +49,49 @@ pub mod prelude {
 }
 
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod api;
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod audit;
+#[doc(hidden)]
 pub mod body;
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod checkpoint;
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod config;
 #[cfg(all(feature = "std", feature = "toml"))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "toml"))))]
 pub mod config_toml;
+#[doc(hidden)]
 pub mod critic;
+#[doc(hidden)]
 pub mod error;
+#[doc(hidden)]
 pub mod goals;
+#[doc(hidden)]
 pub mod introspect;
 pub mod l0;
 pub mod l1;
 pub mod l2;
+#[doc(hidden)]
 pub mod llm;
 pub mod memory;
 pub mod orchestrator;
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod persist;
+#[doc(hidden)]
 pub mod planning;
 #[cfg(feature = "std")]
 mod private_fs;
+#[doc(hidden)]
 pub mod reactor;
 pub mod safety;
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod task;
 pub mod types;
 
