@@ -74,6 +74,12 @@ pub fn migrate_payload(payload: &WeightsPayload) -> Result<WeightsPayload> {
     if payload.magic != WEIGHTS_MAGIC || payload.version == 0 {
         return Err(OmegaError::Persist("invalid weights payload header".into()));
     }
+    if payload.version > WEIGHTS_VERSION {
+        return Err(OmegaError::Persist(format!(
+            "unsupported future weights payload version {} (maximum supported: {})",
+            payload.version, WEIGHTS_VERSION
+        )));
+    }
     let mut clean_weights = BTreeMap::new();
     for (k, &v) in &payload.weights {
         clean_weights.insert(k.clone(), if v.is_finite() { v } else { 0.0 });
@@ -144,7 +150,45 @@ mod tests {
         legacy.version = 1;
         let upgraded = migrate_payload(&legacy).expect("migrate");
         assert_eq!(upgraded.version, WEIGHTS_VERSION);
+        assert_eq!(
+            upgraded.extra.get("migrated_from"),
+            Some(&serde_json::json!(1))
+        );
         assert!(verify_weights(&upgraded));
+    }
+
+    #[test]
+    fn current_weights_version_migrates_without_changes() {
+        let mut weights = BTreeMap::new();
+        weights.insert("w".into(), 0.75);
+        let payload = export_weights(weights, Vec::new(), BTreeMap::new()).expect("export");
+
+        let migrated = migrate_payload(&payload).expect("current version is supported");
+
+        assert_eq!(migrated, payload);
+        assert!(verify_weights(&migrated));
+    }
+
+    #[test]
+    fn future_weights_version_is_rejected_without_modifying_input() {
+        let mut weights = BTreeMap::new();
+        weights.insert("w".into(), 0.75);
+        let mut payload = export_weights(weights, Vec::new(), BTreeMap::new()).expect("export");
+        payload.version = WEIGHTS_VERSION + 1;
+        payload
+            .extra
+            .insert("future_field".into(), serde_json::json!({"keep": true}));
+        let original = payload.clone();
+
+        let error = migrate_payload(&payload).expect_err("future schema must not be downgraded");
+
+        assert!(error
+            .to_string()
+            .contains("unsupported future weights payload version"));
+        assert_eq!(
+            payload, original,
+            "rejection must preserve the original payload"
+        );
     }
 
     #[test]
