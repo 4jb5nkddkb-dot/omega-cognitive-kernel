@@ -1689,7 +1689,10 @@ where
             .field("audit_max_bytes", &self.audit_max_bytes)
             .field("has_event_hook", &self.event_hook.is_some())
             .field("has_custom_state_store", &self.custom_state_store.is_some())
-            .field("has_external_loop_state", &self.external_loop_state.is_some())
+            .field(
+                "has_external_loop_state",
+                &self.external_loop_state.is_some(),
+            )
             .finish()
     }
 }
@@ -1715,7 +1718,8 @@ mod tests {
         kernel.set_autosave(!orig_autosave);
         assert_eq!(kernel.autosave(), !orig_autosave);
 
-        let orig_cp = kernel.auto_checkpoint_on_patch();         kernel.set_auto_checkpoint_on_patch(!orig_cp);
+        let orig_cp = kernel.auto_checkpoint_on_patch();
+        kernel.set_auto_checkpoint_on_patch(!orig_cp);
         assert_eq!(kernel.auto_checkpoint_on_patch(), !orig_cp);
 
         let orig_traj = kernel.dump_trajectory();
