@@ -30,10 +30,10 @@ impl ContextFingerprint {
     }
     /// Performs similarity for this type.
     pub fn similarity(&self, other: &Self) -> f64 {
-        let distance = (self.error_mean - other.error_mean).abs()
-            + libm::sqrt((self.error_variance - other.error_variance).abs())
-            + (self.rollback_rate - other.rollback_rate).abs()
-            + 0.5 * (self.action_entropy - other.action_entropy).abs();
+        let distance = libm::fabs(self.error_mean - other.error_mean)
+            + libm::sqrt(libm::fabs(self.error_variance - other.error_variance))
+            + libm::fabs(self.rollback_rate - other.rollback_rate)
+            + 0.5 * libm::fabs(self.action_entropy - other.action_entropy);
         (1.0 - distance / 2.5).clamp(0.0, 1.0)
     }
 }
