@@ -1,0 +1,312 @@
+from __future__ import annotations
+
+from typing import TypeAlias
+
+
+class Kernel:
+    """Stateful cognitive kernel using the built-in simulated adapters."""
+
+    @staticmethod
+    def new() -> Kernel: ...
+
+    @staticmethod
+    def with_state_path(state_path: str) -> Kernel: ...
+
+    @staticmethod
+    def open(state_path: str | None = None) -> Kernel: ...
+
+    @staticmethod
+    def in_memory() -> Kernel:
+        """Create a kernel backed by an in-memory snapshot store."""
+        ...
+
+    @staticmethod
+    def from_config_path(config_path: str) -> Kernel: ...
+
+    def step(self, goal: str) -> _RunReport: ...
+    def run(self, goal: str, steps: int) -> _RunReport: ...
+    def status(self) -> _KernelStatus: ...
+    def save(self) -> None: ...
+    def snapshot_json(self) -> str: ...
+    def apply_snapshot_json(self, json: str) -> None: ...
+    def set_strategy_weight(self, name: str, weight: float) -> bool: ...
+    def set_l2_enabled(self, enabled: bool) -> None: ...
+    def set_audit_max_bytes(self, max_bytes: int) -> None: ...
+    def audit_max_bytes(self) -> int: ...
+    def redact_user_content(self) -> bool: ...
+    def set_redact_user_content(self, enabled: bool) -> None: ...
+    def has_custom_state_store(self) -> bool: ...
+    def list_checkpoints(self) -> list[_CheckpointMeta]: ...
+    def create_checkpoint(self, label: str) -> _CheckpointMeta: ...
+    def rollback(self, checkpoint_id: str) -> None: ...
+    def replay_trajectory(self, tail_n: int) -> _TrajectoryReplaySummary: ...
+    def state_path(self) -> str: ...
+    def autosave(self) -> bool: ...
+    def set_autosave(self, value: bool) -> None: ...
+    def auto_checkpoint_on_patch(self) -> bool: ...
+    def set_auto_checkpoint_on_patch(self, value: bool) -> None: ...
+    def dump_trajectory(self) -> bool: ...
+    def set_dump_trajectory(self, value: bool) -> None: ...
+    def trajectory_max_bytes(self) -> int: ...
+    def set_trajectory_max_bytes(self, value: int) -> None: ...
+
+
+class ClosedLoopSession:
+    @staticmethod
+    def from_preset(
+        preset: str,
+        state_path: str | None = None,
+        shadow_mode: bool = False,
+        policy_schema_json: str | None = None,
+    ) -> ClosedLoopSession: ...
+
+    def switches_json(self) -> str: ...
+    def step_internal_json(self) -> str: ...
+    def step_external_json(
+        self,
+        step_id: int,
+        prediction_error: float,
+        observed_risk: float = 0.0,
+        signal_window: list[float] | None = None,
+        last_outcome: str | None = None,
+    ) -> str: ...
+
+
+class AuditLog:
+    @staticmethod
+    def beside_state(state_path: str) -> AuditLog: ...
+
+    def read_all(self) -> list[_AuditRecord]: ...
+    def tail(self, n: int) -> list[_AuditRecord]: ...
+    def byte_len(self) -> int: ...
+    def poll_after(self, offset: int) -> tuple[list[_AuditRecord], int]: ...
+    def summarize(self) -> _AuditSummary: ...
+
+
+class CheckpointStore:
+    @staticmethod
+    def beside_state(state_path: str) -> CheckpointStore: ...
+
+    def list(self) -> list[_CheckpointMeta]: ...
+    def load_snapshot(self, checkpoint_id: str) -> str: ...
+
+
+class _KernelStatus:
+    schema_version: int
+    total_steps: int
+    avg_prediction_error: float
+    adaptation_score: float
+    error_damping: float
+    explore_bonus: float
+    risk_tolerance: float
+    active_modules: int
+    strategy_count: int
+    case_count: int
+    state_path: str
+    checkpoint_count: int
+    in_fixed_point: bool
+    dwell_steps: int
+    last_alignment_score: float
+    max_risk: float
+    self_modify_enabled: bool
+    l2_enabled: bool
+    l2_commit_cooldown: int
+    last_l2_consequence_score: float
+    l2_defensive_mode: bool
+    l2_negative_consequence_streak: int
+    last_l2_decision: str | None
+    l2_gate_state: str | None
+    l2_alpha: float
+    l2_expert_weights: dict[str, float]
+    l2_beta: float
+    l2_lyapunov_potential: float
+    l2_lyapunov_veto: bool
+    l2_meta_cache_hit: bool
+    l2_dayan_residual: float
+    l2_applied_policy: str | None
+    l2_pending_policy: str | None
+    l2_meta_cache_entries: int
+    l2_last_rejection_reason: str | None
+
+
+class _RunReport:
+    steps: int
+    patches_accepted: int
+    early_avg_err: float
+    final_avg_err: float
+    final_damping: float
+    error_decreased: bool
+    last_actions: list[str]
+
+
+class _CheckpointMeta:
+    id: str
+    label: str
+    step: int
+    created_at: str
+    avg_err: float
+    damping: float
+
+
+class _Step:
+    step: int
+    goal: str
+    action: str
+    avg_err: float
+    damping: float
+
+
+class _PatchAccepted:
+    step: int
+    patch_id: str
+    damping: float
+    description: str
+
+
+class _PatchRejected:
+    step: int
+    reason: str
+
+
+class _Checkpoint:
+    checkpoint_id: str
+    step: int
+    label: str
+
+
+class _Rollback:
+    checkpoint_id: str
+    step_before: int
+
+
+class _TaskEpisode:
+    task: str
+    reward: float
+    steps: int
+
+
+class _ToolAllowed:
+    tool: str
+
+
+class _ToolDenied:
+    tool: str
+    reason: str
+
+
+class _FixedPointEntered:
+    step: int
+    alignment_score: float
+
+
+class _FixedPointExited:
+    step: int
+    alignment_score: float
+    dwell_steps: int
+
+
+class _L2ModulationProposed:
+    step: int
+    score: float
+
+
+class _L2ModulationCommitted:
+    step: int
+    score: float
+    gain: float
+
+
+class _ExternalStep:
+    step_id: int
+    prediction_error: float
+    observed_risk: float
+    l1_gate: str
+    keep_steady: bool
+    patch_id: str | None
+
+
+class _ExternalRollback:
+    step_id: int
+    checkpoint_id: str
+    consecutive_rollbacks: int
+    next_cooldown: int
+
+
+class _ExternalStepDuplicate:
+    step_id: int
+    last_step_id: int
+
+
+_AuditEvent: TypeAlias = (
+    _Step
+    | _PatchAccepted
+    | _PatchRejected
+    | _Checkpoint
+    | _Rollback
+    | _TaskEpisode
+    | _ToolAllowed
+    | _ToolDenied
+    | _FixedPointEntered
+    | _FixedPointExited
+    | _L2ModulationProposed
+    | _L2ModulationCommitted
+    | _ExternalStep
+    | _ExternalRollback
+    | _ExternalStepDuplicate
+)
+
+
+class _AuditRecord:
+    ts: str
+    event: _AuditEvent
+
+
+class _AuditSummary:
+    total_events: int
+    steps: int
+    patches_accepted: int
+    patches_rejected: int
+    checkpoints: int
+    rollbacks: int
+    task_episodes: int
+    tools_allowed: int
+    tools_denied: int
+    fixed_point_enters: int
+    fixed_point_exits: int
+    l2_modulation_proposals: int
+    l2_modulation_commits: int
+    first_ts: str | None
+    last_ts: str | None
+    last_action: str | None
+    last_avg_err: float | None
+    last_damping: float | None
+    action_counts: list[tuple[str, int]]
+
+
+class _TrajectoryReplayRow:
+    step: int
+    action: str
+    patched: bool
+    avg_err: float | None
+    goal: str | None
+    l2_decision: str | None
+    l2_gate_state: str | None
+    l2_alpha: float
+    l2_expert_weights: dict[str, float]
+    l2_beta: float
+    l2_lyapunov_potential: float
+    l2_lyapunov_veto: bool
+    l2_meta_cache_hit: bool
+    l2_dayan_residual: float
+    l2_applied_policy: str | None
+    l2_pending_policy: str | None
+
+
+class _TrajectoryReplaySummary:
+    path: str
+    rows: int
+    patches: int
+    first_avg_err: float | None
+    last_avg_err: float | None
+    action_counts: list[tuple[str, int]]
+    tail: list[_TrajectoryReplayRow]

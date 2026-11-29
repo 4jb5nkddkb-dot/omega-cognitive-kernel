@@ -2,14 +2,14 @@ use crate::error::{PyResult, PythonBindingError};
 use crate::types::{
     CheckpointMeta, KernelStatus, RunReport, TrajectoryReplayRow, TrajectoryReplaySummary,
 };
-use omega_cognitive_kernel::OmegaError;
-use pyo3::prelude::*;
-use uuid::Uuid;
 use omega_cognitive_kernel::api::{
     ClosedLoopKernel, ClosedLoopSession as CoreClosedLoopSession, ExternalOutcome, StepTelemetry,
 };
 use omega_cognitive_kernel::config::{KernelConfig, LoopPreset, PolicySchema};
+use omega_cognitive_kernel::OmegaError;
 use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use uuid::Uuid;
 
 /// Python wrapper for Kernel
 #[pyclass(unsendable)]
@@ -43,6 +43,16 @@ impl Kernel {
     pub fn open(state_path: Option<&str>) -> PyResult<Self> {
         let kernel =
             omega_cognitive_kernel::Kernel::open(state_path).map_err(PythonBindingError::Kernel)?;
+        Ok(Self { inner: kernel })
+    }
+
+    /// Create a kernel whose snapshots are kept in an in-memory state store.
+    #[staticmethod]
+    pub fn in_memory() -> PyResult<Self> {
+        let kernel = omega_cognitive_kernel::Kernel::open_with_store(Box::new(
+            omega_cognitive_kernel::persist::MemoryStateStore::new(),
+        ))
+        .map_err(PythonBindingError::Kernel)?;
         Ok(Self { inner: kernel })
     }
 
@@ -179,6 +189,26 @@ impl Kernel {
     /// Set the maximum audit JSONL file size in bytes for future events.
     pub fn set_audit_max_bytes(&mut self, max_bytes: u64) {
         self.inner.set_audit_max_bytes(max_bytes);
+    }
+
+    /// Get the maximum audit JSONL file size in bytes.
+    pub fn audit_max_bytes(&self) -> u64 {
+        self.inner.audit_max_bytes()
+    }
+
+    /// Whether user-provided content is redacted from persisted output.
+    pub fn redact_user_content(&self) -> bool {
+        self.inner.redact_user_content()
+    }
+
+    /// Enable or disable redaction of user-provided content in persisted output.
+    pub fn set_redact_user_content(&mut self, enabled: bool) {
+        self.inner.set_redact_user_content(enabled);
+    }
+
+    /// Whether this kernel uses a custom state store instead of file persistence.
+    pub fn has_custom_state_store(&self) -> bool {
+        self.inner.has_custom_state_store()
     }
 
     /// List all checkpoints
@@ -333,7 +363,9 @@ fn parse_loop_preset(name: &str) -> pyo3::PyResult<LoopPreset> {
         "steady_prior" | "steady-prior" => Ok(LoopPreset::SteadyPrior),
         "control_plane" | "control-plane" => Ok(LoopPreset::ControlPlane),
         "full_kernel" | "full-kernel" => Ok(LoopPreset::FullKernel),
-        other => Err(PyValueError::new_err(format!("unknown loop preset: {other}"))),
+        other => Err(PyValueError::new_err(format!(
+            "unknown loop preset: {other}"
+        ))),
     }
 }
 
@@ -392,7 +424,10 @@ impl ClosedLoopSession {
     }
 
     pub fn step_internal_json(&mut self) -> pyo3::PyResult<String> {
-        let directive = self.inner.step_internal().map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let directive = self
+            .inner
+            .step_internal()
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         serde_json::to_string(&directive)
             .map_err(|e| PyValueError::new_err(format!("serialize directive failed: {e}")))
     }
@@ -417,7 +452,10 @@ impl ClosedLoopSession {
             signal_window: signal_window.unwrap_or_else(|| vec![prediction_error]),
             last_outcome: parsed_outcome,
         };
-        let directive = self.inner.step_external(telemetry).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let directive = self
+            .inner
+            .step_external(telemetry)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         serde_json::to_string(&directive)
             .map_err(|e| PyValueError::new_err(format!("serialize directive failed: {e}")))
     }
