@@ -6,6 +6,7 @@
 - Replace public `hashbrown::HashMap` exposure with `alloc::collections::BTreeMap`, including adapter contracts and public runtime, persistence, and L2 map fields. This is a Rust source-level type change for integrators; serialized snapshot fields and schema version remain unchanged.
 
 ### Correctness / safety
+- Ignore CAS updates whose prediction-error mean is non-finite, preserving all existing learning state; valid updates and the public `update` signature are unchanged.
 - Reject weight-history squashes that would overflow finite values, preserving the original payload on failure.
 
 ### Persistence / safety
