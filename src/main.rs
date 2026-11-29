@@ -936,7 +936,7 @@ fn main() -> anyhow::Result<()> {
             };
             let directive = session
                 .step_external(telemetry)
-                .map_err(anyhow::Error::msg)?;
+                ?;
             if *json {
                 println!("{}", serde_json::to_string_pretty(&directive)?);
             } else {
