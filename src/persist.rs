@@ -385,6 +385,16 @@ pub trait StateStore: Send + Sync {
     fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()>;
 }
 
+impl<T: StateStore + ?Sized> StateStore for std::sync::Arc<T> {
+    fn load_snapshot(&self) -> Result<Option<KernelSnapshot>> {
+        (**self).load_snapshot()
+    }
+
+    fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
+        (**self).save_snapshot(snapshot)
+    }
+}
+
 /// Local filesystem implementation of [`StateStore`] backed by [`KernelSnapshot::save_to`].
 #[derive(Debug, Clone)]
 pub struct FileStateStore {
