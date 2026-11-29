@@ -140,12 +140,12 @@ where
     D: crate::l0::decision::DecisionMaker,
     E: Executor,
 {
-    pub inner: OmegaOrchestrator<O, ModelBasedPredictor, D, E>,
-    pub state_path: PathBuf,
-    pub autosave: bool,
-    pub auto_checkpoint_on_patch: bool,
+    inner: OmegaOrchestrator<O, ModelBasedPredictor, D, E>,
+    state_path: PathBuf,
+    autosave: bool,
+    auto_checkpoint_on_patch: bool,
     /// When true, append full step trajectory to trajectory.jsonl beside state.
-    pub dump_trajectory: bool,
+    dump_trajectory: bool,
     trajectory_max_bytes: u64,
     /// Whether known user-provided text is redacted from persisted output.
     redact_user_content: bool,

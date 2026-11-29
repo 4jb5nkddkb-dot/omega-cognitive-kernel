@@ -21,8 +21,8 @@ fn main() -> Result<()> {
                 omega_cognitive_kernel::new_uuid()
             ));
             let mut k = Kernel::with_state_path(&path);
-            k.autosave = true;
-            k.auto_checkpoint_on_patch = true;
+            k.set_autosave(true);
+            k.set_auto_checkpoint_on_patch(true);
             let _ = k.run("generate auditable steps for panel demo", 8)?;
             k.save()?;
             println!("(generated demo state at {})\n", path.display());

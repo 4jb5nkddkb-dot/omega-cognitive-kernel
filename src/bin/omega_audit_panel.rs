@@ -26,10 +26,10 @@ fn main() -> Result<()> {
                 .map_err(|error| omega_cognitive_kernel::OmegaError::Persist(error.to_string()))?;
             let path = dir.join("state.json");
             let mut k = Kernel::with_state_path(&path);
-            k.autosave = true;
-            k.auto_checkpoint_on_patch = true;
+            k.set_autosave(true);
+            k.set_auto_checkpoint_on_patch(true);
             // Keep self-modify off for the demo product path.
-            k.inner.l1.self_modify_enabled = false;
+            k.inner_mut().l1.self_modify_enabled = false;
             let _ = k.run("generate auditable steps for panel demo", 10)?;
             k.save()?;
             println!("(demo state generated at {})\n", path.display());
@@ -103,7 +103,7 @@ mod tests {
 
         // Create kernel and run some steps
         let mut k = Kernel::with_state_path(&path);
-        k.autosave = false;
+        k.set_autosave(false);
         let _ = k.run("test audit panel", 5);
         k.save().unwrap();
 

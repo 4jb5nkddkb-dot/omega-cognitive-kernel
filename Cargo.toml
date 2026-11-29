@@ -100,15 +100,17 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "t
 [[bin]]
 name = "omega-kernel"
 path = "src/main.rs"
+required-features = ["std"]
 
 [[bin]]
 name = "omega-audit-panel"
 path = "src/bin/omega_audit_panel.rs"
+required-features = ["std"]
 
 [[bin]]
 name = "omega-dashboard"
 path = "src/bin/omega_dashboard.rs"
-required-features = ["gui"]
+required-features = ["std", "gui"]
 
 [[example]]
 name = "config_and_dir"

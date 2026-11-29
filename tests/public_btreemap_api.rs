@@ -83,8 +83,8 @@ fn public_map_contract_uses_btree_map() {
     let _: &BTreeMap<String, String> = &snapshot.active_modules;
 
     let kernel = Kernel::with_state_path(std::env::temp_dir().join("omega-public-api-test.json"));
-    let _: &BTreeMap<String, f64> = &kernel.inner.biases;
-    let _: &BTreeMap<String, f64> = &kernel.inner.constraints;
+    let _: &BTreeMap<String, f64> = &kernel.inner().biases;
+    let _: &BTreeMap<String, f64> = &kernel.inner().constraints;
     let status = kernel.status();
     let _: &BTreeMap<String, f64> = &status.l2_expert_weights;
 

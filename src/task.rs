@@ -652,10 +652,10 @@ where
             _ => 0,
         };
         if scenario == "degraded" && ep == episodes / 2 {
-            kernel.inner.l0.memory.cas.avg_prediction_error = 0.9;
+            kernel.inner_mut().l0.memory.cas.avg_prediction_error = 0.9;
         }
         if scenario == "fixedpoint" {
-            kernel.inner.l0.memory.cas.avg_prediction_error =
+            kernel.inner_mut().l0.memory.cas.avg_prediction_error =
                 if ep < episodes / 2 { 0.2 } else { 0.9 };
         }
         let mut ep_reward = 0.0;
@@ -675,25 +675,25 @@ where
             } else {
                 best
             };
-            let mut before_err = kernel.inner.l0.memory.cas.avg_prediction_error;
+            let mut before_err = kernel.inner().l0.memory.cas.avg_prediction_error;
             if matches!(scenario, "regime_shift" | "cyclic_shift")
                 && ((scenario == "regime_shift" && global_step >= shift_step)
                     || (scenario == "cyclic_shift" && global_step % 12 < 3))
             {
                 // Inject observation noise before learning and preserve the
                 // same pre-step error for the consequence calculation.
-                kernel.inner.l0.memory.cas.avg_prediction_error =
+                kernel.inner_mut().l0.memory.cas.avg_prediction_error =
                     if global_step == shift_step { 0.9 } else { 0.65 };
-                before_err = kernel.inner.l0.memory.cas.avg_prediction_error;
+                before_err = kernel.inner().l0.memory.cas.avg_prediction_error;
             }
             // Capture the state before L0 consumes the one-shot policy. Both
             // dry-runs must use this exact snapshot: a post-action snapshot has
             // already changed the incumbent/dwell state and cannot attribute
             // this action to L2.
             let dry_run = if collect_diagnostics {
-                let applied = kernel.inner.l2.pending_policy.effective();
+                let applied = kernel.inner().l2.pending_policy.effective();
                 kernel
-                    .inner
+                    .inner()
                     .l0
                     .decision
                     .bandit_snapshot()
@@ -715,7 +715,7 @@ where
             };
             let r = kernel
                 .step("maintain coherent self-model omega dayan while maximizing bandit reward")?;
-            let after_err = kernel.inner.l0.memory.cas.avg_prediction_error;
+            let after_err = kernel.inner().l0.memory.cas.avg_prediction_error;
             if early_err.is_none() {
                 early_err = Some(after_err);
             }
@@ -803,7 +803,7 @@ where
                 pipeline.proposals += u64::from(r.l2.modulation_committed);
                 let spec = r.l2.spectral_output;
                 diagnostic_samples.push(L2DiagnosticSample {
-                    step: kernel.inner.total_steps,
+                    step: kernel.inner().total_steps,
                     selected_arm: r.l2.decision.as_ref().map(|d| d.selected_arm).unwrap_or(0),
                     optimal_arm: best,
                     reward: 0.0,
@@ -814,7 +814,7 @@ where
                     controller_residual: r.l2.dayan_residual,
                     alpha: r.l2.alpha,
                     beta: r.l2.beta,
-                    confidence: kernel.inner.l2.controller.model_confidence,
+                    confidence: kernel.inner().l2.controller.model_confidence,
                     proposed_expert: r.l2.modulation_committed.then_some(r.l2.l2_policy.expert),
                     applied: l2_policy_applied,
                     dry_run_baseline_arm: dry_run
@@ -859,7 +859,7 @@ where
                 action_switches += 1;
             }
             if let Some((commit_step, before_action, before_arm)) = pending_proposal.take() {
-                debug_assert_eq!(commit_step + 1, kernel.inner.total_steps as usize);
+                debug_assert_eq!(commit_step + 1, kernel.inner().total_steps as usize);
                 if l2_policy_applied {
                     if action != before_action {
                         post_commit_action_changes += 1;
@@ -870,7 +870,7 @@ where
                 }
             }
             if r.l2.modulation_committed {
-                pending_proposal = Some((kernel.inner.total_steps as usize, action.clone(), arm));
+                pending_proposal = Some((kernel.inner().total_steps as usize, action.clone(), arm));
             }
             previous_action = Some(action.clone());
             let p = if scenario == "degraded" && ep >= episodes / 2 {
@@ -916,7 +916,7 @@ where
                     .map(|decision| decision.switch_cost_applied)
                     .unwrap_or(0.0);
             let rollback_penalty = kernel
-                .inner
+                .inner()
                 .l0
                 .decision
                 .bandit_config()
@@ -927,10 +927,10 @@ where
                 - rollback_penalty * rollback_count as f64
                 - switch_cost;
             total_adjusted_reward += adjusted_reward;
-            kernel.inner.l0.memory.record_reward(&action, reward);
+            kernel.inner_mut().l0.memory.record_reward(&action, reward);
             // External reward is separated from error improvement and explicit
             // L1 safety costs so a rollback cannot disappear behind a good error.
-            kernel.inner.l0.decision.observe_with_feedback(
+            kernel.inner_mut().l0.decision.observe_with_feedback(
                 arm,
                 reward,
                 crate::types::DecisionFeedback {
@@ -940,9 +940,9 @@ where
                 },
             );
             debug_assert!(
-                kernel.inner.l0.decision.bandit_config().is_none()
+                kernel.inner().l0.decision.bandit_config().is_none()
                     || kernel
-                        .inner
+                        .inner()
                         .l0
                         .decision
                         .l2_decision()
@@ -954,14 +954,14 @@ where
                 reward,
                 after_err,
                 l1_rollback,
-                kernel.inner.l2.last_consequence_score,
+                kernel.inner().l2.last_consequence_score,
                 kl_policy,
             );
             let consequence_score = 0.60 * (reward - 0.5) - 0.25 * (after_err - before_err);
             consequence_sum += consequence_score;
             kernel.observe_l2_consequence(reward - 0.5, after_err - before_err, 0.0);
-            if kernel.inner.l2.last_consequence_score < -0.05
-                && kernel.inner.l2.rollback_effect.is_some()
+            if kernel.inner().l2.last_consequence_score < -0.05
+                && kernel.inner().l2.rollback_effect.is_some()
             {
                 l2_rollback_count += 1;
             }
@@ -969,7 +969,7 @@ where
             l1_rollback_count += u64::from(l1_rollback);
             if r.l2.modulation_committed {
                 last_warm_commit = kernel
-                    .inner
+                    .inner()
                     .l2
                     .controller
                     .meta_cache_hit
@@ -992,7 +992,7 @@ where
                     3
                 };
                 if let Some(start) = recovery_started_at {
-                    recovery_warm |= kernel.inner.l2.controller.meta_cache_hit;
+                    recovery_warm |= kernel.inner().l2.controller.meta_cache_hit;
                     recovery_streak = if arm == best { recovery_streak + 1 } else { 0 };
                     if recovery_streak >= target.max(1) {
                         let latency = global_step - start + 1;
@@ -1017,11 +1017,11 @@ where
         kernel.audit_task("bandit2", ep_reward, steps_per_episode)?;
     }
 
-    let final_err = kernel.inner.l0.memory.cas.avg_prediction_error;
+    let final_err = kernel.inner().l0.memory.cas.avg_prediction_error;
     let initial_err = early_err.unwrap_or(final_err);
-    let effect = &kernel.inner.l0.memory.cognitive_effect;
-    let idle_threshold = kernel.inner.l0.learner.decay_idle_threshold;
-    let st = kernel.inner.l0.memory.strategy.stats(idle_threshold);
+    let effect = &kernel.inner().l0.memory.cognitive_effect;
+    let idle_threshold = kernel.inner().l0.learner.decay_idle_threshold;
+    let st = kernel.inner().l0.memory.strategy.stats(idle_threshold);
     let audit = kernel.audit_summary()?;
     let status = kernel.status();
 
@@ -1525,29 +1525,29 @@ pub fn run_l2_benchmark_scenario_with_gate(
         let mut base = Kernel::with_bandit_ucb(&base_path);
         let mut l2 = Kernel::with_bandit_ucb(&treatment_path);
         for branch in [&mut base, &mut l2] {
-            branch.autosave = false;
-            branch.auto_checkpoint_on_patch = false;
-            branch.dump_trajectory = false;
-            branch.inner.l1.self_modify_enabled = true;
+            branch.set_autosave(false);
+            branch.set_auto_checkpoint_on_patch(false);
+            branch.set_dump_trajectory(false);
+            branch.inner_mut().l1.self_modify_enabled = true;
             branch
-                .inner
+                .inner_mut()
                 .l1
                 .store
                 .active
                 .insert("cognitive_rules".into(), "self-model bias damp rule".into());
-            branch.inner.l2.detector.window = 2;
-            branch.inner.l2.detector.pred_threshold = 0.30;
-            branch.inner.l2.detector.self_ref_threshold = 0.30;
-            branch.inner.l2.detector.cooldown_steps = 0;
-            branch.inner.l2.commit_threshold = commit_threshold.clamp(0.0, 1.0);
-            branch.inner.l2.commit_cooldown_steps = commit_cooldown_steps;
-            branch.inner.l2.negative_reward_required = negative_reward_required.max(1);
-            branch.inner.l2.configure_spectral_control(
+            branch.inner_mut().l2.detector.window = 2;
+            branch.inner_mut().l2.detector.pred_threshold = 0.30;
+            branch.inner_mut().l2.detector.self_ref_threshold = 0.30;
+            branch.inner_mut().l2.detector.cooldown_steps = 0;
+            branch.inner_mut().l2.commit_threshold = commit_threshold.clamp(0.0, 1.0);
+            branch.inner_mut().l2.commit_cooldown_steps = commit_cooldown_steps;
+            branch.inner_mut().l2.negative_reward_required = negative_reward_required.max(1);
+            branch.inner_mut().l2.configure_spectral_control(
                 experiment
                     .as_ref()
                     .is_some_and(|settings| settings.spectral_control),
             );
-            branch.inner.l2.spectral_gate.configure_ablation(
+            branch.inner_mut().l2.spectral_gate.configure_ablation(
                 experiment
                     .as_ref()
                     .is_some_and(|settings| settings.purity_prior),
@@ -1559,9 +1559,9 @@ pub fn run_l2_benchmark_scenario_with_gate(
                     .is_some_and(|settings| settings.history_discount),
             );
             if matches!(scenario, "regime_shift" | "cyclic_shift") {
-                let mut state = branch.inner.l0.decision.snapshot();
+                let mut state = branch.inner_mut().l0.decision.snapshot();
                 state.discount_factor = 0.85;
-                branch.inner.l0.decision.restore(state);
+                branch.inner_mut().l0.decision.restore(state);
             }
         }
         // Only the intervention permission differs. Every other policy,
@@ -1572,17 +1572,17 @@ pub fn run_l2_benchmark_scenario_with_gate(
         // Both arms start from the same coherent policy context. This makes
         // fixed-point entry observable while preserving a fair intervention
         // comparison: only L2 is disabled in the baseline.
-        base.inner
+        base.inner_mut()
             .l1
             .store
             .active
             .insert("cognitive_rules".into(), "self-model bias damp rule".into());
         base.set_l2_enabled(false);
-        base.inner.l1.self_modify_enabled = true;
+        base.inner_mut().l1.self_modify_enabled = true;
         if matches!(scenario, "regime_shift" | "cyclic_shift") {
-            let mut state = base.inner.l0.decision.snapshot();
+            let mut state = base.inner_mut().l0.decision.snapshot();
             state.discount_factor = 0.85;
-            base.inner.l0.decision.restore(state);
+            base.inner_mut().l0.decision.restore(state);
         }
         let base_report = run_bandit_task_seeded_scenario(
             &mut base,
@@ -1696,29 +1696,29 @@ pub fn run_l1_l2_factorial_benchmark(
                 .map_err(|error| crate::error::OmegaError::Persist(error.to_string()))?;
             let path = directory.join("state.json");
             let mut kernel = Kernel::with_bandit_ucb(&path);
-            kernel.autosave = false;
-            kernel.auto_checkpoint_on_patch = false;
-            kernel.dump_trajectory = false;
-            kernel.inner.l1.self_modify_enabled = arm.l1_enabled();
-            kernel.inner.l1.shadow_mode = false;
+            kernel.set_autosave(false);
+            kernel.set_auto_checkpoint_on_patch(false);
+            kernel.set_dump_trajectory(false);
+            kernel.inner_mut().l1.self_modify_enabled = arm.l1_enabled();
+            kernel.inner_mut().l1.shadow_mode = false;
             kernel
-                .inner
+                .inner_mut()
                 .l1
                 .store
                 .active
                 .insert("cognitive_rules".into(), "self-model bias damp rule".into());
-            kernel.inner.l2.detector.window = 2;
-            kernel.inner.l2.detector.pred_threshold = 0.30;
-            kernel.inner.l2.detector.self_ref_threshold = 0.30;
-            kernel.inner.l2.detector.cooldown_steps = 0;
-            kernel.inner.l2.commit_threshold = commit_threshold.clamp(0.0, 1.0);
-            kernel.inner.l2.commit_cooldown_steps = commit_cooldown_steps;
-            kernel.inner.l2.negative_reward_required = negative_reward_required.max(1);
-            kernel.inner.l2.configure_spectral_control(false);
+            kernel.inner_mut().l2.detector.window = 2;
+            kernel.inner_mut().l2.detector.pred_threshold = 0.30;
+            kernel.inner_mut().l2.detector.self_ref_threshold = 0.30;
+            kernel.inner_mut().l2.detector.cooldown_steps = 0;
+            kernel.inner_mut().l2.commit_threshold = commit_threshold.clamp(0.0, 1.0);
+            kernel.inner_mut().l2.commit_cooldown_steps = commit_cooldown_steps;
+            kernel.inner_mut().l2.negative_reward_required = negative_reward_required.max(1);
+            kernel.inner_mut().l2.configure_spectral_control(false);
             if matches!(scenario, "regime_shift" | "cyclic_shift") {
-                let mut state = kernel.inner.l0.decision.snapshot();
+                let mut state = kernel.inner_mut().l0.decision.snapshot();
                 state.discount_factor = 0.85;
-                kernel.inner.l0.decision.restore(state);
+                kernel.inner_mut().l0.decision.restore(state);
             }
             kernel.set_l2_enabled(arm.l2_enabled());
             let report = run_bandit_task_seeded_scenario(
@@ -2038,9 +2038,9 @@ mod tests {
     fn score_aggregation_and_json_ignore_hash_map_iteration_order() {
         let path = test_path("aggregate-order");
         let mut kernel = Kernel::with_bandit_ucb(&path);
-        kernel.autosave = false;
-        kernel.auto_checkpoint_on_patch = false;
-        kernel.dump_trajectory = false;
+        kernel.set_autosave(false);
+        kernel.set_auto_checkpoint_on_patch(false);
+        kernel.set_dump_trajectory(false);
         let mut left =
             run_bandit_task_seeded_scenario(&mut kernel, 2, 4, 73, "regime_shift", None).unwrap();
         let mut right = left.clone();
@@ -2086,7 +2086,7 @@ mod tests {
     fn bandit_runs() {
         let path = test_path("bandit");
         let mut k = Kernel::with_state_path(&path);
-        k.autosave = false;
+        k.set_autosave(false);
         let report = run_bandit_task_seeded(&mut k, 4, 3, 42).unwrap();
         assert_eq!(report.episodes, 4);
         assert!(report.mean_reward >= 0.0);
@@ -2098,11 +2098,11 @@ mod tests {
     fn reward_feeds_strategy_memory() {
         let path = test_path("reward");
         let mut k = Kernel::with_state_path(&path);
-        k.autosave = false;
-        k.auto_checkpoint_on_patch = false;
-        let before = k.inner.l0.memory.strategy.retrieve("", 20).len();
+        k.set_autosave(false);
+        k.set_auto_checkpoint_on_patch(false);
+        let before = k.inner().l0.memory.strategy.retrieve("", 20).len();
         let report = run_bandit_task_seeded(&mut k, 3, 4, 7).unwrap();
-        let after = k.inner.l0.memory.strategy.retrieve("", 20);
+        let after = k.inner().l0.memory.strategy.retrieve("", 20);
         assert!(after.len() >= before);
         assert!(after.iter().any(|s| s.success_count + s.fail_count > 0));
         assert_eq!(report.strategy_count, after.len());
@@ -2115,10 +2115,10 @@ mod tests {
         let p2 = test_path("deterministic-b");
         let mut k1 = Kernel::with_state_path(&p1);
         let mut k2 = Kernel::with_state_path(&p2);
-        k1.autosave = false;
-        k2.autosave = false;
-        k1.auto_checkpoint_on_patch = false;
-        k2.auto_checkpoint_on_patch = false;
+        k1.set_autosave(false);
+        k2.set_autosave(false);
+        k1.set_auto_checkpoint_on_patch(false);
+        k2.set_auto_checkpoint_on_patch(false);
         let r1 = run_bandit_task_seeded(&mut k1, 5, 3, 12345).unwrap();
         let r2 = run_bandit_task_seeded(&mut k2, 5, 3, 12345).unwrap();
         assert_eq!(r1.mean_reward, r2.mean_reward);
@@ -2132,8 +2132,8 @@ mod tests {
     fn bandit_reports_strategy_decay_metrics() {
         let path = test_path("decay");
         let mut k = Kernel::with_state_path(&path);
-        k.autosave = false;
-        k.auto_checkpoint_on_patch = false;
+        k.set_autosave(false);
+        k.set_auto_checkpoint_on_patch(false);
         // Longer run so some strategies go idle
         let report = run_bandit_task_seeded(&mut k, 6, 5, 99).unwrap();
         assert!(report.strategy_count >= 1);

@@ -18,8 +18,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     {
         let mut kernel = DefaultKernel::with_state_path(state_path.clone());
-        kernel.autosave = true;
-        kernel.dump_trajectory = false;
+        kernel.set_autosave(true);
+        kernel.set_dump_trajectory(false);
         let mut session = ClosedLoopSession::from_kernel(kernel, &cfg);
         let d1 = session.step_external(StepTelemetry {
             step_id: 1,
@@ -36,8 +36,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let state_str = state_path.to_str().ok_or("non-UTF8 state path")?;
     let mut reopened = DefaultKernel::open(Some(state_str))?;
-    reopened.autosave = true;
-    reopened.dump_trajectory = false;
+    reopened.set_autosave(true);
+    reopened.set_dump_trajectory(false);
     let mut session = ClosedLoopSession::from_kernel(reopened, &cfg);
 
     let d2 = session.step_external(StepTelemetry {
