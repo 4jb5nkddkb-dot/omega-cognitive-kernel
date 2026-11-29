@@ -10,7 +10,6 @@ use crate::prelude::*;
 
 use crate::types::Trajectory;
 use alloc::collections::VecDeque;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 /// Floor so zero-error cases still get tiny sample chance.
@@ -28,7 +27,7 @@ pub struct Case {
     pub summary: String,
     pub goal: String,
     pub error_mean: f64,
-    pub timestamp: chrono::DateTime<Utc>,
+    pub timestamp: crate::UtcTimestamp,
     /// Replay priority; higher = more likely to keep & sample.
     #[serde(default = "default_priority")]
     pub priority: f64,
@@ -128,7 +127,7 @@ impl CaseMemory {
                 .to_string(),
             error_mean,
             // Identical simulation inputs should not depend on wall-clock timing.
-            timestamp: chrono::DateTime::<Utc>::UNIX_EPOCH,
+            timestamp: crate::UtcTimestamp::UNIX_EPOCH,
             priority,
         };
         self.next_sequence = self.next_sequence.wrapping_add(1);
@@ -399,7 +398,7 @@ mod tests {
         mem.add(&sample_traj("same-b", 0.5));
 
         assert_eq!(mem.cases[0].timestamp, mem.cases[1].timestamp);
-        assert_eq!(mem.cases[0].timestamp, chrono::DateTime::<Utc>::UNIX_EPOCH);
+        assert_eq!(mem.cases[0].timestamp, crate::UtcTimestamp::UNIX_EPOCH);
         assert_eq!(mem.cases[0].error_mean, mem.cases[1].error_mean);
         assert_ne!(mem.cases[0].sequence, mem.cases[1].sequence);
 
