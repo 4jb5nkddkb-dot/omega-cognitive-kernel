@@ -2,7 +2,7 @@
 name = "omega-cognitive-kernel"
 dynamic = ["version"]
 description = "Python bindings for omega-cognitive-kernel: Online strategy-patch runtime with audit and rollback"
-readme = "README.md"
+readme = "PYTHON_README.md"
 license = {text = "MIT"}
 authors = [{name = "Omega Core Contributors"}]
 classifiers = [
