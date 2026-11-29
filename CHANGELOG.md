@@ -1,6 +1,16 @@
 # Changelog
 
 ## [Unreleased]
+
+## [0.11.0] - 2026-11-29
+
+### Added
+- Wire pluggable `Box<dyn StateStore>` into `Kernel` (defaulting to `FileStateStore`) with `Kernel::open_with_store(...)` and `ClosedLoopSession` persistence routing (#153).
+- Enforce `#![forbid(unsafe_code)]` and add non-panicking `try_into_inner` (#156).
+
+### Changed
+- Apply `#[non_exhaustive]` to evolving public enums and output structs (`AuditEvent`, `ControlDirective`, `L2PriorPayload`, `RulePatchPayload`, `LoopPreset`, `L1RuntimeGate`) and couple `PolicySchema` step-size damping with L2 stability (`alpha` / `lyapunov_potential`) (#155).
+
 ### Persistence / safety
 - Bound audit-log, trajectory-replay, and snapshot input reads (64 MiB files, 1 MiB JSONL lines, and one million records/collection entries) and fail closed when limits are exceeded. Ordinary existing records and snapshot schemas remain unchanged.
 
