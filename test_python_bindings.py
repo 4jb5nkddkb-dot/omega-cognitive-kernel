@@ -259,3 +259,65 @@ def test_closed_loop_session_presets_and_external_loop(state_path):
     assert active.get("checkpoint_uuid") is not None
     assert rolled.get("rollback_checkpoint_uuid") == active["checkpoint_uuid"]
     assert len(ok.CheckpointStore.beside_state(str(state_path)).list()) >= 1
+
+def test_closed_loop_session_policy_schema_and_rollback(state_path):
+    bad_schema = {
+        "params": [
+            {
+                "name": "bad",
+                "min": 1.0,
+                "max": 0.5,
+                "initial": 0.7,
+                "max_step": 0.1,
+                "direction": "decrease_on_error",
+            }
+        ]
+    }
+    with pytest.raises(ValueError, match="invalid policy schema"):
+        ok.ClosedLoopSession.from_preset(
+            "control_plane",
+            str(state_path),
+            policy_schema_json=json.dumps(bad_schema),
+        )
+
+    schema = {
+        "params": [
+            {
+                "name": "temperature",
+                "min": 0.1,
+                "max": 0.9,
+                "initial": 0.7,
+                "max_step": 0.2,
+                "direction": "decrease_on_error",
+            },
+            {
+                "name": "retry_backoff_ms",
+                "min": 200.0,
+                "max": 5000.0,
+                "initial": 500.0,
+                "max_step": 800.0,
+                "direction": "increase_on_error",
+            },
+        ]
+    }
+    schema_json = json.dumps(schema)
+
+    session = ok.ClosedLoopSession.from_preset(
+        "control_plane",
+        str(state_path),
+        policy_schema_json=schema_json,
+    )
+    d1 = json.loads(session.step_external_json(1, 0.75, 0.20))
+    assert len(d1["rule_patch"]["param_updates"]) == 2
+    assert 0.1 <= d1["active_params"]["temperature"] < 0.7
+    assert 500.0 < d1["active_params"]["retry_backoff_ms"] <= 5000.0
+
+    reopened = ok.ClosedLoopSession.from_preset(
+        "control_plane",
+        str(state_path),
+        policy_schema_json=schema_json,
+    )
+    rolled = json.loads(reopened.step_external_json(2, 0.80, 0.20, None, "degraded"))
+    assert abs(rolled["active_params"]["temperature"] - 0.7) < 1e-9
+    assert abs(rolled["active_params"]["retry_backoff_ms"] - 500.0) < 1e-9
+    assert len(ok.CheckpointStore.beside_state(str(state_path)).list()) >= 1
