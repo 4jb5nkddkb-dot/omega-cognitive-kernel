@@ -7,7 +7,9 @@ use crate::types::Trajectory;
 
 /// Owns post-trajectory learning: case/strategy/CAS update + idle strategy decay.
 pub struct Learner {
+    /// Decay idle threshold for this value.
     pub decay_idle_threshold: u32,
+    /// Decay factor for this value.
     pub decay_factor: f64,
 }
 
@@ -21,6 +23,7 @@ impl Default for Learner {
 }
 
 impl Learner {
+    /// Performs update for this type.
     pub fn update(&self, memory: &mut MemoryFacade, traj: &Trajectory) -> Result<()> {
         memory.update(traj)?;
         memory

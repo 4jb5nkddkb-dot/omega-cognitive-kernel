@@ -20,13 +20,18 @@ const PRIORITY_ALPHA: f64 = 0.6;
 const PRIORITY_DECAY_ON_SAMPLE: f64 = 0.92;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Data structure representing case.
 pub struct Case {
     /// Stable identity within a case memory; used to update the exact sampled entry.
     #[serde(default)]
     pub sequence: u64,
+    /// Summary for this value.
     pub summary: String,
+    /// Goal for this value.
     pub goal: String,
+    /// Error mean for this value.
     pub error_mean: f64,
+    /// Time at which the timestamp occurred.
     pub timestamp: crate::UtcTimestamp,
     /// Replay priority; higher = more likely to keep & sample.
     #[serde(default = "default_priority")]
@@ -38,6 +43,7 @@ fn default_priority() -> f64 {
 }
 
 impl Case {
+    /// Performs priority from error for this type.
     pub fn priority_from_error(error_mean: f64) -> f64 {
         let e = error_mean.abs().max(PRIORITY_EPS);
         libm::pow(e, PRIORITY_ALPHA)
@@ -45,6 +51,7 @@ impl Case {
 }
 
 #[derive(Debug)]
+/// Data structure representing case memory.
 pub struct CaseMemory {
     cases: VecDeque<Case>,
     capacity: usize,
@@ -55,6 +62,7 @@ pub struct CaseMemory {
 }
 
 impl CaseMemory {
+    /// Creates a new value of this type.
     pub fn new(capacity: usize) -> Self {
         Self {
             cases: VecDeque::with_capacity(capacity),
@@ -65,14 +73,17 @@ impl CaseMemory {
         }
     }
 
+    /// Performs len for this type.
     pub fn len(&self) -> usize {
         self.cases.len()
     }
 
+    /// Returns whether empty.
     pub fn is_empty(&self) -> bool {
         self.cases.is_empty()
     }
 
+    /// Performs capacity for this type.
     pub fn capacity(&self) -> usize {
         self.capacity
     }
@@ -101,6 +112,7 @@ impl CaseMemory {
         Some(best_i)
     }
 
+    /// Performs add for this type.
     pub fn add(&mut self, traj: &Trajectory) {
         let error_mean = if traj.prediction_errors.is_empty() {
             0.0
@@ -246,10 +258,12 @@ impl CaseMemory {
         (sampled, weights)
     }
 
+    /// Performs snapshot for this type.
     pub fn snapshot(&self) -> (Vec<Case>, usize) {
         (self.cases.iter().cloned().collect(), self.capacity)
     }
 
+    /// Performs restore for this type.
     pub fn restore(cases: Vec<Case>, capacity: usize) -> Self {
         let mut mem = Self::new(capacity);
         let mut next_sequence = 0u64;
@@ -285,10 +299,12 @@ impl CaseMemory {
         mem
     }
 
+    /// Performs sample counter for this type.
     pub fn sample_counter(&self) -> u32 {
         self.sample_counter.get()
     }
 
+    /// Performs restore with sample counter for this type.
     pub fn restore_with_sample_counter(
         cases: Vec<Case>,
         capacity: usize,

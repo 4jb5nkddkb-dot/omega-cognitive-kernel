@@ -5,9 +5,11 @@ use crate::l2::fixed_point::FixedPointResult;
 use crate::types::RuleEffect;
 use alloc::collections::BTreeMap;
 
+/// Data structure representing meta modulator.
 pub struct MetaModulator;
 
 impl MetaModulator {
+    /// Performs apply for this type.
     pub fn apply(
         &self,
         fp: &FixedPointResult,
@@ -24,6 +26,7 @@ impl MetaModulator {
         (biases, constraints)
     }
 
+    /// Performs apply scaled for this type.
     pub fn apply_scaled(
         &self,
         fp: &FixedPointResult,
@@ -51,6 +54,7 @@ impl MetaModulator {
         e.sanitize()
     }
 
+    /// Performs apply to effect scaled for this type.
     pub fn apply_to_effect_scaled(
         &self,
         fp: &FixedPointResult,

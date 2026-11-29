@@ -6,10 +6,15 @@ use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Data structure representing strategy.
 pub struct Strategy {
+    /// Name used to identify this parameter or action.
     pub name: String,
+    /// Weight for this value.
     pub weight: f64,
+    /// Number of success.
     pub success_count: u32,
+    /// Number of fail.
     pub fail_count: u32,
     /// Steps since this strategy was last selected / bumped.
     #[serde(default)]
@@ -19,21 +24,30 @@ pub struct Strategy {
 /// Snapshot of strategy-decay observability for tasks / status.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StrategyStats {
+    /// Number of stored strategies.
     pub strategy_count: usize,
+    /// Number of idle.
     pub idle_count: usize,
+    /// Mean weight for this value.
     pub mean_weight: f64,
+    /// Number of mean idle.
     pub mean_idle_steps: f64,
+    /// Maximum idle steps.
     pub max_idle_steps: u32,
+    /// Mean idle weight for this value.
     pub mean_idle_weight: f64,
+    /// Mean active weight for this value.
     pub mean_active_weight: f64,
 }
 
 #[derive(Debug, Default)]
+/// Data structure representing strategy memory.
 pub struct StrategyMemory {
     strategies: BTreeMap<String, Strategy>,
 }
 
 impl StrategyMemory {
+    /// Performs absorb for this type.
     pub fn absorb(&mut self, traj: &Trajectory) {
         for s in self.strategies.values_mut() {
             s.idle_steps = s.idle_steps.saturating_add(1);
@@ -48,6 +62,7 @@ impl StrategyMemory {
         self.bump(&key, success);
     }
 
+    /// Performs absorb reward for this type.
     pub fn absorb_reward(&mut self, action: &str, reward: f64) {
         let success = reward >= 0.5;
         self.bump(action, success);
@@ -106,6 +121,7 @@ impl StrategyMemory {
         }
     }
 
+    /// Performs stats for this type.
     pub fn stats(&self, idle_threshold: u32) -> StrategyStats {
         let n = self.strategies.len();
         if n == 0 {
@@ -153,6 +169,7 @@ impl StrategyMemory {
         }
     }
 
+    /// Performs retrieve for this type.
     pub fn retrieve(&self, _query: &str, k: usize) -> Vec<Strategy> {
         let mut v: Vec<_> = self.strategies.values().cloned().collect();
         v.sort_by(|a, b| {
@@ -164,10 +181,12 @@ impl StrategyMemory {
         v.into_iter().take(k).collect()
     }
 
+    /// Performs snapshot for this type.
     pub fn snapshot(&self) -> BTreeMap<String, Strategy> {
         self.strategies.clone()
     }
 
+    /// Performs restore for this type.
     pub fn restore(strategies: BTreeMap<String, Strategy>) -> Self {
         Self { strategies }
     }

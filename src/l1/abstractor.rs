@@ -6,10 +6,15 @@ use crate::types::Trajectory;
 use alloc::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
+/// Data structure representing abstraction.
 pub struct Abstraction {
+    /// Summary for this value.
     pub summary: String,
+    /// Mean error for this value.
     pub mean_error: f64,
+    /// Error variance for this value.
     pub error_variance: f64,
+    /// Number of action.
     pub action_count: usize,
     /// Fraction of actions that look "successful" (low following error or non-noop).
     pub success_rate: f64,
@@ -17,9 +22,11 @@ pub struct Abstraction {
     pub action_dist: BTreeMap<String, usize>,
 }
 
+/// Data structure representing abstractor.
 pub struct Abstractor;
 
 impl Abstractor {
+    /// Performs distill for this type.
     pub fn distill(&self, traj: &Trajectory) -> Result<Abstraction> {
         let n = traj.prediction_errors.len();
         let mean_error = if n == 0 {

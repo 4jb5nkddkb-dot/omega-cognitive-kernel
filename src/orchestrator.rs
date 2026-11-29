@@ -8,6 +8,7 @@ use crate::l2::{L2MetaLayer, L2Result};
 use crate::types::{Intent, SystemState, Trajectory};
 use alloc::collections::BTreeMap;
 
+/// Data structure representing omega orchestrator.
 pub struct OmegaOrchestrator<O, P, D, E>
 where
     O: crate::l0::observer::Observer,
@@ -15,18 +16,28 @@ where
     D: crate::l0::decision::DecisionMaker,
     E: crate::l0::executor::Executor,
 {
+    /// L0 for this value.
     pub l0: L0WorldLayer<O, P, D, E>,
+    /// L1 for this value.
     pub l1: L1CognitiveLayer,
+    /// L2 for this value.
     pub l2: L2MetaLayer,
+    /// Mapping of biases.
     pub biases: BTreeMap<String, f64>,
+    /// Mapping of constraints.
     pub constraints: BTreeMap<String, f64>,
+    /// Total number of kernel steps completed.
     pub total_steps: u64,
 }
 
 #[derive(Debug)]
+/// Data structure representing step result.
 pub struct StepResult {
+    /// Trajectory for this value.
     pub trajectory: Trajectory,
+    /// L1 for this value.
     pub l1: L1Result,
+    /// L2 for this value.
     pub l2: L2Result,
     /// L2 write arbitration disabled L1 processing for this step. This is
     /// mechanism observability, not evidence that either layer improved reward.
@@ -71,6 +82,7 @@ where
     pub fn run_once(&mut self, high_level_goal: &str) -> Result<StepResult> {
         self.run_once_with_executor_hooks(high_level_goal, || Ok(()), || Ok(()))
     }
+    /// Performs step L2 from telemetry for this type.
     pub fn step_l2_from_telemetry(
         &mut self,
         step_id: u64,
@@ -671,6 +683,7 @@ mod tests {
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Data structure representing cooldown tracker.
 pub struct CooldownTracker {
     base_cooldown: u64,
     current_cooldown: u64,
@@ -680,6 +693,7 @@ pub struct CooldownTracker {
 }
 
 impl CooldownTracker {
+    /// Creates a new value of this type.
     pub fn new(base_cooldown: u64) -> Self {
         let cap = base_cooldown.saturating_mul(16).max(48);
         Self {
@@ -691,15 +705,18 @@ impl CooldownTracker {
         }
     }
 
+    /// Performs tick for this type.
     pub fn tick(&mut self) {
         self.steps_since_patch = self.steps_since_patch.saturating_add(1);
     }
 
+    /// Performs record improved for this type.
     pub fn record_improved(&mut self) {
         self.consecutive_rollbacks = 0;
         self.current_cooldown = self.base_cooldown;
     }
 
+    /// Performs record rollback for this type.
     pub fn record_rollback(&mut self) {
         self.consecutive_rollbacks = self.consecutive_rollbacks.saturating_add(1);
         let shift = self.consecutive_rollbacks.min(4);
@@ -710,6 +727,7 @@ impl CooldownTracker {
         self.steps_since_patch = 0;
     }
 
+    /// Performs can patch for this type.
     pub fn can_patch(&self, error: f64, error_threshold: f64, risk: f64, max_risk: f64) -> bool {
         error.is_finite()
             && risk.is_finite()
@@ -718,14 +736,17 @@ impl CooldownTracker {
             && risk <= max_risk
     }
 
+    /// Performs mark patched for this type.
     pub fn mark_patched(&mut self) {
         self.steps_since_patch = 0;
     }
 
+    /// Performs current cooldown for this type.
     pub fn current_cooldown(&self) -> u64 {
         self.current_cooldown
     }
 
+    /// Performs consecutive rollbacks for this type.
     pub fn consecutive_rollbacks(&self) -> u32 {
         self.consecutive_rollbacks
     }

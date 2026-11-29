@@ -20,6 +20,24 @@ omega-cognitive-kernel = { path = "/path/to/omega-cognitive-kernel" }
 
 For a remote source dependency, pin a verified full commit with `{ git = "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel", rev = "<full-commit-sha>" }`. Do not assume a source version already has a matching Git tag or registry release.
 
+## Cargo feature boundaries
+
+The default feature set is `std`, `ureq`, and `toml`. These features cover the standard host runtime and its synchronous HTTP and TOML integrations; they do not enable the asynchronous client stack or GUI dependencies.
+
+| Feature | Role and boundary |
+| --- | --- |
+| `std` | Enables standard-library support and the host-facing APIs for persistence, configuration, audit, and the product `Kernel`. With `default-features = false`, the crate is `no_std` and keeps its core types and algorithms available through `alloc`; `UtcTimestamp::now()` then returns the Unix epoch because there is no system clock. |
+| `toml` | Adds the TOML parser. The file-based `config_toml` module requires both `std` and `toml`; this feature is included by default. |
+| `ureq` | Adds the synchronous HTTP transport used by the built-in HTTP adapters and tool gate. It is included by default and is independent of the async `reqwest` path. |
+| `wasm` | Enables `getrandom`'s JavaScript backend for browser-style `wasm32-unknown-unknown` targets. It is a target integration switch, not a replacement for `std` and not a guarantee that every optional dependency supports every WASM target. |
+| `async` | Adds asynchronous adapter/runtime dependencies (`tokio`, `async-std`, and `futures`) and includes `reqwest`. Use it when the host needs async I/O; it is not part of the default feature set. |
+| `reqwest` | Adds the optional async HTTP transport. Enable it directly only when using an async HTTP adapter; it is also enabled by `async`. |
+| `gui` | Adds the `eframe`, `egui`, and `rfd` desktop UI dependencies and implies `toml`. The dashboard binary additionally requires `std`. |
+| `msrv` | Alias for the Rust 1.74-compatible `std` subset. It intentionally excludes TOML and network features whose dependency trees require newer Rust editions. |
+| `docsrs` | Internal documentation-build marker for rendering feature availability with `doc_cfg`; applications normally should not enable it. |
+
+To use only the portable core, set `default-features = false`. Add `std` when the application needs filesystem-backed state or the product `Kernel`; add `toml`, `ureq`, `async`/`reqwest`, or `gui` only for the corresponding integration.
+
 ---
 
 ## 2. Minimal embed

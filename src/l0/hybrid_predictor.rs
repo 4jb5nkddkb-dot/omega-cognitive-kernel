@@ -59,18 +59,25 @@ fn next_unit(seed: &mut u64) -> f64 {
 }
 
 #[derive(Debug, Clone)]
+/// Data structure representing tiny attention predictor.
 pub struct TinyAttentionPredictor {
+    /// D model for this value.
     pub d_model: usize,
+    /// Head dim for this value.
     pub head_dim: usize,
+    /// Window for this value.
     pub window: usize,
     wq: Vec<Vec<f64>>,
     wk: Vec<Vec<f64>>,
     wv: Vec<Vec<f64>>,
+    /// Collection of readout.
     pub readout: BTreeMap<String, Vec<f64>>,
+    /// Collection of history.
     pub history: Vec<BTreeMap<String, f64>>,
 }
 
 impl TinyAttentionPredictor {
+    /// Creates a new value of this type.
     pub fn new(d_model: usize, heads: usize, window: usize) -> Self {
         let d = d_model.max(2);
         let h = heads.max(1);
@@ -109,6 +116,7 @@ impl TinyAttentionPredictor {
         mat.iter().map(|row| dot(row, x)).collect()
     }
 
+    /// Performs observe for this type.
     pub fn observe(&mut self, state: &BTreeMap<String, f64>) {
         self.history.push(state.clone());
         if self.history.len() > self.window {
@@ -143,6 +151,7 @@ impl TinyAttentionPredictor {
         out
     }
 
+    /// Performs predict for this type.
     pub fn predict(&self) -> BTreeMap<String, f64> {
         let feat = self.attend();
         let last = self.history.last();
@@ -154,6 +163,7 @@ impl TinyAttentionPredictor {
         pred
     }
 
+    /// Performs update readout for this type.
     pub fn update_readout(
         &mut self,
         predicted: &BTreeMap<String, f64>,
@@ -175,14 +185,23 @@ impl TinyAttentionPredictor {
 }
 
 #[derive(Debug, Clone)]
+/// Data structure representing hybrid world model.
 pub struct HybridWorldModel {
+    /// Mapping of state.
     pub state: BTreeMap<String, f64>,
+    /// Mapping of velocity.
     pub velocity: BTreeMap<String, f64>,
+    /// Attn for this value.
     pub attn: TinyAttentionPredictor,
+    /// Blend for this value.
     pub blend: f64,
+    /// Confidence for this value.
     pub confidence: f64,
+    /// Mean residual for this value.
     pub mean_residual: f64,
+    /// Most recent linear.
     pub last_linear: BTreeMap<String, f64>,
+    /// Most recent attn.
     pub last_attn: BTreeMap<String, f64>,
 }
 
@@ -193,6 +212,7 @@ impl Default for HybridWorldModel {
 }
 
 impl HybridWorldModel {
+    /// Creates a new value of this type.
     pub fn new(d_model: usize, heads: usize, window: usize) -> Self {
         Self {
             state: BTreeMap::new(),
@@ -206,6 +226,7 @@ impl HybridWorldModel {
         }
     }
 
+    /// Performs update for this type.
     pub fn update(&mut self, observation: &BTreeMap<String, f64>, conf: f64) {
         if self.state.is_empty() {
             self.state = observation.clone();
@@ -225,6 +246,7 @@ impl HybridWorldModel {
         self.attn.observe(observation);
     }
 
+    /// Performs predict with uncertainty for this type.
     pub fn predict_with_uncertainty(&mut self, steps: usize) -> (BTreeMap<String, f64>, f64) {
         let mut lin = self.state.clone();
         let n = steps.max(1);
@@ -252,6 +274,7 @@ impl HybridWorldModel {
         (out, uncertainty)
     }
 
+    /// Performs record residual for this type.
     pub fn record_residual(&mut self, observed: &BTreeMap<String, f64>) -> f64 {
         let (pred, _) = self.predict_with_uncertainty(1);
         let err = rms_diff(&pred, observed);
@@ -270,6 +293,7 @@ impl HybridWorldModel {
     }
 }
 
+/// Data structure representing hybrid world predictor.
 pub struct HybridWorldPredictor {
     model: RefCell<HybridWorldModel>,
 }
@@ -281,12 +305,14 @@ impl Default for HybridWorldPredictor {
 }
 
 impl HybridWorldPredictor {
+    /// Creates a new value of this type.
     pub fn new() -> Self {
         Self {
             model: RefCell::new(HybridWorldModel::default()),
         }
     }
 
+    /// Performs blend for this type.
     pub fn blend(&self) -> f64 {
         self.model.borrow().blend
     }

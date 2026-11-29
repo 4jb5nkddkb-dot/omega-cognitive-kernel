@@ -16,17 +16,27 @@ const METADATA_TEMP_SUFFIX: &str = ".tmp";
 const STALE_METADATA_TEMP_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Metadata identifying a saved kernel checkpoint.
 pub struct CheckpointMeta {
+    /// Unique identifier for this record.
     pub id: Uuid,
+    /// Human-readable label for the checkpoint.
     pub label: String,
+    /// Kernel step captured in the checkpoint.
     pub step: u64,
+    /// UTC timestamp when the checkpoint was created.
     pub created_at: crate::UtcTimestamp,
+    /// Average prediction error recorded when the checkpoint was created.
     pub avg_err: f64,
+    /// Prediction-error damping factor recorded when the checkpoint was created.
     pub damping: f64,
 }
 
+/// Filesystem storage configuration for kernel checkpoints.
 pub struct CheckpointStore {
+    /// Directory containing checkpoint snapshots and metadata.
     pub dir: PathBuf,
+    /// Maximum number of checkpoints retained by cleanup operations.
     pub max_keep: usize,
 }
 
@@ -41,6 +51,7 @@ struct CheckpointSave<'a> {
 }
 
 impl CheckpointStore {
+    /// Performs beside state for this type.
     pub fn beside_state(state_path: &Path) -> Self {
         let dir = state_path
             .parent()
@@ -57,6 +68,7 @@ impl CheckpointStore {
         self.dir.join(format!("{id}.state.json"))
     }
 
+    /// Saves the current value.
     pub fn save(
         &self,
         label: &str,
@@ -184,6 +196,7 @@ impl CheckpointStore {
         }
     }
 
+    /// Performs list for this type.
     pub fn list(&self) -> Result<Vec<CheckpointMeta>> {
         if !self.dir.exists() {
             return Ok(vec![]);
@@ -228,6 +241,7 @@ impl CheckpointStore {
         Ok(out)
     }
 
+    /// Loads snapshot.
     pub fn load_snapshot(&self, id: Uuid) -> Result<KernelSnapshot> {
         KernelSnapshot::load_from(&self.snap_path(id))
     }

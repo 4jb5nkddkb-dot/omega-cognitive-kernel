@@ -15,18 +15,25 @@ pub enum CognitiveRealm {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Identifies a supported L2 state.
 pub enum L2State {
+    /// Variant representing dormant.
     Dormant,
+    /// Variant representing active.
     Active,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Identifies a supported L2 decision.
 pub enum L2Decision {
+    /// Variant representing keep L0.
     KeepL0,
+    /// Variant representing item.
     InjectBias(f64),
 }
 
 #[derive(Debug, Clone, Copy)]
+/// Configuration for L2.
 pub struct L2Config {
     /// 与 L1 对齐的窗口长度（用于匹配 bias 半衰期）
     pub window_size: usize,
@@ -63,12 +70,14 @@ pub struct L2Config {
     pub purity_prior_enabled: bool,
     /// Enable one-shot statistic discount on confirmed activation.
     pub history_discount_enabled: bool,
+    /// History discount factor for this value.
     pub history_discount_factor: f64,
     /// Ablate only the reverse-sign braking term.
     pub reverse_brake_enabled: bool,
 }
 
 impl L2Config {
+    /// Creates or updates a value with window.
     pub fn with_window(window_size: usize) -> Self {
         let n = window_size.max(1) as f64;
         let decay_gamma = libm::exp(-2.0 / n);
@@ -116,17 +125,27 @@ impl L2Config {
 }
 
 #[derive(Debug, Clone, Copy)]
+/// Data structure representing kernel step output.
 pub struct KernelStepOutput {
+    /// Realm for this value.
     pub realm: CognitiveRealm,
+    /// State associated with this value.
     pub state: L2State,
+    /// Decision for this value.
     pub decision: L2Decision,
+    /// Bias for this value.
     pub bias: f64,
+    /// Dc anchor for this value.
     pub dc_anchor: f64,
     /// Dayan 收敛残差：最新观测相对 (dc_anchor + bias) 的未吸收误差
     pub convergence_residual: f64,
+    /// Dc drift for this value.
     pub dc_drift: f64,
+    /// Normalized energy for this value.
     pub normalized_energy: f64,
+    /// Low freq ratio for this value.
     pub low_freq_ratio: f64,
+    /// Eta eff for this value.
     pub eta_eff: f64,
     /// This flag only marks the confirmed dormant-to-active transition. It never
     /// authorizes an L0 action by itself; history discount remains an opt-in
@@ -145,6 +164,7 @@ pub struct L2CognitiveGate {
 }
 
 impl L2CognitiveGate {
+    /// Creates a new value of this type.
     pub fn new(cfg: L2Config) -> Self {
         Self {
             cfg: cfg.sanitized(),
@@ -156,6 +176,7 @@ impl L2CognitiveGate {
         }
     }
 
+    /// Performs step for this type.
     pub fn step(
         &mut self,
         reflector: &L1SpectralReflector,
@@ -324,10 +345,12 @@ impl L2CognitiveGate {
         };
     }
 
+    /// Performs configure control for this type.
     pub fn configure_control(&mut self, enabled: bool) {
         self.cfg.control_enabled = enabled;
     }
 
+    /// Performs configure ablation for this type.
     pub fn configure_ablation(
         &mut self,
         purity_prior: bool,
@@ -339,10 +362,12 @@ impl L2CognitiveGate {
         self.cfg.history_discount_enabled = history_discount;
     }
 
+    /// Performs permits intervention for this type.
     pub fn permits_intervention(&self, output: &KernelStepOutput) -> bool {
         !self.cfg.control_enabled || output.realm == CognitiveRealm::StillMountainRestore
     }
 
+    /// Performs explore prior for this type.
     pub fn explore_prior(&self, output: &KernelStepOutput) -> [f64; 2] {
         if !self.cfg.purity_prior_enabled {
             return [0.1, 0.9];
@@ -351,6 +376,7 @@ impl L2CognitiveGate {
         [1.0 - strength, strength]
     }
 
+    /// Performs history discount factor for this type.
     pub fn history_discount_factor(&self) -> f64 {
         self.cfg.history_discount_factor
     }

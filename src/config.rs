@@ -102,7 +102,9 @@ pub struct PrivacyConfig {
 pub struct KernelConfig {
     /// Path for state.json (relative or absolute).
     pub state_path: Option<String>,
+    /// Whether autosave is enabled or active.
     pub autosave: bool,
+    /// Whether auto checkpoint on patch is enabled or active.
     pub auto_checkpoint_on_patch: bool,
     /// L1 reflector: mean-error threshold that can trigger a patch.
     pub error_threshold: f64,
@@ -118,6 +120,7 @@ pub struct KernelConfig {
     /// Default **false** — self-modification only when explicitly enabled.
     pub self_modify_enabled: bool,
     #[serde(default)]
+    /// Whether L1 shadow mode is enabled or active.
     pub l1_shadow_mode: bool,
     /// If true, every step appends a full trajectory record to trajectory.jsonl
     /// beside the state file. Default true for auditability.
@@ -130,8 +133,10 @@ pub struct KernelConfig {
     /// are enabled by default and can be disabled with `l2.enabled = false`.
     pub l2: L2Config,
     #[serde(default)]
+    /// Layers for this value.
     pub layers: LayerSwitches,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional policy schema.
     pub policy_schema: Option<PolicySchema>,
 }
 
@@ -141,25 +146,45 @@ pub struct KernelConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct L2Config {
+    /// Whether enabled is enabled or active.
     pub enabled: bool,
+    /// Commit threshold for this value.
     pub commit_threshold: f64,
+    /// Number of commit cooldown.
     pub commit_cooldown_steps: u64,
+    /// Negative reward required for this value.
     pub negative_reward_required: u32,
+    /// Alpha maximum for this value.
     pub alpha_max: f64,
+    /// Alpha rise rate for this value.
     pub alpha_rise_rate: f64,
+    /// Number of trust cooldown.
     pub trust_cooldown_steps: u32,
+    /// Error margin for this value.
     pub error_margin: f64,
+    /// Reward drop margin for this value.
     pub reward_drop_margin: f64,
+    /// Rollback wakeup for this value.
     pub rollback_wakeup: u32,
+    /// Calm required for this value.
     pub calm_required: u32,
+    /// Window size for this value.
     pub window_size: usize,
+    /// Beta maximum for this value.
     pub beta_max: f64,
+    /// Lyapunov gamma for this value.
     pub lyapunov_gamma: f64,
+    /// Lyapunov epsilon for this value.
     pub lyapunov_epsilon: f64,
+    /// Hedge forgetting for this value.
     pub hedge_forgetting: f64,
+    /// Hedge learning rate for this value.
     pub hedge_learning_rate: f64,
+    /// Dayan relaxation for this value.
     pub dayan_relaxation: f64,
+    /// Meta cache capacity for this value.
     pub meta_cache_capacity: usize,
+    /// Meta cache hit threshold for this value.
     pub meta_cache_hit_threshold: f64,
 }
 
@@ -199,6 +224,7 @@ fn finite_or(value: f64, fallback: f64) -> f64 {
 }
 
 impl L2Config {
+    /// Applies these settings to an L2 layer, bounding numeric values to supported ranges.
     pub fn apply_to(&self, layer: &mut crate::l2::L2MetaLayer) {
         layer.enabled = self.enabled;
         layer.commit_threshold = finite_or(self.commit_threshold, 0.82).clamp(0.0, 1.0);
@@ -264,6 +290,7 @@ impl Default for KernelConfig {
 }
 
 impl KernelConfig {
+    /// Returns the configured state path, or the crate's default path when none is set.
     pub fn resolved_state_path(&self) -> PathBuf {
         self.state_path
             .as_ref()
@@ -335,9 +362,13 @@ mod tests {
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Enablement settings for the L0, L1, and L2 layers.
 pub struct LayerSwitches {
+    /// Whether the L0 internal-world layer is enabled.
     pub l0: bool,
+    /// Whether the L1 learning and patch layer is enabled.
     pub l1: bool,
+    /// Whether the L2 meta-control layer is enabled.
     pub l2: bool,
 }
 
@@ -354,13 +385,21 @@ impl Default for LayerSwitches {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
+/// Named preset for enabling a predefined combination of cognitive layers.
 pub enum LoopPreset {
+    /// Enables only L0 for deterministic internal-world execution.
     Deterministic,
+    /// Enables only L1 for a patch-focused control loop.
     HotPatcher,
+    /// Enables only L2 for meta-control without L0 execution or L1 patching.
     MetaGuard,
+    /// Enables L0 and L1 for internal execution with adaptation.
     FastAdapt,
+    /// Enables L0 and L2 while keeping L1 patching disabled.
     SteadyPrior,
+    /// Enables L1 and L2 for an external control plane.
     ControlPlane,
+    /// Enables L0, L1, and L2 together.
     FullKernel,
 }
 
@@ -408,22 +447,35 @@ impl From<LoopPreset> for LayerSwitches {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// Direction in which a policy parameter changes in response to error.
 pub enum PatchDirection {
+    /// Move the parameter downward when prediction error calls for a patch.
     DecreaseOnError,
+    /// Move the parameter upward when prediction error calls for a patch.
     IncreaseOnError,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Bounds and update rules for one named policy parameter.
 pub struct ParameterSpec {
+    /// Unique name used to address this policy parameter.
     pub name: String,
+    /// Inclusive lower bound for the parameter value.
     pub min: f64,
+    /// Inclusive upper bound for the parameter value.
     pub max: f64,
+    /// Initial value assigned to the parameter.
     pub initial: f64,
+    /// Largest permitted change to the parameter in one update.
     pub max_step: f64,
+    /// Direction in which the parameter changes in response to prediction error.
     pub direction: PatchDirection,
 }
 
 impl ParameterSpec {
+    /// Validates the name, finite bounds, initial value, and positive step limit.
+    ///
+    /// The initial value must lie within the inclusive `[min, max]` range.
     pub fn validate(&self) -> std::result::Result<(), &'static str> {
         if self.name.trim().is_empty() {
             return Err("parameter name cannot be empty");
@@ -446,11 +498,37 @@ impl ParameterSpec {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Set of uniquely named policy parameters with bounds and initial values.
+///
+/// Validation rejects duplicate names, non-finite values, invalid bounds, and non-positive
+/// maximum step sizes. [`initial_values`](Self::initial_values) extracts a map of names to
+/// starting values.
+///
+/// # Examples
+///
+/// ```
+/// use omega_cognitive_kernel::config::{ParameterSpec, PatchDirection, PolicySchema};
+///
+/// let schema = PolicySchema {
+///     params: vec![ParameterSpec {
+///         name: "temperature".into(),
+///         min: 0.0,
+///         max: 1.0,
+///         initial: 0.25,
+///         max_step: 0.1,
+///         direction: PatchDirection::DecreaseOnError,
+///     }],
+/// };
+/// assert!(schema.validate().is_ok());
+/// assert_eq!(schema.initial_values()["temperature"], 0.25);
+/// ```
 pub struct PolicySchema {
+    /// Parameter specifications included in this policy schema.
     pub params: Vec<ParameterSpec>,
 }
 
 impl PolicySchema {
+    /// Validates every parameter and rejects duplicate names.
     pub fn validate(&self) -> std::result::Result<(), &'static str> {
         let mut seen = BTreeSet::new();
         for spec in &self.params {
@@ -462,6 +540,7 @@ impl PolicySchema {
         Ok(())
     }
 
+    /// Returns a map from each parameter name to its configured initial value.
     pub fn initial_values(&self) -> BTreeMap<String, f64> {
         self.params
             .iter()
@@ -471,6 +550,7 @@ impl PolicySchema {
 }
 
 impl KernelConfig {
+    /// Sets the schema used to initialize and validate named policy parameters.
     pub fn with_policy_schema(mut self, schema: PolicySchema) -> Self {
         self.policy_schema = Some(schema);
         self
@@ -478,12 +558,16 @@ impl KernelConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Execution mode implied by a valid [`LayerSwitches`] combination.
 pub enum LoopMode {
+    /// L0 executes steps inside the kernel.
     InternalWorld,
+    /// The host executes steps and supplies telemetry to the kernel.
     ExternalTelemetry,
 }
 
 impl LayerSwitches {
+    /// Rejects combinations with no enabled layer and returns the resulting execution mode.
     pub fn validate(&self) -> std::result::Result<LoopMode, &'static str> {
         match (self.l0, self.l1, self.l2) {
             (false, false, false) => Err("at least one of L0, L1, or L2 must be enabled"),
@@ -496,14 +580,20 @@ impl LayerSwitches {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
+/// Runtime disposition of L1 processing for the current step.
 pub enum L1RuntimeGate {
+    /// Variant representing disabled.
     Disabled,
+    /// Variant representing active.
     Active,
+    /// Variant representing shadow only.
     ShadowOnly,
+    /// Variant representing blocked by L2.
     BlockedByL2,
 }
 
 impl KernelConfig {
+    /// Creates or updates a value with loop preset.
     pub fn with_loop_preset(mut self, preset: LoopPreset) -> Self {
         let switches: LayerSwitches = preset.into();
         self.layers = switches;
@@ -513,6 +603,7 @@ impl KernelConfig {
     }
 }
 impl KernelConfig {
+    /// Returns the effective settings after applying defaults and safety gates.
     pub fn effective_switches(&self) -> LayerSwitches {
         let default_layers = LayerSwitches::default();
         if self.layers != default_layers {

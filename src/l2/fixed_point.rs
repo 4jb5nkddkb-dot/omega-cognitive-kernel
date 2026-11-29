@@ -7,18 +7,28 @@ use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Data structure representing fixed point result.
 pub struct FixedPointResult {
+    /// Mode for this value.
     pub mode: String,
+    /// Whether aligned is enabled or active.
     pub aligned: bool,
+    /// Alignment score for this value.
     pub alignment_score: f64,
+    /// Score for this value.
     pub score: f64,
+    /// Mapping of breakdown.
     pub breakdown: BTreeMap<String, f64>,
+    /// Modulation for this value.
     pub modulation: Modulation,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Data structure representing modulation.
 pub struct Modulation {
+    /// Mapping of bias delta.
     pub bias_delta: BTreeMap<String, f64>,
+    /// Mapping of constraint delta.
     pub constraint_delta: BTreeMap<String, f64>,
     /// Soft nudge to RuleEffect.explore_bonus (will be sanitized after merge).
     pub explore_bonus_delta: f64,
@@ -27,19 +37,26 @@ pub struct Modulation {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+/// Data structure representing score signals.
 pub struct ScoreSignals {
+    /// Reward change score for this value.
     pub reward_change_score: f64,
+    /// Error change score for this value.
     pub error_change_score: f64,
+    /// Stability score for this value.
     pub stability_score: f64,
 }
 
+/// Data structure representing omega dayan fixed point.
 pub struct OmegaDayanFixedPoint;
 
 impl OmegaDayanFixedPoint {
+    /// Performs enter for this type.
     pub fn enter(&self, state: &SystemState) -> Result<FixedPointResult> {
         self.enter_with_signals(state, ScoreSignals::default())
     }
 
+    /// Performs enter with signals for this type.
     pub fn enter_with_signals(
         &self,
         state: &SystemState,

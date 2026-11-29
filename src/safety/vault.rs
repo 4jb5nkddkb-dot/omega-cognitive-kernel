@@ -37,6 +37,7 @@ pub struct Vault {
 }
 
 impl Vault {
+    /// Creates a value from secret.
     pub fn from_secret(secret: &str, salt: &[u8], iterations: u32) -> Result<Self> {
         if secret.len() < 16 {
             return Err(OmegaError::Config(
@@ -157,11 +158,13 @@ impl Vault {
         out
     }
 
+    /// Saves sealed.
     pub fn save_sealed(&self, path: &Path, plaintext: &[u8]) -> Result<()> {
         let blob = self.seal(plaintext)?;
         write_blob_atomically(path, &blob)
     }
 
+    /// Loads sealed.
     pub fn load_sealed(&self, path: &Path) -> Result<Vec<u8>> {
         let blob = fs::read(path).map_err(|e| OmegaError::Persist(e.to_string()))?;
         self.open(&blob)
@@ -220,6 +223,7 @@ pub struct StorageLock {
 }
 
 impl StorageLock {
+    /// Performs acquire for this type.
     pub fn acquire(lock_path: impl Into<PathBuf>) -> Result<Self> {
         let lock_path = lock_path.into();
         if let Some(parent) = lock_path

@@ -18,16 +18,26 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
+/// Snapshot of bandit UCB .
 pub struct BanditUcbSnapshot {
+    /// Means for this value.
     pub means: [f64; 2],
+    /// Counts for this value.
     pub counts: [u64; 2],
+    /// Total for this value.
     pub total: u64,
+    /// Optional current arm.
     pub current_arm: Option<usize>,
+    /// Number of steps spent in the current regime or arm.
     pub dwell_steps: u64,
+    /// Whether safety override is enabled or active.
     pub safety_override: bool,
+    /// Most recent decision.
     pub last_decision: Option<L2DecisionRecord>,
+    /// Config for this value.
     pub config: BanditConfig,
     #[serde(default)]
+    /// L2 policy for this value.
     pub l2_policy: crate::types::L2Policy,
     /// Optional nonstationary discount in (0, 1]; 1 retains classic UCB means.
     pub discount_factor: f64,
@@ -51,6 +61,7 @@ impl Default for BanditUcbSnapshot {
 }
 
 #[derive(Debug, Clone)]
+/// Data structure representing bandit UCB decision maker.
 pub struct BanditUcbDecisionMaker {
     state: BanditUcbSnapshot,
     exploration: f64,
@@ -68,6 +79,7 @@ impl Default for BanditUcbDecisionMaker {
 }
 
 impl BanditUcbDecisionMaker {
+    /// Creates a new value of this type.
     pub fn new(c: f64) -> Self {
         Self {
             exploration: c.max(0.1),
@@ -75,10 +87,12 @@ impl BanditUcbDecisionMaker {
         }
     }
 
+    /// Performs snapshot for this type.
     pub fn snapshot(&self) -> BanditUcbSnapshot {
         self.state.clone()
     }
 
+    /// Performs restore for this type.
     pub fn restore(&mut self, snapshot: BanditUcbSnapshot) {
         let mut snapshot = snapshot;
         if snapshot.means.iter().any(|mean| !mean.is_finite()) {
@@ -94,10 +108,12 @@ impl BanditUcbDecisionMaker {
         self.last_kl_policy = self.kl_policy();
     }
 
+    /// Performs mean reward for this type.
     pub fn mean_reward(&self, arm: usize) -> Option<f64> {
         self.state.means.get(arm).copied()
     }
 
+    /// Performs config for this type.
     pub fn config(&self) -> &BanditConfig {
         &self.state.config
     }
@@ -176,10 +192,12 @@ impl BanditUcbDecisionMaker {
         }
     }
 
+    /// Performs observe for this type.
     pub fn observe(&mut self, arm: usize, reward: f64) {
         self.observe_with_feedback(arm, reward, DecisionFeedback::default());
     }
 
+    /// Performs observe with feedback for this type.
     pub fn observe_with_feedback(&mut self, arm: usize, reward: f64, feedback: DecisionFeedback) {
         if arm > 1 || !reward.is_finite() || !feedback.error_delta.is_finite() {
             return;
@@ -263,7 +281,7 @@ impl BanditUcbDecisionMaker {
         score.is_finite().then_some(score)
     }
 
-    /// Exact solution of E[R] - beta KL(pi || prior) for a validated commit.
+    /// Exact solution of `E[R] - beta KL(pi || prior)` for a validated commit.
     pub fn kl_policy(&self) -> [f64; 2] {
         let policy = self.state.l2_policy.effective();
         if !policy.committed {

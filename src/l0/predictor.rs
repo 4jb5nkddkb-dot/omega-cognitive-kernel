@@ -5,7 +5,9 @@ use crate::error::Result;
 use crate::types::{Observation, Prediction, RuleEffect};
 use alloc::collections::BTreeMap;
 
+/// Defines the interface for predictor.
 pub trait Predictor {
+    /// Performs item for this type.
     fn predict(
         &self,
         observations: &[Observation],
@@ -13,6 +15,7 @@ pub trait Predictor {
     ) -> Result<Vec<Prediction>>;
 }
 
+/// Data structure representing model based predictor.
 pub struct ModelBasedPredictor;
 
 impl ModelBasedPredictor {

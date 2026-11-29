@@ -6,14 +6,19 @@ use crate::l1::sandbox::ValidationReport;
 use crate::types::CognitivePatch;
 use alloc::collections::BTreeMap;
 
+/// Constant defining maximum history.
 pub const MAX_HISTORY: usize = 64;
 
+/// Storage implementation for versioned .
 pub struct VersionedStore {
+    /// Collection of history.
     pub history: Vec<(CognitivePatch, String)>,
+    /// Mapping of active.
     pub active: BTreeMap<String, String>,
 }
 
 impl VersionedStore {
+    /// Creates a new value of this type.
     pub fn new() -> Self {
         Self {
             history: Vec::new(),
@@ -21,6 +26,7 @@ impl VersionedStore {
         }
     }
 
+    /// Performs commit for this type.
     pub fn commit(&mut self, patch: CognitivePatch, report: &ValidationReport) -> Result<()> {
         self.history.push((patch.clone(), report.message.clone()));
         // FIFO bound
@@ -32,10 +38,12 @@ impl VersionedStore {
         Ok(())
     }
 
+    /// Performs snapshot for this type.
     pub fn snapshot(&self) -> (BTreeMap<String, String>, Vec<(CognitivePatch, String)>) {
         (self.active.clone(), self.history.clone())
     }
 
+    /// Performs restore for this type.
     pub fn restore(
         active: BTreeMap<String, String>,
         history: Vec<(CognitivePatch, String)>,

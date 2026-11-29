@@ -15,13 +15,16 @@ pub struct PatchContext {
     pub high_error_streak: u32,
 }
 
+/// Data structure representing patch generator.
 pub struct PatchGenerator;
 
 impl PatchGenerator {
+    /// Performs generate for this type.
     pub fn generate(traj: &Trajectory, abstraction_summary: &str) -> CognitivePatch {
         Self::generate_with_context(traj, abstraction_summary, &PatchContext::default())
     }
 
+    /// Performs generate with context for this type.
     pub fn generate_with_context(
         traj: &Trajectory,
         abstraction_summary: &str,
