@@ -69,8 +69,8 @@ impl ShortHorizonPlanner {
                 for (k, target) in goal {
                     let cur = sim.get(k).copied().unwrap_or(0.0);
                     let next_val = cur + blend * (target - cur);
-                    dist_before += (cur - target).abs();
-                    dist_after += (next_val - target).abs();
+                    dist_before += libm::fabs(cur - target);
+                    dist_after += libm::fabs(next_val - target);
                     args.insert(k.clone(), next_val);
                     next_state.insert(k.clone(), next_val);
                 }

@@ -149,7 +149,7 @@ impl ExpertAggregator {
     pub fn update_ips(&mut self, expert: usize, probabilities: [f64; 4], reward: f64) {
         if expert >= 4
             || !probabilities.iter().all(|p| p.is_finite() && *p > 0.0)
-            || (probabilities.iter().sum::<f64>() - 1.0).abs() > 1.0e-6
+            || libm::fabs(probabilities.iter().sum::<f64>() - 1.0) > 1.0e-6
         {
             return;
         }
@@ -445,7 +445,7 @@ impl ResidentController {
             self.residual_slope =
                 (0.8 * self.residual_slope + 0.2 * (target_delta - error_delta)).clamp(-0.5, 0.5);
             self.model_confidence =
-                (1.0 - (self.residual_slope - target_delta).abs()).clamp(0.0, 1.0);
+                (1.0 - libm::fabs(self.residual_slope - target_delta)).clamp(0.0, 1.0);
         } else {
             self.model_confidence = 1.0;
         }
@@ -620,8 +620,8 @@ impl ResidentController {
     pub fn predicted_residual(&self, error: f64, alpha: f64, expert: usize) -> f64 {
         let disturbance = match expert {
             1 => 0.0,
-            2 => self.residual_control_gain.abs(),
-            3 => 0.35 * self.residual_control_gain.abs(),
+            2 => libm::fabs(self.residual_control_gain),
+            3 => 0.35 * libm::fabs(self.residual_control_gain),
             _ => return f64::INFINITY,
         };
         if !error.is_finite() {
@@ -629,7 +629,7 @@ impl ResidentController {
         }
         let lambda = self.dayan_relaxation.clamp(0.01, 1.0);
         let innovation =
-            (self.residual_slope.abs() + (self.ema_error - error).abs()).clamp(0.0, 1.0);
+            (libm::fabs(self.residual_slope) + libm::fabs(self.ema_error - error)).clamp(0.0, 1.0);
         let disturbance_term = 0.2 * lambda * innovation + alpha.clamp(0.0, 1.0) * disturbance;
         let predicted = (1.0 - lambda) * self.residual + disturbance_term;
         if predicted.is_finite() {
@@ -653,7 +653,7 @@ impl ResidentController {
         }
         let lambda = self.dayan_relaxation.clamp(0.01, 1.0);
         self.dayan_state =
-            (1.0 - lambda) * self.dayan_state + lambda * (target - self.residual_ema).abs();
+            (1.0 - lambda) * self.dayan_state + lambda * libm::fabs(target - self.residual_ema);
         self.dayan_state = self.dayan_state.clamp(0.0, 1.0);
         self.residual = self.dayan_state;
         self.residual_ema = target;
