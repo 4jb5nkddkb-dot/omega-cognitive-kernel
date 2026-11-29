@@ -323,8 +323,7 @@ impl L2MetaLayer {
                     && self.commit_cooldown_remaining == 0
                     && !self.defensive_mode
                     && self.controller.model_confidence >= self.commit_threshold.clamp(0.0, 1.0);
-                if allowed || (self.enabled && !self.defensive_mode && spectral_out.regime_detected)
-                {
+                if allowed {
                     self.pending_policy = crate::types::L2Policy {
                         prior: if selected == 2 && self.spectral_control_enabled {
                             self.spectral_gate.explore_prior(&spectral_out)
@@ -532,6 +531,8 @@ impl Default for L2MetaLayer {
 #[cfg(test)]
 mod tests {
     use super::{control, L2MetaLayer};
+    use crate::l1::spectral::L1SpectralReflector;
+    use crate::l2::spectral_gate::{L2CognitiveGate, L2Config};
     use crate::types::{L2Policy, RuleEffect, SystemState};
     use alloc::collections::BTreeMap;
 
@@ -781,5 +782,57 @@ mod tests {
         assert!(result.dwell_steps >= 1);
         assert!(!result.modulation_committed);
         assert!(result.effect_nudge.is_none());
+    }
+
+    #[test]
+    fn spectral_regime_does_not_bypass_combined_commit_safety_gates() {
+        let mut layer = L2MetaLayer::new();
+        layer.enabled = true;
+        layer.commit_threshold = 0.90;
+
+        let mut config = L2Config::with_window(8);
+        config.history_discount_enabled = true;
+        config.control_enabled = true;
+        layer.spectral_gate = L2CognitiveGate::new(config);
+        layer.spectral_reflector = L1SpectralReflector::new(8, 1e-4, 1);
+        layer.configure_spectral_control(true);
+        let _ = layer
+            .spectral_gate
+            .step(&layer.spectral_reflector, &[0.0; 8]);
+        // The step adds one more 1.0 sample, yielding the same four-point
+        // upward regime shift used by the spectral-gate regression test.
+        layer.spectral_history = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+
+        layer.controller.gate_state = control::L2GateState::Active;
+        layer.controller.trust.alpha = 0.5;
+        layer.controller.model_confidence = 0.0;
+        layer.controller.residual_control_gain = 10.0;
+        layer.controller.ema_error = 0.0;
+        layer.commit_cooldown_remaining = 2;
+
+        let state = SystemState {
+            avg_prediction_error: 0.0,
+            ..SystemState::default()
+        };
+        let result = layer
+            .step(
+                &state,
+                BTreeMap::new(),
+                BTreeMap::new(),
+                &RuleEffect::default(),
+            )
+            .expect("L2 step");
+
+        assert!(
+            result
+                .spectral_output
+                .as_ref()
+                .is_some_and(|output| output.regime_detected),
+            "test must exercise the regime-detected path"
+        );
+        assert!(result.lyapunov_veto, "the predicted instability must veto");
+        assert!(!result.modulation_committed);
+        assert!(!layer.pending_policy.committed);
+        assert_eq!(layer.commit_cooldown_remaining, 1);
     }
 }
