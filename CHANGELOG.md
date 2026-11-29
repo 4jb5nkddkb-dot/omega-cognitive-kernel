@@ -1,6 +1,8 @@
 # Changelog
 
 ## [Unreleased]
+### Persistence / safety
+- Bound audit-log, trajectory-replay, and snapshot input reads (64 MiB files, 1 MiB JSONL lines, and one million records/collection entries) and fail closed when limits are exceeded. Ordinary existing records and snapshot schemas remain unchanged.
 
 ### Rust API compatibility
 - Replace public `hashbrown::HashMap` exposure with `alloc::collections::BTreeMap`, including adapter contracts and public runtime, persistence, and L2 map fields. This is a Rust source-level type change for integrators; serialized snapshot fields and schema version remain unchanged.

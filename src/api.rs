@@ -444,7 +444,21 @@ pub fn replay_trajectory_file(path: &Path, tail_n: usize) -> Result<TrajectoryRe
             path.display()
         )));
     }
-    let data = fs::read_to_string(path).map_err(|e| OmegaError::Persist(e.to_string()))?;
+    const MAX_TRACE_BYTES: u64 = 64 * 1024 * 1024;
+    const MAX_TRACE_LINE_BYTES: usize = 1024 * 1024;
+    const MAX_TRACE_ROWS: usize = 1_000_000;
+    let mut file = fs::File::open(path).map_err(|e| OmegaError::Persist(e.to_string()))?;
+    let mut data = String::new();
+    std::io::Read::read_to_string(
+        &mut std::io::Read::take(std::io::Read::by_ref(&mut file), MAX_TRACE_BYTES + 1),
+        &mut data,
+    )
+    .map_err(|e| OmegaError::Persist(e.to_string()))?;
+    if data.len() as u64 > MAX_TRACE_BYTES {
+        return Err(OmegaError::Persist(format!(
+            "trajectory replay byte limit exceeded: maximum {MAX_TRACE_BYTES} bytes"
+        )));
+    }
     let mut rows = 0usize;
     let mut patches = 0usize;
     let mut first_avg_err = None;
@@ -453,6 +467,16 @@ pub fn replay_trajectory_file(path: &Path, tail_n: usize) -> Result<TrajectoryRe
     let mut tail_buf: Vec<TrajectoryReplayRow> = Vec::new();
 
     for line in data.lines().filter(|l| !l.trim().is_empty()) {
+        if line.len() > MAX_TRACE_LINE_BYTES {
+            return Err(OmegaError::Persist(format!(
+                "trajectory replay line exceeds {MAX_TRACE_LINE_BYTES} byte limit"
+            )));
+        }
+        if rows >= MAX_TRACE_ROWS {
+            return Err(OmegaError::Persist(format!(
+                "trajectory replay row count exceeds {MAX_TRACE_ROWS} limit"
+            )));
+        }
         let v: serde_json::Value =
             serde_json::from_str(line).map_err(|e| OmegaError::Persist(e.to_string()))?;
         rows += 1;
@@ -2689,6 +2713,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn replay_trajectory_rejects_oversized_line() {
+        let path = temp_dir().join(format!("omega-traj-long-{}.jsonl", crate::new_uuid()));
+        std::fs::write(&path, vec![b'x'; 1024 * 1024 + 1]).unwrap();
+        let err = replay_trajectory_file(&path, 1).unwrap_err().to_string();
+        assert!(err.contains("trajectory replay line exceeds"), "{err}");
+        let _ = std::fs::remove_file(path);
+    }
     #[test]
     fn replay_trajectory_file_works() {
         let path = temp_dir().join(format!("omega-traj-{}.jsonl", crate::new_uuid()));

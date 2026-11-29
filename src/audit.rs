@@ -14,6 +14,13 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+/// Maximum bytes retained while reading one audit log.
+pub const MAX_AUDIT_READ_BYTES: u64 = 64 * 1024 * 1024;
+/// Maximum serialized JSONL record size (excluding its newline).
+pub const MAX_AUDIT_LINE_BYTES: usize = 1024 * 1024;
+/// Maximum records returned by a single audit read.
+pub const MAX_AUDIT_EVENTS: usize = 1_000_000;
+
 /// Public event stream for integrators (same shape as [`AuditEvent`]).
 pub type KernelEvent = AuditEvent;
 
@@ -349,14 +356,34 @@ impl AuditLog {
         if !self.path.exists() {
             return Ok(vec![]);
         }
-        let data =
-            fs::read_to_string(&self.path).map_err(|e| OmegaError::Persist(e.to_string()))?;
+        let mut file =
+            fs::File::open(&self.path).map_err(|e| OmegaError::Persist(e.to_string()))?;
+        let mut data = String::new();
+        Read::by_ref(&mut file)
+            .take(MAX_AUDIT_READ_BYTES + 1)
+            .read_to_string(&mut data)
+            .map_err(|e| OmegaError::Persist(e.to_string()))?;
+        if data.len() as u64 > MAX_AUDIT_READ_BYTES {
+            return Err(OmegaError::Persist(format!(
+                "audit log read limit exceeded: maximum {MAX_AUDIT_READ_BYTES} bytes"
+            )));
+        }
         let mut rows = Vec::new();
         let mut offset = 0u64;
         for (index, line) in data.split_inclusive('\n').enumerate() {
             let line_number = index + 1;
             let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.len() > MAX_AUDIT_LINE_BYTES {
+                return Err(OmegaError::Persist(format!(
+                    "audit line {line_number} exceeds {MAX_AUDIT_LINE_BYTES} byte limit"
+                )));
+            }
             if !trimmed.trim().is_empty() {
+                if rows.len() >= MAX_AUDIT_EVENTS {
+                    return Err(OmegaError::Persist(format!(
+                        "audit event count exceeds {MAX_AUDIT_EVENTS} limit"
+                    )));
+                }
                 let record = serde_json::from_str(trimmed)
                     .map_err(|error| self.malformed_record(line_number, offset, error))?;
                 rows.push(record);
@@ -394,14 +421,28 @@ impl AuditLog {
         }
         f.seek(SeekFrom::Start(offset))
             .map_err(|e| OmegaError::Persist(e.to_string()))?;
+        let remaining = MAX_AUDIT_READ_BYTES.saturating_add(1);
         let mut buf = String::new();
-        f.read_to_string(&mut buf)
+        Read::by_ref(&mut f)
+            .take(remaining)
+            .read_to_string(&mut buf)
             .map_err(|e| OmegaError::Persist(e.to_string()))?;
+        if buf.len() as u64 > MAX_AUDIT_READ_BYTES {
+            return Err(OmegaError::Persist(format!(
+                "audit poll read limit exceeded: maximum {MAX_AUDIT_READ_BYTES} bytes"
+            )));
+        }
 
         let mut rows = Vec::new();
         let mut consumed = 0usize;
         for (index, line) in buf.split_inclusive('\n').enumerate() {
             let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.len() > MAX_AUDIT_LINE_BYTES {
+                return Err(OmegaError::Persist(format!(
+                    "audit line {} exceeds {MAX_AUDIT_LINE_BYTES} byte limit",
+                    index + 1
+                )));
+            }
             if trimmed.is_empty() {
                 consumed += line.len();
                 continue;
@@ -409,6 +450,11 @@ impl AuditLog {
             // Incomplete last line (no newline yet) — wait for more bytes.
             if !line.ends_with('\n') {
                 break;
+            }
+            if rows.len() >= MAX_AUDIT_EVENTS {
+                return Err(OmegaError::Persist(format!(
+                    "audit event count exceeds {MAX_AUDIT_EVENTS} limit"
+                )));
             }
             let record = serde_json::from_str::<AuditRecord>(trimmed).map_err(|error| {
                 self.malformed_record(index + 1, offset + consumed as u64, error)
@@ -557,6 +603,17 @@ mod tests {
         remove_audit_file(&path);
     }
 
+    #[test]
+    fn read_all_rejects_oversized_line() {
+        let path = temp_dir().join(format!("omega-audit-long-{}.jsonl", crate::new_uuid()));
+        fs::write(&path, vec![b'x'; MAX_AUDIT_LINE_BYTES + 1]).unwrap();
+        let err = AuditLog { path: path.clone() }
+            .read_all()
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("audit line 1 exceeds"), "{err}");
+        remove_audit_file(&path);
+    }
     #[test]
     fn malformed_records_are_not_silently_dropped() {
         let path = temp_dir().join(format!("omega-corrupt-{}.jsonl", crate::new_uuid()));
