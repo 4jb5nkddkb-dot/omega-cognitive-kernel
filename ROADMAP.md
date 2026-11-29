@@ -262,16 +262,34 @@ Clear all remaining P0 architectural and SemVer blockers before freezing `v1.0.0
 ### Goal
 Continue 0.x API polishing: encapsulate remaining public `Kernel` fields, tighten crate-level public surface and feature boundaries, and complete documentation and trait audits.
 
-### Planned Phases
-- [ ] **Phase 1 — `Kernel` Encapsulation & Replay Forward Compatibility (`src/api.rs`):** Encapsulate the remaining 7 `pub` fields on `Kernel` behind accessor methods, implement `Debug` for `Kernel`, and add `#[non_exhaustive]` to `TrajectoryReplaySummary` and `TrajectoryReplayRow`.
-- [ ] **Phase 2 — Public Surface & Feature Boundary Tightening (`src/lib.rs`, `Cargo.toml`):** Remove public exposure of `chrono::DateTime` from `now_utc()` in `src/lib.rs`, evaluate narrowing internal `pub mod` surface area, and clarify `[features]` boundaries in `Cargo.toml`.
-- [ ] **Phase 3 — Documentation & Trait Audit:** Enable `missing_docs` auditing, add `doc_cfg` annotations and runnable doctests, and audit `Debug`, `Error`, `Send`, and `Sync` implementations across public types.
+## Planned Phases
+- [x] **Phase 1 — `Kernel` Encapsulation & Replay Forward Compatibility (`src/api.rs`):** Encapsulate the remaining 7 `pub` fields on `Kernel` behind accessor methods, implement `Debug` for `Kernel`, and add `#[non_exhaustive]` to `TrajectoryReplaySummary` and `TrajectoryReplayRow`. (#169, #170, #176)
+- [x] **Phase 2 — Public Surface & Feature Boundary Tightening (`src/lib.rs`, `Cargo.toml`):** Remove public exposure of `chrono::DateTime` from `now_utc()` in `src/lib.rs`, evaluate narrowing internal `pub mod` surface area, and clarify `[features]` boundaries in `Cargo.toml`. (#171, #172)
+- [x] **Phase 3 — Documentation & Trait Audit:** Enable `missing_docs` auditing, add `doc_cfg` annotations and runnable doctests, and audit `Debug`, `Error`, `Send`, and `Sync` implementations across public types. (#182)
+- [x]  **Phase 4 — Extended Delivery (Benchmarks, SQLite, Python Typing & Hardening):** Add Criterion microbenchmarks (`benches/core_bench.rs`) and complete non-test `unwrap()`/`expect()` audit (#180); add optional `sqlite` feature with `SqliteStateStore` (#181); add Python PEP 561 type stubs and in-memory mode (#183); complete security and numerical hardening across SSRF guards, L2 gating, non-finite values, step saturation, audit shim clamping, and Python 3.10+ checks (#173–#179).
 
 ### Exit Criteria
 - `Kernel` exposes accessors instead of raw `pub` fields, implements `Debug`, and replay summary/row types carry `#[non_exhaustive]`.
 - `now_utc()` no longer leaks `chrono::DateTime` in the public API, internal module visibility is tightened, and `[features]` boundaries are documented.
 - `missing_docs` passes with runnable doctests, `doc_cfg` is configured, and public types satisfy `Debug` / `Error` / `Send` / `Sync` audits.
-  
+
+## v0.13.0 — Production Ergonomics, Observability & Ecosystem Polish
+
+**Prerequisite:** `v0.12.0` 0.x API encapsulation, surface tightening, docs audit, and extended hardening complete on `main`.
+
+### Goal
+Continue 0.x production-readiness polishing across structured observability, multi-session/async ergonomics, and fuzzing/regression compatibility verification.
+
+### Planned Phases
+- [ ] **Phase 1 — Structured Observability & Diagnostics:** Standardize structured `tracing` spans and events across L0/L1/L2/orchestrator/persist, add read-only metrics snapshot export (such as `Kernel::metrics_snapshot()` for Prometheus/OpenTelemetry integration), and strengthen correlation IDs across audit and telemetry records.
+- [ ] **Phase 2 — Multi-Session & Async Ergonomics:** Provide an async persistence bridge for `StateStore`, expand `SqliteStateStore` concurrent multi-session, WAL contention, and crash-recovery tests, and improve Python context management (`with ClosedLoopSession`) and async integration ergonomics.
+- [ ] **Phase 3 — Fuzzing, Property Testing & Compatibility Matrix:** Expand property-based and fuzz testing for untrusted inputs (`PolicySchema` JSON, `WeightsPayload`, `KernelSnapshot` v6, `AuditLog` replay, `http_get` SSRF boundaries), add `core_bench` performance regression baseline checks to CI, and verify end-to-end upgrade compatibility from `v0.10.0` snapshots.
+
+### Exit Criteria
+- Structured `tracing` spans/events and `Kernel::metrics_snapshot()` expose correlated diagnostics across L0/L1/L2, orchestrator, and persistence.
+- `StateStore` async bridging, `SqliteStateStore` WAL/crash-recovery tests, and Python `with ClosedLoopSession` context management pass CI cleanly.
+- Fuzzing/property suites, `core_bench` CI regression checks, and `v0.10.0` snapshot upgrade compatibility pass without regressions.
+
 ## Cross-cutting backlog
 
 | Area | Next useful increment | Success signal |
