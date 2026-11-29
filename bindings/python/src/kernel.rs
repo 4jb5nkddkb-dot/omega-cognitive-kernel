@@ -349,7 +349,8 @@ impl ClosedLoopSession {
             cfg = cfg.with_policy_schema(schema);
         }
         let mut kernel = match state_path {
-            Some(path) => omega_cognitive_kernel::Kernel::with_state_path(path),
+            Some(path) => omega_cognitive_kernel::Kernel::open(Some(path))
+                .map_err(|e| PyValueError::new_err(e.to_string()))?,
             None => omega_cognitive_kernel::Kernel::new(),
         };
         kernel.apply_config(&cfg);
