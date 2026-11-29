@@ -3116,8 +3116,8 @@ where
                             PatchDirection::IncreaseOnError => 1.0,
                             PatchDirection::DecreaseOnError => -1.0,
                         };
-                        let new_val =
-                            (old_val + sign * spec.max_step * excess * damping).clamp(spec.min, spec.max);
+                        let new_val = (old_val + sign * spec.max_step * excess * damping)
+                            .clamp(spec.min, spec.max);
                         next_params.insert(spec.name.clone(), new_val);
                         updates.push(ParamPatch {
                             name: spec.name.clone(),

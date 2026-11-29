@@ -1,6 +1,6 @@
 use omega_cognitive_kernel::api::{
-    l2_step_damping, run_closed_loop_matrix_benchmark, ClosedLoopKernel, ClosedLoopSession, DefaultKernel,
-    ExternalOutcome, LoopBenchmarkScenario, StepTelemetry,
+    l2_step_damping, run_closed_loop_matrix_benchmark, ClosedLoopKernel, ClosedLoopSession,
+    DefaultKernel, ExternalOutcome, LoopBenchmarkScenario, StepTelemetry,
 };
 use omega_cognitive_kernel::audit::AuditLog;
 use omega_cognitive_kernel::checkpoint::CheckpointStore;
@@ -683,4 +683,3 @@ fn l2_step_damping_scales_conservatively_within_bounds() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
-
