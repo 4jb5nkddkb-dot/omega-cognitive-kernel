@@ -53,7 +53,7 @@ jobs:
             -e PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 \
             -v "${{ github.workspace }}":/io \
             -w /io/bindings/python \
-            ghcr.io/pyo3/maturin:latest \
+            ghcr.io/pyo3/maturin:v1.9.4 \
             build --release --locked --interpreter python${{ matrix.python-version }} --compatibility manylinux2014 --out wheelhouse
       - name: Verify wheel Python and ABI tags
         run: python scripts/check-python-wheel-tags.py --python-version "${{ matrix.python-version }}" bindings/python/wheelhouse
@@ -84,7 +84,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install maturin
-        run: python -m pip install maturin
+        run: python -m pip install maturin==1.9.4
       - name: Build Windows wheel
         working-directory: bindings/python
         shell: bash
@@ -122,7 +122,7 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install maturin
-        run: python -m pip install maturin
+        run: python -m pip install maturin==1.9.4
       - name: Build macOS wheel (universal2)
         working-directory: bindings/python
         shell: bash
@@ -148,11 +148,26 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - name: Install maturin
-        run: python -m pip install maturin
-      - name: Build sdist
-        working-directory: bindings/python
-        run: maturin sdist --out wheelhouse
+      - name: Build sdist twice from a clean source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_dir="${RUNNER_TEMP}/omega-sdist-source"
+          mkdir -p "$source_dir" bindings/python/sdist-first bindings/python/sdist-second
+          git archive --format=tar "$GITHUB_SHA" | tar -xf - -C "$source_dir"
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct "$GITHUB_SHA")"
+          python -m pip install maturin==1.9.4
+          (
+            cd "$source_dir/bindings/python"
+            maturin sdist --out "${GITHUB_WORKSPACE}/bindings/python/sdist-first"
+            maturin sdist --out "${GITHUB_WORKSPACE}/bindings/python/sdist-second"
+          )
+          first="$(find bindings/python/sdist-first -maxdepth 1 -name '*.tar.gz' -print -quit)"
+          second="$(find bindings/python/sdist-second -maxdepth 1 -name '*.tar.gz' -print -quit)"
+          test -n "$first" && test -n "$second"
+          cmp "$first" "$second"
+          mkdir -p bindings/python/wheelhouse
+          cp "$first" bindings/python/wheelhouse/
       - name: Upload sdist
         uses: actions/upload-artifact@v7
         with:
@@ -203,13 +218,42 @@ jobs:
       - name: Test the installed extension
         run: python -m pytest
 
+  test-sdist:
+    name: Test source distribution (Python ${{ matrix.python-version }})
+    needs: build-sdist
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Download source distribution
+        uses: actions/download-artifact@v8
+        with:
+          name: sdist
+          path: dist
+      - name: Install pinned build and test tooling
+        run: python -m pip install maturin==1.9.4 pytest
+      - name: Install from source distribution
+        env:
+          PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
+        run: python -m pip install --no-build-isolation dist/*.tar.gz
+      - name: Test the installed extension
+        run: python -m pytest
+
   # -------------------------------------------------------------------------
   # Stage 3: publish only after every wheel has passed its install-and-test
   # gate. Uses Trusted Publishing (OIDC); no stored API token.
   # -------------------------------------------------------------------------
   publish:
     name: Publish to PyPI
-    needs: [test-wheels, build-sdist]
+    needs: [test-wheels, test-sdist]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release

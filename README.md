@@ -84,7 +84,7 @@ python -m pip install omega-cognitive-kernel
 
 The Python bindings support CPython 3.10–3.15; each version is included in the CI and release wheel matrices. The package minimum remains Python 3.10.
 
-The local binding module exposes `Kernel`, `ClosedLoopSession`, `AuditLog`, and `CheckpointStore` through PyO3. See [`bindings/python/README.md`](bindings/python/README.md) for development and testing instructions
+The local binding module exposes `Kernel`, `ClosedLoopSession`, `AuditLog`, and `CheckpointStore` through PyO3. See [`bindings/python/PYTHON_README.md`](bindings/python/PYTHON_README.md) for development and testing instructions
 
 ### Choosing a closed-loop preset
 

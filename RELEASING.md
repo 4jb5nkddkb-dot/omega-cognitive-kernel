@@ -44,7 +44,7 @@ Confirm before tagging:
 - [ ] **Commands, paths & API**: CLI subcommands (`src/main.rs`), `.omega/` persistence layout (`src/persist.rs`), configuration defaults (`src/config.rs`), and Rust API snippets in `README.md` match current code.
 - [ ] **Runnable/compilable examples**: `README.md` Rust snippets and `examples/` compile cleanly (`cargo test --doc` / `cargo check --examples`).
 - [ ] **CHANGELOG sync**: `CHANGELOG.md` moves `[Unreleased]` items into `## [X.Y.Z]` with the release date before tagging.
-- [ ] **PyPI & Python metadata sync**: `bindings/python/README.md` (PyPI long description source) and `pyproject.toml` / `bindings/python/pyproject.toml` metadata/versions are consistent with `vX.Y.Z`.
+- [ ] **PyPI & Python metadata sync**: `bindings/python/PYTHON_README.md` (PyPI long description source) and `pyproject.toml` / `bindings/python/pyproject.toml` metadata/versions are consistent with `vX.Y.Z`.
 ## Cut a release (GitHub)
 
 Preferred: trigger **Release** workflow (`workflow_dispatch`) on `main` after version bump + docs.
@@ -114,9 +114,11 @@ It is split into three gated stages:
 1. **Build** — Linux (manylinux2014 via Docker), Windows, macOS (universal2) wheels
    for CPython 3.10–3.15, plus an sdist.
 2. **Test** — each built wheel is downloaded, installed, and `pytest`-tested on its
-   native platform and Python version. A wheel that fails to install or pass tests
-   blocks publication.
-3. **Publish** — `pypa/gh-action-pypi-publish` uploads all wheels + sdist via
+   native platform and Python version. The sdist is built twice from a clean Git source
+   archive with a fixed `SOURCE_DATE_EPOCH`; byte-for-byte comparison must pass. The
+   resulting sdist is then installed (building its wheel from the archive) and tested
+   on CPython 3.10–3.15. Any failure blocks publication.
+3. **Publish** — `pypa/gh-action-pypi-publish` uploads all wheels + the tested sdist via
    **Trusted Publishing (OIDC)**, gated on the `release` environment.
 
 ### One-time Trusted Publisher setup
@@ -141,5 +143,8 @@ overwritten; bump the version instead.
 
 The Python `requires-python` metadata remains `>=3.10`; the standard CI Python job,
 the native-wheel workflow, and the PyPI build/test matrices cover CPython 3.10–3.15.
+Release workflows pin maturin to `1.9.4` (including the matching manylinux image tag)
+to avoid floating tool/container versions; update these pins deliberately and re-run
+workflow validation and all release artifact tests.
 Confirm these matrices are green on `main` before cutting a `v*` tag. Adding newer
 supported interpreters does not require raising the Python 3.10 minimum.
