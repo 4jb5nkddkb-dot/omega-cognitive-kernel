@@ -551,8 +551,10 @@ impl StateStore for MemoryStateStore {
 
 /// SQLite-backed [`StateStore`] for applications that enable the `sqlite` feature.
 ///
-/// The database stores one schema-versioned snapshot. File-backed stores use WAL
-/// mode, a five-second busy timeout, and transactional snapshot replacement.
+/// The feature links to system SQLite (not a bundled copy) and requires SQLite
+/// 3.54.0 or newer. Both constructors reject older linked versions before opening
+/// or creating a database. File-backed stores use WAL mode, a five-second busy
+/// timeout, and transactional snapshot replacement.
 #[cfg(feature = "sqlite")]
 #[derive(Debug)]
 pub struct SqliteStateStore {
@@ -560,9 +562,47 @@ pub struct SqliteStateStore {
 }
 
 #[cfg(feature = "sqlite")]
+const MIN_SQLITE_VERSION_NUMBER: i32 = 3_054_000;
+
+#[cfg(feature = "sqlite")]
+fn validate_sqlite_version_number(version_number: i32, version: &str) -> Result<()> {
+    if version_number < MIN_SQLITE_VERSION_NUMBER {
+        return Err(OmegaError::Persist(format!(
+            "SqliteStateStore requires system SQLite 3.54.0 or newer; linked SQLite is {version} ({version_number})"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+fn ensure_supported_sqlite_version() -> Result<()> {
+    validate_sqlite_version_number(rusqlite::version_number(), rusqlite::version())
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod sqlite_version_tests {
+    use super::validate_sqlite_version_number;
+
+    #[test]
+    fn rejects_vulnerable_sqlite_versions() {
+        let error = validate_sqlite_version_number(3_053_999, "3.53.999")
+            .expect_err("SQLite before 3.54.0 must be rejected");
+        assert!(error.to_string().contains("SQLite 3.54.0 or newer"));
+        assert!(error.to_string().contains("3.53.999"));
+    }
+
+    #[test]
+    fn accepts_the_minimum_patched_sqlite_version() {
+        validate_sqlite_version_number(3_054_000, "3.54.0")
+            .expect("SQLite 3.54.0 is the minimum supported version");
+    }
+}
+
+#[cfg(feature = "sqlite")]
 impl SqliteStateStore {
     /// Open or create a file-backed SQLite state database.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        ensure_supported_sqlite_version()?;
         let path = path.as_ref();
         if let Some(parent) = path
             .parent()
@@ -591,6 +631,7 @@ impl SqliteStateStore {
 
     /// Create an ephemeral, in-memory SQLite state database.
     pub fn open_in_memory() -> Result<Self> {
+        ensure_supported_sqlite_version()?;
         let connection = rusqlite::Connection::open_in_memory()
             .map_err(|error| sqlite_persist_error("open in-memory SQLite state database", error))?;
         Self::from_connection(connection, false)

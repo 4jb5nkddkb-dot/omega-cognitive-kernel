@@ -27,6 +27,7 @@ The default feature set is `std`, `ureq`, and `toml`. These features cover the s
 | Feature | Role and boundary |
 | --- | --- |
 | `std` | Enables standard-library support and the host-facing APIs for persistence, configuration, audit, and the product `Kernel`. With `default-features = false`, the crate is `no_std` and keeps its core types and algorithms available through `alloc`; `UtcTimestamp::now()` then returns the Unix epoch because there is no system clock. |
+| `sqlite` | Adds the optional `SqliteStateStore` and links to system SQLite rather than bundling it. The linked library must be SQLite 3.54.0 or newer; this feature does not affect `no_std` builds. |
 | `toml` | Adds the TOML parser. The file-based `config_toml` module requires both `std` and `toml`; this feature is included by default. |
 | `ureq` | Adds the synchronous HTTP transport used by the built-in HTTP adapters and tool gate. It is included by default and is independent of the async `reqwest` path. |
 | `wasm` | Enables `getrandom`'s JavaScript backend for browser-style `wasm32-unknown-unknown` targets. It is a target integration switch, not a replacement for `std` and not a guarantee that every optional dependency supports every WASM target. |
@@ -59,6 +60,13 @@ fn main() -> omega_cognitive_kernel::Result<()> {
 
 For optional SQLite persistence, enable the `sqlite` feature and pass the store
 to `Kernel::open_with_store`:
+
+This feature requires the system SQLite development library and headers at
+build time. Ensure the library found by `pkg-config`, vcpkg, or your platform's
+linker configuration is version 3.54.0 or newer; otherwise, both store
+constructors return an error before opening or creating a database. If the
+library is not discoverable automatically, set `SQLITE3_LIB_DIR` and
+`SQLITE3_INCLUDE_DIR` for the build.
 
 ```toml
 omega-cognitive-kernel = { path = "/path/to/omega-cognitive-kernel", features = ["sqlite"] }

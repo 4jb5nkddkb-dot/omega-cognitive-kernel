@@ -49,6 +49,44 @@ jobs:
       - name: Build release binary
         run: cargo build --locked --release --bin omega-kernel
 
+  sqlite-state-store:
+    name: SQLite state store (Rust 1.74, SQLite 3.54.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust 1.74 toolchain
+        uses: dtolnay/rust-toolchain@1.74.0
+
+      - name: Build system SQLite 3.54.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/sqlite-autoconf-3540000.tar.gz"
+          prefix="$RUNNER_TEMP/sqlite-3.54.0"
+          curl --fail --location --retry 3 \
+            https://www.sqlite.org/2026/sqlite-autoconf-3540000.tar.gz \
+            --output "$archive"
+          echo "134ec0802dda5795816e25d25872d20b312cb3973438c49b30bc40b7705ea9ed  $archive" \
+            | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/sqlite-build"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/sqlite-build"
+          cd "$RUNNER_TEMP/sqlite-build/sqlite-autoconf-3540000"
+          ./configure --prefix="$prefix" --disable-shared --enable-static
+          make -j"$(nproc)"
+          make install
+          test "$(PKG_CONFIG_PATH="$prefix/lib/pkgconfig" pkg-config --modversion sqlite3)" = "3.54.0"
+          echo "SQLITE3_LIB_DIR=$prefix/lib" >> "$GITHUB_ENV"
+          echo "SQLITE3_INCLUDE_DIR=$prefix/include" >> "$GITHUB_ENV"
+          echo "SQLITE3_STATIC=1" >> "$GITHUB_ENV"
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test SQLite feature and linked-library version guard
+        run: cargo test --locked --no-default-features --features sqlite --lib --test sqlite_state_store
+
   async:
     name: Async feature
     runs-on: ubuntu-latest

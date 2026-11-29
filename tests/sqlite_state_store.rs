@@ -24,6 +24,15 @@ fn remove_test_directory(directory: &Path) {
 }
 
 #[test]
+fn linked_system_sqlite_meets_the_security_minimum() {
+    let version_number = rusqlite::version_number();
+    assert!(
+        version_number >= 3_054_000,
+        "SQLite 3.54.0 or newer is required; linked version number is {version_number}"
+    );
+}
+
+#[test]
 fn file_store_integrates_kernel_restart_and_rolls_back_failed_write() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<SqliteStateStore>();

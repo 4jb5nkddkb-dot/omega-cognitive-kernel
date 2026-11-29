@@ -239,6 +239,8 @@ Given a state path such as `.omega/state.json`, the runtime stores:
 
 The current on-disk schema is version `6`. It persists total steps, biases, constraints, CAS metrics, cases, strategies, active modules, patch history, L1 safety state, UCB decision state, the resident L2 controller, bounded cache, Dayan residual, pending/applied policy snapshots, and a per-instance case-replay cursor. Older snapshots migrate forward with safe defaults; newer unsupported schema versions are rejected.
 
+The optional `sqlite` feature links to a system SQLite library instead of bundling SQLite. Building it requires the system SQLite development library and headers; the linked runtime must be version 3.54.0 or newer. `SqliteStateStore` checks the linked version before opening or creating a database and rejects older versions to avoid [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459).
+
 External closed-loop mode supports cross-process persistence (`ExternalLoopState`, compatible with `schema v6`), structured audit events (`ExternalStep`, `ExternalRollback`, `ExternalStepDuplicate`), and real `L2MetaLayer` engine bridging.
 State writes serialize to a same-directory temporary file, call `sync_all`, and atomically rename the file. Audit append, trajectory writes, and autosave failures are returned to the caller instead of being silently ignored. These failures do not roll back an external action that an executor already performed; custom executors need their own timeout, idempotency, and recovery policy.
 
