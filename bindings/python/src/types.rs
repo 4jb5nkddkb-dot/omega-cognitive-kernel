@@ -188,6 +188,24 @@ pub enum AuditEvent {
         score: f64,
         gain: f64,
     },
+    ExternalStep {
+        step_id: u64,
+        prediction_error: f64,
+        observed_risk: f64,
+        l1_gate: String,
+        keep_steady: bool,
+        patch_id: Option<String>,
+    },
+    ExternalRollback {
+        step_id: u64,
+        checkpoint_id: String,
+        consecutive_rollbacks: u32,
+        next_cooldown: u64,
+    },
+    ExternalStepDuplicate {
+        step_id: u64,
+        last_step_id: u64,
+    },
 }
 
 /// Audit record with timestamp
