@@ -3,15 +3,15 @@ use crate::prelude::*;
 
 use crate::error::Result;
 use crate::types::{Action, DecisionFeedback, Intent, L2DecisionRecord, Prediction, RuleEffect};
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 
 pub trait DecisionMaker {
     fn decide(
         &mut self,
         intent: &Intent,
         predictions: &[Prediction],
-        constraints: &HashMap<String, f64>,
-        memory_ctx: &HashMap<String, serde_json::Value>,
+        constraints: &BTreeMap<String, f64>,
+        memory_ctx: &BTreeMap<String, serde_json::Value>,
     ) -> Result<Vec<Action>>;
 
     /// Optional: observe reward for an arm (for bandit-style decision makers).
@@ -60,15 +60,15 @@ pub trait DecisionMaker {
 pub struct ConstrainedDecisionMaker;
 
 impl ConstrainedDecisionMaker {
-    fn effect_from_ctx(memory_ctx: &HashMap<String, serde_json::Value>) -> RuleEffect {
+    fn effect_from_ctx(memory_ctx: &BTreeMap<String, serde_json::Value>) -> RuleEffect {
         memory_ctx
             .get("cognitive_effect")
             .and_then(|v| serde_json::from_value::<RuleEffect>(v.clone()).ok())
             .unwrap_or_default()
     }
 
-    fn strategy_weights(memory_ctx: &HashMap<String, serde_json::Value>) -> HashMap<String, f64> {
-        let mut out = HashMap::new();
+    fn strategy_weights(memory_ctx: &BTreeMap<String, serde_json::Value>) -> BTreeMap<String, f64> {
+        let mut out = BTreeMap::new();
         if let Some(arr) = memory_ctx.get("strategies").and_then(|v| v.as_array()) {
             for s in arr {
                 if let (Some(name), Some(w)) = (
@@ -84,8 +84,8 @@ impl ConstrainedDecisionMaker {
 
     /// Map L2 meta-biases (self_ref, coherence, explore_preference, …)
     /// onto concrete action score deltas.
-    fn l2_action_deltas(biases: &HashMap<String, f64>) -> HashMap<&'static str, f64> {
-        let mut d = HashMap::new();
+    fn l2_action_deltas(biases: &BTreeMap<String, f64>) -> BTreeMap<&'static str, f64> {
+        let mut d = BTreeMap::new();
         let explore_pref = biases.get("explore_preference").copied().unwrap_or(0.0);
         let self_ref = biases.get("self_ref").copied().unwrap_or(0.0);
         let coherence = biases.get("coherence").copied().unwrap_or(0.0);
@@ -114,8 +114,8 @@ impl DecisionMaker for ConstrainedDecisionMaker {
         &mut self,
         intent: &Intent,
         predictions: &[Prediction],
-        constraints: &HashMap<String, f64>,
-        memory_ctx: &HashMap<String, serde_json::Value>,
+        constraints: &BTreeMap<String, f64>,
+        memory_ctx: &BTreeMap<String, serde_json::Value>,
     ) -> Result<Vec<Action>> {
         let effect = Self::effect_from_ctx(memory_ctx);
         let strat = Self::strategy_weights(memory_ctx);
@@ -171,7 +171,7 @@ impl DecisionMaker for ConstrainedDecisionMaker {
             }
         }
 
-        let mut params = HashMap::new();
+        let mut params = BTreeMap::new();
         params.insert(
             "goal".into(),
             serde_json::Value::String(intent.goal.clone()),
@@ -218,8 +218,8 @@ mod tests {
         }
     }
 
-    fn ctx_default() -> HashMap<String, serde_json::Value> {
-        let mut ctx = HashMap::new();
+    fn ctx_default() -> BTreeMap<String, serde_json::Value> {
+        let mut ctx = BTreeMap::new();
         ctx.insert(
             "cognitive_effect".into(),
             serde_json::to_value(RuleEffect::default()).unwrap(),
@@ -233,9 +233,9 @@ mod tests {
         let intent = Intent {
             goal: "t".into(),
             priority: 1.0,
-            bias_from_memory: HashMap::new(),
+            bias_from_memory: BTreeMap::new(),
         };
-        let mut constraints = HashMap::new();
+        let mut constraints = BTreeMap::new();
         constraints.insert("max_risk".into(), 0.25);
         let actions = dm
             .decide(&intent, &[pred(0.4)], &constraints, &ctx_default())
@@ -246,14 +246,14 @@ mod tests {
     #[test]
     fn l2_explore_preference_bias_boosts_explore() {
         let mut dm = ConstrainedDecisionMaker;
-        let mut biases = HashMap::new();
+        let mut biases = BTreeMap::new();
         biases.insert("explore_preference".into(), 1.5);
         let intent = Intent {
             goal: "t".into(),
             priority: 1.0,
             bias_from_memory: biases,
         };
-        let constraints = HashMap::new();
+        let constraints = BTreeMap::new();
         let actions = dm
             .decide(&intent, &[pred(0.3)], &constraints, &ctx_default())
             .unwrap();
@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn l2_self_ref_bias_boosts_stabilize() {
         let mut dm = ConstrainedDecisionMaker;
-        let mut biases = HashMap::new();
+        let mut biases = BTreeMap::new();
         biases.insert("self_ref".into(), 2.0);
         biases.insert("coherence".into(), 1.5);
         let intent = Intent {
@@ -271,7 +271,7 @@ mod tests {
             priority: 1.0,
             bias_from_memory: biases,
         };
-        let constraints = HashMap::new();
+        let constraints = BTreeMap::new();
         let actions = dm
             .decide(&intent, &[pred(0.3)], &constraints, &ctx_default())
             .unwrap();

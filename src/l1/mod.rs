@@ -14,7 +14,7 @@ use crate::error::Result;
 use crate::memory::MemoryFacade;
 use crate::types::{CognitivePatch, Trajectory};
 use abstractor::{Abstraction, Abstractor};
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 use learner::Learner;
 use patch::PatchContext;
 use reflector::{build_patch_context, Reflector};
@@ -87,7 +87,7 @@ impl L1CognitiveLayer {
             });
         }
 
-        let mut strategy_weights = HashMap::new();
+        let mut strategy_weights = BTreeMap::new();
         for s in memory.strategy.retrieve("", 16) {
             strategy_weights.insert(s.name, s.weight);
         }
@@ -212,7 +212,7 @@ mod tests {
             actions: vec![],
             outcomes: vec![],
             prediction_errors: vec![0.8],
-            meta: HashMap::new(),
+            meta: BTreeMap::new(),
         };
         let abstraction = Abstraction {
             summary: "test".into(),
@@ -220,7 +220,7 @@ mod tests {
             error_variance: 0.2,
             action_count: 0,
             success_rate: 0.1,
-            action_dist: HashMap::new(),
+            action_dist: BTreeMap::new(),
         };
         let (_, report) = layer
             .dry_run_patch(&trajectory, &abstraction, &PatchContext::default())
@@ -242,7 +242,7 @@ mod tests {
             actions: vec![],
             outcomes: vec![],
             prediction_errors: vec![0.8],
-            meta: HashMap::new(),
+            meta: BTreeMap::new(),
         };
         let mut memory = MemoryFacade::default();
         let res = l1

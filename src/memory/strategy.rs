@@ -2,7 +2,7 @@
 use crate::prelude::*;
 
 use crate::types::Trajectory;
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,7 +30,7 @@ pub struct StrategyStats {
 
 #[derive(Debug, Default)]
 pub struct StrategyMemory {
-    strategies: HashMap<String, Strategy>,
+    strategies: BTreeMap<String, Strategy>,
 }
 
 impl StrategyMemory {
@@ -164,11 +164,11 @@ impl StrategyMemory {
         v.into_iter().take(k).collect()
     }
 
-    pub fn snapshot(&self) -> HashMap<String, Strategy> {
+    pub fn snapshot(&self) -> BTreeMap<String, Strategy> {
         self.strategies.clone()
     }
 
-    pub fn restore(strategies: HashMap<String, Strategy>) -> Self {
+    pub fn restore(strategies: BTreeMap<String, Strategy>) -> Self {
         Self { strategies }
     }
 }
@@ -177,7 +177,7 @@ impl StrategyMemory {
 mod tests {
     use super::*;
     use crate::types::{Action, Trajectory};
-    use hashbrown::HashMap;
+    use alloc::collections::BTreeMap;
 
     fn traj_with_action(name: &str, low_error: bool) -> Trajectory {
         Trajectory {
@@ -185,12 +185,12 @@ mod tests {
             predictions: vec![],
             actions: vec![Action {
                 name: name.into(),
-                params: HashMap::new(),
+                params: BTreeMap::new(),
                 constraints_checked: true,
             }],
             outcomes: vec![],
             prediction_errors: if low_error { vec![0.1] } else { vec![0.8] },
-            meta: HashMap::new(),
+            meta: BTreeMap::new(),
         }
     }
 

@@ -154,6 +154,10 @@ Stable design contracts are the bounded `RuleEffect` surface, independent L1/L2 
 - Internal dashboard/workspace structures.
 - Benchmark outcomes before reproducible evidence establishes a benefit.
 
+### Public map types
+
+Public Rust fields and adapter signatures that expose string-keyed maps use `alloc::collections::BTreeMap`; `hashbrown` remains an internal implementation detail and is not part of the public API. Map iteration is key-ordered. Replacing a `hashbrown::HashMap` in an application therefore requires changing the affected field or adapter type to `BTreeMap`. The serialized snapshot field names and values are unchanged, so this API migration does not require a state-schema version bump.
+
 ## Body bus, hybrid prediction, weights, and safety primitives
 
 - **`BodyBus` (`src/body/mod.rs`)**: `no_std` sensor and actuator channel (`ChannelKind`, `BodyPacket`) that enforces `write_authorized = false` by default so embodiment telemetry and actuator traffic remain decoupled from unauthorized kernel state mutation.

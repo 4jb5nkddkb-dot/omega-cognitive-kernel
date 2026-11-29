@@ -12,11 +12,11 @@
 //! ```
 
 #[cfg(feature = "ureq")]
-use hashbrown::HashMap;
-#[cfg(feature = "ureq")]
 use omega_cognitive_kernel::types::Action;
 #[cfg(feature = "ureq")]
 use omega_cognitive_kernel::{AuditLog, AuditSummary, Executor, Result, ToolGateExecutor};
+#[cfg(feature = "ureq")]
+use std::collections::BTreeMap;
 #[cfg(feature = "ureq")]
 use std::env::temp_dir;
 #[cfg(feature = "ureq")]
@@ -26,7 +26,7 @@ use std::path::PathBuf;
 fn tool(name: &str) -> Action {
     Action {
         name: name.into(),
-        params: HashMap::new(),
+        params: BTreeMap::new(),
         constraints_checked: true,
     }
 }

@@ -5,7 +5,7 @@ use crate::error::Result;
 use crate::l1::abstractor::Abstraction;
 use crate::l1::patch::{PatchContext, PatchGenerator};
 use crate::types::{CognitivePatch, Trajectory};
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 
 pub struct Reflector {
     pub error_threshold: f64,
@@ -63,7 +63,7 @@ impl Reflector {
 /// Build a PatchContext from memory-style maps (used by L1).
 pub fn build_patch_context(
     recent_mean_error: f64,
-    strategy_weights: HashMap<String, f64>,
+    strategy_weights: BTreeMap<String, f64>,
     recent_errors: &[f64],
 ) -> PatchContext {
     let high_error_streak = recent_errors
@@ -84,7 +84,7 @@ mod tests {
     use super::*;
     use crate::l1::abstractor::Abstraction;
     use crate::types::Trajectory;
-    use hashbrown::HashMap;
+    use alloc::collections::BTreeMap;
 
     fn abs(mean: f64, var: f64, success: f64) -> Abstraction {
         Abstraction {
@@ -93,7 +93,7 @@ mod tests {
             error_variance: var,
             action_count: 3,
             success_rate: success,
-            action_dist: HashMap::new(),
+            action_dist: BTreeMap::new(),
         }
     }
 
@@ -104,7 +104,7 @@ mod tests {
             actions: vec![],
             outcomes: vec![],
             prediction_errors: vec![0.5],
-            meta: HashMap::new(),
+            meta: BTreeMap::new(),
         }
     }
 

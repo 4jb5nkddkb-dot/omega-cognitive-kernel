@@ -149,6 +149,31 @@ omega-kernel status --json    # machine-readable
 
 Localhost HTTP demo: `cargo run --example audit_http_shim` → `GET /status`.
 
+### Public map types (v0.11.0 Phase 2)
+
+Public Rust fields and adapter method signatures that accept or return string-keyed maps use `BTreeMap` from `alloc`. When migrating an adapter from a `hashbrown::HashMap` signature, change the signature and the map values you pass to it to `std::collections::BTreeMap`:
+
+```rust
+use std::collections::BTreeMap;
+use omega_cognitive_kernel::l0::predictor::Predictor;
+
+struct MyPredictor;
+
+impl Predictor for MyPredictor {
+    fn predict(
+        &self,
+        observations: &[omega_cognitive_kernel::types::Observation],
+        memory_ctx: &BTreeMap<String, serde_json::Value>,
+    ) -> omega_cognitive_kernel::Result<Vec<omega_cognitive_kernel::types::Prediction>> {
+        // Build predictions from observations and memory_ctx.
+        let _ = (observations, memory_ctx);
+        Ok(Vec::new())
+    }
+}
+```
+
+The map keys iterate in sorted order. Snapshot field names and values remain the same, so existing state files do not need a schema migration.
+
 ---
 
 ## 6. Operator strategy weight nudge

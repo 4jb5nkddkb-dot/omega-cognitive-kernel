@@ -9,9 +9,9 @@ pub mod weights;
 
 use crate::error::Result;
 use crate::types::{RuleEffect, Trajectory};
+use alloc::collections::BTreeMap;
 use cas::CasState;
 use case::CaseMemory;
-use hashbrown::HashMap;
 use strategy::StrategyMemory;
 
 pub use weights::{
@@ -33,8 +33,8 @@ impl MemoryFacade {
         Self::default()
     }
 
-    pub fn retrieve(&self, query: &str, k: usize) -> Result<HashMap<String, serde_json::Value>> {
-        let mut ctx = HashMap::new();
+    pub fn retrieve(&self, query: &str, k: usize) -> Result<BTreeMap<String, serde_json::Value>> {
+        let mut ctx = BTreeMap::new();
         let cases = self.case.retrieve(query, k);
         let strategies = self.strategy.retrieve(query, k);
         ctx.insert(
@@ -76,17 +76,17 @@ impl MemoryFacade {
 mod tests {
     use super::*;
     use crate::types::{Action, Trajectory};
-    use hashbrown::HashMap;
+    use alloc::collections::BTreeMap;
 
     fn sample_traj() -> Trajectory {
-        let mut meta = HashMap::new();
+        let mut meta = BTreeMap::new();
         meta.insert("goal".into(), serde_json::json!("test"));
         Trajectory {
             observations: vec![],
             predictions: vec![],
             actions: vec![Action {
                 name: "observe".into(),
-                params: HashMap::new(),
+                params: BTreeMap::new(),
                 constraints_checked: true,
             }],
             outcomes: vec![],

@@ -43,10 +43,10 @@ impl MetaMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hashbrown::HashMap;
+    use alloc::collections::BTreeMap;
 
     fn state(err: f64, has_base: bool, has_rules: bool) -> SystemState {
-        let mut active = HashMap::new();
+        let mut active = BTreeMap::new();
         if has_rules {
             active.insert("cognitive_rules".into(), "fn x() {}".into());
         }

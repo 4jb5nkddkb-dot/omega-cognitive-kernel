@@ -3,7 +3,7 @@ use crate::prelude::*;
 
 use crate::l2::fixed_point::FixedPointResult;
 use crate::types::RuleEffect;
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 
 pub struct MetaModulator;
 
@@ -11,9 +11,9 @@ impl MetaModulator {
     pub fn apply(
         &self,
         fp: &FixedPointResult,
-        mut biases: HashMap<String, f64>,
-        mut constraints: HashMap<String, f64>,
-    ) -> (HashMap<String, f64>, HashMap<String, f64>) {
+        mut biases: BTreeMap<String, f64>,
+        mut constraints: BTreeMap<String, f64>,
+    ) -> (BTreeMap<String, f64>, BTreeMap<String, f64>) {
         for (k, v) in &fp.modulation.bias_delta {
             *biases.entry(k.clone()).or_insert(0.0) += *v;
         }
@@ -28,9 +28,9 @@ impl MetaModulator {
         &self,
         fp: &FixedPointResult,
         gain: f64,
-        mut biases: HashMap<String, f64>,
-        mut constraints: HashMap<String, f64>,
-    ) -> (HashMap<String, f64>, HashMap<String, f64>) {
+        mut biases: BTreeMap<String, f64>,
+        mut constraints: BTreeMap<String, f64>,
+    ) -> (BTreeMap<String, f64>, BTreeMap<String, f64>) {
         let gain = gain.clamp(0.0, 1.0);
         for (k, v) in &fp.modulation.bias_delta {
             *biases.entry(k.clone()).or_insert(0.0) += *v * gain;
@@ -78,10 +78,10 @@ mod tests {
             aligned: true,
             alignment_score: 0.9,
             score: 0.9,
-            breakdown: HashMap::new(),
+            breakdown: BTreeMap::new(),
             modulation: Modulation {
-                bias_delta: HashMap::new(),
-                constraint_delta: HashMap::new(),
+                bias_delta: BTreeMap::new(),
+                constraint_delta: BTreeMap::new(),
                 explore_bonus_delta: 5.0, // way out of bounds
                 risk_tolerance_delta: -2.0,
             },

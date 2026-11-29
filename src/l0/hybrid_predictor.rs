@@ -7,7 +7,6 @@ use core::cell::RefCell;
 use crate::error::Result;
 use crate::l0::predictor::Predictor;
 use crate::types::{Observation, Prediction, RuleEffect};
-use hashbrown::HashMap;
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
     a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
@@ -297,7 +296,7 @@ impl Predictor for HybridWorldPredictor {
     fn predict(
         &self,
         observations: &[Observation],
-        memory_ctx: &HashMap<String, serde_json::Value>,
+        memory_ctx: &BTreeMap<String, serde_json::Value>,
     ) -> Result<Vec<Prediction>> {
         let mut obs_vec = BTreeMap::new();
         for (idx, obs) in observations.iter().enumerate() {
@@ -376,7 +375,7 @@ mod tests {
         };
         let obs = vec![item];
         let preds = predictor
-            .predict(&obs, &HashMap::new())
+            .predict(&obs, &BTreeMap::new())
             .expect("predict ok");
         assert_eq!(preds.len(), 1);
         assert!((0.05..=0.95).contains(&preds[0].uncertainty));

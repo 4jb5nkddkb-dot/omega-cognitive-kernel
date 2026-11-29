@@ -26,7 +26,7 @@ use crate::error::Result;
 use crate::l1::learner::Learner;
 use crate::memory::MemoryFacade;
 use crate::types::*;
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 
 pub struct L0WorldLayer<O, P, D, E>
 where
@@ -54,7 +54,7 @@ where
     pub fn step(
         &mut self,
         intent: &Intent,
-        constraints: &HashMap<String, f64>,
+        constraints: &BTreeMap<String, f64>,
     ) -> Result<Trajectory> {
         self.step_with_executor_hooks(intent, constraints, || Ok(()), || Ok(()))
     }
@@ -62,7 +62,7 @@ where
     pub(crate) fn step_with_executor_hooks<Before, After>(
         &mut self,
         intent: &Intent,
-        constraints: &HashMap<String, f64>,
+        constraints: &BTreeMap<String, f64>,
         mut before_executor: Before,
         mut after_executor_success: After,
     ) -> Result<Trajectory>
@@ -81,7 +81,7 @@ where
         after_executor_success()?;
         let errors = self.compute_errors(&predictions, &actions);
 
-        let mut meta = HashMap::new();
+        let mut meta = BTreeMap::new();
         meta.insert(
             "goal".into(),
             serde_json::Value::String(intent.goal.clone()),

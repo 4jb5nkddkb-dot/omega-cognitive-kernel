@@ -41,7 +41,7 @@ impl Learner {
 mod tests {
     use super::*;
     use crate::types::{Action, Trajectory};
-    use hashbrown::HashMap;
+    use alloc::collections::BTreeMap;
 
     fn traj(name: &str) -> Trajectory {
         Trajectory {
@@ -49,12 +49,12 @@ mod tests {
             predictions: vec![],
             actions: vec![Action {
                 name: name.into(),
-                params: HashMap::new(),
+                params: BTreeMap::new(),
                 constraints_checked: true,
             }],
             outcomes: vec![],
             prediction_errors: vec![0.2],
-            meta: HashMap::new(),
+            meta: BTreeMap::new(),
         }
     }
 

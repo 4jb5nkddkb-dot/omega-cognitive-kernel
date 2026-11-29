@@ -3,7 +3,7 @@ use crate::prelude::*;
 
 use crate::error::Result;
 use crate::types::SystemState;
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -12,14 +12,14 @@ pub struct FixedPointResult {
     pub aligned: bool,
     pub alignment_score: f64,
     pub score: f64,
-    pub breakdown: HashMap<String, f64>,
+    pub breakdown: BTreeMap<String, f64>,
     pub modulation: Modulation,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Modulation {
-    pub bias_delta: HashMap<String, f64>,
-    pub constraint_delta: HashMap<String, f64>,
+    pub bias_delta: BTreeMap<String, f64>,
+    pub constraint_delta: BTreeMap<String, f64>,
     /// Soft nudge to RuleEffect.explore_bonus (will be sanitized after merge).
     pub explore_bonus_delta: f64,
     /// Soft nudge to RuleEffect.risk_tolerance (will be sanitized after merge).
@@ -90,11 +90,11 @@ impl OmegaDayanFixedPoint {
         &self,
         omega: &str,
         dayan: Option<&str>,
-        active_code: &HashMap<String, String>,
+        active_code: &BTreeMap<String, String>,
         avg_error: f64,
         total_steps: u64,
         signals: ScoreSignals,
-    ) -> (f64, f64, HashMap<String, f64>) {
+    ) -> (f64, f64, BTreeMap<String, f64>) {
         let mut alignment = 0.30;
 
         let omega_l = omega.to_lowercase();
@@ -147,7 +147,7 @@ impl OmegaDayanFixedPoint {
         let stability = signals.stability_score.clamp(0.0, 1.0);
         let score =
             (alignment * 0.45 + reward * 0.30 + error * 0.15 + stability * 0.10).clamp(0.0, 1.0);
-        let mut breakdown = HashMap::new();
+        let mut breakdown = BTreeMap::new();
         breakdown.insert("alignment".into(), alignment * 0.45);
         breakdown.insert("reward_change".into(), reward * 0.30);
         breakdown.insert("error_change".into(), error * 0.15);
@@ -161,7 +161,7 @@ impl OmegaDayanFixedPoint {
 mod tests {
     use super::*;
     use crate::types::SystemState;
-    use hashbrown::HashMap;
+    use alloc::collections::BTreeMap;
 
     fn state(
         omega: &str,
@@ -170,7 +170,7 @@ mod tests {
         err: f64,
         steps: u64,
     ) -> SystemState {
-        let mut active = HashMap::new();
+        let mut active = BTreeMap::new();
         if has_rules {
             active.insert(
                 "cognitive_rules".into(),

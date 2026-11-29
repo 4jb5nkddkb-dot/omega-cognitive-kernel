@@ -287,7 +287,7 @@ fn save_snapshot_without_overwrite(snapshot: &KernelSnapshot, path: &Path) -> Re
 mod tests {
     use super::*;
     use crate::types::RuleEffect;
-    use hashbrown::HashMap;
+    use alloc::collections::BTreeMap;
     use std::env::temp_dir;
 
     #[test]
@@ -300,16 +300,16 @@ mod tests {
         let snap = KernelSnapshot {
             version: 1,
             total_steps: 3,
-            biases: HashMap::new(),
-            constraints: HashMap::new(),
+            biases: BTreeMap::new(),
+            constraints: BTreeMap::new(),
             cas_total_steps: 3,
             cas_avg_prediction_error: 0.4,
             cas_adaptation_score: 0.6,
             cognitive_effect: RuleEffect::default(),
             cases: vec![],
             case_capacity: 256,
-            strategies: HashMap::new(),
-            active_modules: HashMap::new(),
+            strategies: BTreeMap::new(),
+            active_modules: BTreeMap::new(),
             patch_history: vec![],
             ..KernelSnapshot::default()
         };

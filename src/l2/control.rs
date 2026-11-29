@@ -2,7 +2,7 @@
 use crate::l2::meta_cache;
 #[allow(unused_imports)]
 use crate::prelude::*;
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub const EXPERT_NAMES: [&str; 4] = ["KEEP_L0", "STABILIZE", "EXPLORE", "OBSERVE"];
@@ -577,9 +577,9 @@ impl ResidentController {
         self.best_residual = self.best_residual.min(self.residual);
         self.residual
     }
-    pub fn expert_weights(&self) -> HashMap<String, f64> {
+    pub fn expert_weights(&self) -> BTreeMap<String, f64> {
         let p = self.experts.probabilities();
-        let mut result = HashMap::new();
+        let mut result = BTreeMap::new();
         for (name, probability) in EXPERT_NAMES.iter().zip(p) {
             result.insert((*name).into(), probability);
         }

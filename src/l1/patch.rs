@@ -2,7 +2,7 @@
 use crate::prelude::*;
 
 use crate::types::{CognitivePatch, RuleEffect, Trajectory};
-use hashbrown::HashMap;
+use alloc::collections::BTreeMap;
 
 /// Optional context the generator can use to make more targeted effects.
 #[derive(Debug, Clone, Default)]
@@ -10,7 +10,7 @@ pub struct PatchContext {
     /// Recent mean prediction error (from case / cas).
     pub recent_mean_error: f64,
     /// Strategy weights (name → weight).
-    pub strategy_weights: HashMap<String, f64>,
+    pub strategy_weights: BTreeMap<String, f64>,
     /// How many recent cases had high error.
     pub high_error_streak: u32,
 }
@@ -41,7 +41,7 @@ impl PatchGenerator {
             0.78
         };
 
-        let mut action_preference = HashMap::new();
+        let mut action_preference = BTreeMap::new();
 
         let (explore_bonus, risk_tolerance) = if high_error {
             // Prefer stabilize / observe; discourage pure explore.
@@ -68,8 +68,8 @@ impl PatchGenerator {
             }
         };
 
-        // Match max_by's last-maximum behavior with a lexical name tie-break;
-        // iteration over a randomized HashMap must not choose a different arm.
+        // Match max_by's last-maximum behavior with an explicit lexical tie-break so
+        // equal strategy weights always select the same name.
         if let Some((name, w)) = ctx.strategy_weights.iter().max_by(|a, b| {
             a.1.partial_cmp(b.1)
                 .unwrap_or(core::cmp::Ordering::Equal)
