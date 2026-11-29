@@ -111,5 +111,6 @@ fn event_kind(ev: &AuditEvent) -> &'static str {
         AuditEvent::ExternalStep { .. } => "external_step",
         AuditEvent::ExternalRollback { .. } => "external_rollback",
         AuditEvent::ExternalStepDuplicate { .. } => "external_step_duplicate",
+        _ => "other",
     }
 }
