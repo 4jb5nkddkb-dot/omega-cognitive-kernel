@@ -31,6 +31,7 @@
 - Unified `ClosedLoopSession::Error` from `String` to `OmegaError` across core API, CLI, examples, and PyO3 bindings (`#148`).
 
 ### Fixed
+- Fail closed when external-loop audit or checkpoint persistence fails, and reject snapshot-only custom StateStore backends for external telemetry until they provide coherent audit/checkpoint persistence.
 - Loaded persisted disk state via `Kernel::open` instead of `Kernel::with_state_path` inside Python `ClosedLoopSession.from_preset` so cross-process restarts restore `ExternalLoopState` (`#148`).
 
  ## [0.9.0] - 2026-11-28
