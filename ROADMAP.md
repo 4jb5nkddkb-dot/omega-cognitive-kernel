@@ -237,7 +237,7 @@ Graduate the external control plane from single-scalar weight adjustments to a s
 ### Exit Criteria
 - Multi-parameter `PolicySchema` updates stay strictly within `[min, max]` and `max_step` under noisy/degraded stress tests and restore exact pre-patch parameters across process restarts.
 - All new `v0.10.0` public types avoid exposing `0.x` external crate types and use `OmegaError` for error reporting.
-## v0.11.0 — Pre-1.0 P0 Clearance & Pluggable Storage Wiring
+## v0.11.0 — Pluggable Storage Wiring & API Hardening
 
 **Prerequisite:** `v0.10.0` released with `PolicySchema`, `OmegaError` unification, and `StateStore` trait definitions.
 
@@ -245,33 +245,33 @@ Graduate the external control plane from single-scalar weight adjustments to a s
 Clear all remaining P0 architectural and SemVer blockers before freezing `v1.0.0`: remove `0.x` external crate exposure (`hashbrown`) from public Rust signatures, wire `StateStore` directly into `Kernel` / `ClosedLoopSession`, add `#[non_exhaustive]` forward-compatibility guards, and couple `L2` confidence into multi-parameter step sizing.
 
 ### Planned Phases
-- [ ] **Phase 1 — Wire `StateStore` into `Kernel` (`src/persist.rs`, `src/api.rs`, `tests/`):** Store `Box<dyn StateStore>` inside `Kernel` (defaulting to `FileStateStore`), add `Kernel::open_with_store(...)`, and route `Kernel::save()` / `ClosedLoopSession` persistence through the pluggable store so in-memory and future SQLite/Redis backends work natively.
+- [x] **Phase 1 — Wire `StateStore` into `Kernel` (`src/persist.rs`, `src/api.rs`, `tests/`):** Store `Box<dyn StateStore>` inside `Kernel` (defaulting to `FileStateStore`), add `Kernel::open_with_store(...)`, and route `Kernel::save()` / `ClosedLoopSession` persistence through the pluggable store so in-memory and future SQLite/Redis backends work natively. (#153)
 - [x] **Phase 2 — Eliminate Public `0.x` (`hashbrown`) Exposure (`src/api.rs`, `src/orchestrator.rs`, `src/persist.rs`, `src/l2/`):** Replace public `hashbrown::HashMap` exposure with `alloc::collections::BTreeMap`, including adapter traits and other public map fields; retain hash collections only in private implementation code. The external consumer compile regression is in [tests/public_btreemap_api.rs](tests/public_btreemap_api.rs); compatibility and migration guidance is in [CHANGELOG.md](CHANGELOG.md), [ARCHITECTURE.md](ARCHITECTURE.md), and [docs/INTEGRATING.md](docs/INTEGRATING.md). (#154)
-- [ ] **Phase 3 — Forward Compatibility & L2 Step Coupling (`src/audit.rs`, `src/api.rs`, `src/config.rs`):** Apply `#[non_exhaustive]` to evolving public enums and output structs (`AuditEvent`, `ControlDirective`, `L2PriorPayload`, `RulePatchPayload`, `LoopPreset`, `L1RuntimeGate`), scale `PolicySchema` step sizes with L2 stability (`alpha` / `lyapunov_potential`), and enable `missing_docs` auditing on public items.
+- [x] **Phase 3 — Forward Compatibility & L2 Step Coupling (`src/audit.rs`, `src/api.rs`, `src/config.rs`):** Apply `#[non_exhaustive]` to evolving public enums and output structs (`AuditEvent`, `ControlDirective`, `L2PriorPayload`, `RulePatchPayload`, `LoopPreset`, `L1RuntimeGate`), scale `PolicySchema` step sizes with L2 stability (`alpha` / `lyapunov_potential`), and enable `missing_docs` auditing on public items. (#155)
 
 ### Exit Criteria
 - Zero `0.x` third-party crate types (`hashbrown`) appear in public Rust API signatures.
 - `Kernel::open_with_store(Box::new(MemoryStateStore::new()))` passes full closed-loop and rollback tests with zero disk I/O.
 - Public evolving structs and enums carry `#[non_exhaustive]`, and all CI checks (`std`, `no_std`, `wasm`, `gui`, CPython 3.10–3.15) pass cleanly.
 
-## v1.0.0 — Public API Freeze, SemVer Stability & Multi-Registry Release
 
-**Prerequisite:** `v0.11.x` P0 clearance complete and field-tested with zero remaining SemVer or architectural blockers.
+## v0.12.0 — 0.x API Encapsulation, Surface Tightening & Docs Audit
+
+**Prerequisite:** `v0.11.0` pluggable storage wiring and API hardening complete on `main`.
 
 ### Goal
-Satisfy Rust ecosystem `1.0.0` SemVer stability commitments: zero `0.x` external crate exposure in public signatures, forward-compatible public structs/enums, idiomatic error and documentation coverage, and synchronized publishing across GitHub Releases, PyPI, and crates.io.
+Continue 0.x API polishing: encapsulate remaining public `Kernel` fields, tighten crate-level public surface and feature boundaries, and complete documentation and trait audits.
 
 ### Planned Phases
-- [ ] **Phase 1 — Eliminate `0.x` Dependency Exposure (`src/api.rs`, `src/orchestrator.rs`, `src/persist.rs`, `src/l2/`):** Replace `hashbrown::HashMap` in all public structs (`KernelStatus`, `OmegaOrchestrator`, `KernelSnapshot`, `L2Result`, `TrajectoryReplayRow`) with `alloc::collections::BTreeMap` or encapsulated accessors so `hashbrown` remains a private implementation detail.
-- [ ] **Phase 2 — Forward Compatibility & Encapsulation (`src/audit.rs`, `src/api.rs`, `src/config.rs`):** Apply `#[non_exhaustive]` to evolving public enums and output structs (`AuditEvent`, `ControlDirective`, `L2PriorPayload`, `RulePatchPayload`, `LoopPreset`, `L1RuntimeGate`), encapsulate internal `Kernel` fields behind accessors, and audit `unsafe` / panic contracts.
-- [ ] **Phase 3 — Rust API Guidelines & Docs Audit (`src/lib.rs`, `README.md`, `bindings/python/README.md`):** Audit public trait impls (`Debug`, `Error`, `Send`/`Sync`), enforce public item documentation (`missing_docs`) with runnable doc tests, and review feature-matrix maintenance boundaries.
-- [ ] **Phase 4 — `v1.0.0` Two-Step Alignment & Multi-Registry Release:** Execute the two-step pre-release alignment, run `Bump Release Version` (`1.0.0`), and verify live packages across GitHub Releases, PyPI, and crates.io.
+- [ ] **Phase 1 — `Kernel` Encapsulation & Replay Forward Compatibility (`src/api.rs`):** Encapsulate the remaining 7 `pub` fields on `Kernel` behind accessor methods, implement `Debug` for `Kernel`, and add `#[non_exhaustive]` to `TrajectoryReplaySummary` and `TrajectoryReplayRow`.
+- [ ] **Phase 2 — Public Surface & Feature Boundary Tightening (`src/lib.rs`, `Cargo.toml`):** Remove public exposure of `chrono::DateTime` from `now_utc()` in `src/lib.rs`, evaluate narrowing internal `pub mod` surface area, and clarify `[features]` boundaries in `Cargo.toml`.
+- [ ] **Phase 3 — Documentation & Trait Audit:** Enable `missing_docs` auditing, add `doc_cfg` annotations and runnable doctests, and audit `Debug`, `Error`, `Send`, and `Sync` implementations across public types.
 
 ### Exit Criteria
-- Zero `0.x` third-party crate types appear in the public Rust API surface (`cargo public-api` / manual audit).
-- Public enums and extensible structs carry `#[non_exhaustive]` to support additive `1.x` minor releases without SemVer breaks.
-- Full CI (`std`, `no_std`, `wasm`, `gui`, CPython 3.10–3.15, doc tests) passes, and `v1.0.0` is verified live on GitHub Releases, PyPI, and crates.io.
-
+- `Kernel` exposes accessors instead of raw `pub` fields, implements `Debug`, and replay summary/row types carry `#[non_exhaustive]`.
+- `now_utc()` no longer leaks `chrono::DateTime` in the public API, internal module visibility is tightened, and `[features]` boundaries are documented.
+- `missing_docs` passes with runnable doctests, `doc_cfg` is configured, and public types satisfy `Debug` / `Error` / `Send` / `Sync` audits.
+  
 ## Cross-cutting backlog
 
 | Area | Next useful increment | Success signal |
