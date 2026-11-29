@@ -10,8 +10,12 @@ use crate::types::{CognitivePatch, MetaMetrics, RuleEffect};
 use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use std::fs;
+#[cfg(feature = "async")]
+use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "async")]
+use std::pin::Pin;
 
 /// Constant defining default state path.
 pub const DEFAULT_STATE_PATH: &str = ".omega/state.json";
@@ -486,6 +490,98 @@ impl<T: StateStore + ?Sized> StateStore for std::sync::Arc<T> {
     }
 }
 
+/// Boxed future returned by [`AsyncStateStore`] operations.
+#[cfg(feature = "async")]
+pub type AsyncStateStoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
+
+/// Asynchronous access to persisted kernel snapshots.
+///
+/// The boxed-future contract remains compatible with the core Rust 1.74 MSRV.
+/// Implementations should replace a snapshot atomically and return an error
+/// when a snapshot cannot be loaded or durably stored.
+#[cfg(feature = "async")]
+pub trait AsyncStateStore: Send + Sync {
+    /// Load the latest persisted snapshot, or `Ok(None)` when no state exists.
+    fn load_snapshot(&self) -> AsyncStateStoreFuture<'_, Option<KernelSnapshot>>;
+
+    /// Persist a snapshot atomically to the backing store.
+    fn save_snapshot<'a>(&'a self, snapshot: &'a KernelSnapshot) -> AsyncStateStoreFuture<'a, ()>;
+}
+
+/// Runs a synchronous [`StateStore`] on Tokio's blocking thread pool.
+///
+/// This adapter is useful for existing file and SQLite stores when called from
+/// an async application. Cancelling the returned future does not cancel a
+/// blocking operation that has already started; snapshot writes remain atomic
+/// and may complete after the caller stops awaiting them.
+#[cfg(feature = "async")]
+#[derive(Clone)]
+pub struct AsyncStateStoreAdapter {
+    store: std::sync::Arc<dyn StateStore>,
+}
+
+#[cfg(feature = "async")]
+impl AsyncStateStoreAdapter {
+    /// Wrap a synchronous store for asynchronous use.
+    pub fn new(store: impl StateStore + 'static) -> Self {
+        Self {
+            store: std::sync::Arc::new(store),
+        }
+    }
+
+    /// Wrap a shared synchronous store without allocating another store value.
+    pub fn from_shared(store: std::sync::Arc<dyn StateStore>) -> Self {
+        Self { store }
+    }
+}
+
+#[cfg(feature = "async")]
+impl core::fmt::Debug for AsyncStateStoreAdapter {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("AsyncStateStoreAdapter")
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "async")]
+impl AsyncStateStore for AsyncStateStoreAdapter {
+    fn load_snapshot(&self) -> AsyncStateStoreFuture<'_, Option<KernelSnapshot>> {
+        let store = std::sync::Arc::clone(&self.store);
+        Box::pin(async move {
+            let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
+                OmegaError::Persist(format!(
+                    "async state-store operation requires an active Tokio runtime: {error}"
+                ))
+            })?;
+            runtime
+                .spawn_blocking(move || store.load_snapshot())
+                .await
+                .map_err(|error| {
+                    OmegaError::Persist(format!("async state-store worker failed: {error}"))
+                })?
+        })
+    }
+
+    fn save_snapshot<'a>(&'a self, snapshot: &'a KernelSnapshot) -> AsyncStateStoreFuture<'a, ()> {
+        let store = std::sync::Arc::clone(&self.store);
+        Box::pin(async move {
+            let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
+                OmegaError::Persist(format!(
+                    "async state-store operation requires an active Tokio runtime: {error}"
+                ))
+            })?;
+            let snapshot = snapshot.clone();
+            runtime
+                .spawn_blocking(move || store.save_snapshot(&snapshot))
+                .await
+                .map_err(|error| {
+                    OmegaError::Persist(format!("async state-store worker failed: {error}"))
+                })?
+        })
+    }
+}
+
 /// Local filesystem implementation of [`StateStore`] backed by [`KernelSnapshot::save_to`].
 #[derive(Debug, Clone)]
 pub struct FileStateStore {
@@ -553,8 +649,8 @@ impl StateStore for MemoryStateStore {
 ///
 /// The feature links to system SQLite (not a bundled copy) and requires SQLite
 /// 3.54.0 or newer. Both constructors reject older linked versions before opening
-/// or creating a database. File-backed stores use WAL mode, a five-second busy
-/// timeout, and transactional snapshot replacement.
+/// or creating a database. File-backed stores use WAL mode, a configurable busy
+/// timeout (five seconds by default), and transactional snapshot replacement.
 #[cfg(feature = "sqlite")]
 #[derive(Debug)]
 pub struct SqliteStateStore {
@@ -563,6 +659,10 @@ pub struct SqliteStateStore {
 
 #[cfg(feature = "sqlite")]
 const MIN_SQLITE_VERSION_NUMBER: i32 = 3_054_000;
+
+/// Default SQLite lock wait before a busy operation returns an error.
+#[cfg(feature = "sqlite")]
+pub const DEFAULT_SQLITE_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[cfg(feature = "sqlite")]
 fn validate_sqlite_version_number(version_number: i32, version: &str) -> Result<()> {
@@ -602,6 +702,17 @@ mod sqlite_version_tests {
 impl SqliteStateStore {
     /// Open or create a file-backed SQLite state database.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_busy_timeout(path, DEFAULT_SQLITE_BUSY_TIMEOUT)
+    }
+
+    /// Open a file-backed database with an explicit SQLite lock wait duration.
+    ///
+    /// Pass [`std::time::Duration::ZERO`] to fail immediately on lock
+    /// contention. WAL mode remains enabled for file-backed databases.
+    pub fn open_with_busy_timeout(
+        path: impl AsRef<Path>,
+        busy_timeout: std::time::Duration,
+    ) -> Result<Self> {
         ensure_supported_sqlite_version()?;
         let path = path.as_ref();
         if let Some(parent) = path
@@ -626,20 +737,29 @@ impl SqliteStateStore {
         }
         let connection = rusqlite::Connection::open(path)
             .map_err(|error| sqlite_persist_error("open SQLite state database", error))?;
-        Self::from_connection(connection, true)
+        Self::from_connection(connection, true, busy_timeout)
     }
 
     /// Create an ephemeral, in-memory SQLite state database.
     pub fn open_in_memory() -> Result<Self> {
+        Self::open_in_memory_with_busy_timeout(DEFAULT_SQLITE_BUSY_TIMEOUT)
+    }
+
+    /// Create an in-memory database with an explicit SQLite lock wait duration.
+    pub fn open_in_memory_with_busy_timeout(busy_timeout: std::time::Duration) -> Result<Self> {
         ensure_supported_sqlite_version()?;
         let connection = rusqlite::Connection::open_in_memory()
             .map_err(|error| sqlite_persist_error("open in-memory SQLite state database", error))?;
-        Self::from_connection(connection, false)
+        Self::from_connection(connection, false, busy_timeout)
     }
 
-    fn from_connection(connection: rusqlite::Connection, use_wal: bool) -> Result<Self> {
+    fn from_connection(
+        connection: rusqlite::Connection,
+        use_wal: bool,
+        busy_timeout: std::time::Duration,
+    ) -> Result<Self> {
         connection
-            .busy_timeout(std::time::Duration::from_secs(5))
+            .busy_timeout(busy_timeout)
             .map_err(|error| sqlite_persist_error("configure SQLite busy timeout", error))?;
 
         if use_wal {
