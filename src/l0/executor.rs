@@ -66,11 +66,24 @@ impl<E> AsyncExecutorAdapter<E> {
         }
     }
 
-    pub fn into_inner(self) -> E {
+    /// Attempt to unwrap the inner executor without panicking.
+    ///
+    /// Returns `None` if another clone or in-flight task still holds the adapter.
+    pub fn try_into_inner(self) -> Option<E> {
         Arc::try_unwrap(self.inner)
             .ok()
             .and_then(|mutex| mutex.into_inner().ok())
             .and_then(Option::from)
+    }
+
+    /// Unwrap the inner executor.
+    ///
+    /// # Panics
+    ///
+    /// Panics if another clone or in-flight task still holds the adapter.
+    /// Prefer [`Self::try_into_inner`] when exclusive ownership is not guaranteed.
+    pub fn into_inner(self) -> E {
+        self.try_into_inner()
             .expect("AsyncExecutorAdapter is still in use")
     }
 }
