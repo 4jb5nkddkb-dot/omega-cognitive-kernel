@@ -418,6 +418,30 @@ impl ClosedLoopSession {
         })
     }
 
+    /// Return this session from a Python `with` statement.
+    pub fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// Persist session state when leaving a Python `with` statement.
+    ///
+    /// The state is saved even when the managed block raises; returning `false`
+    /// leaves the original exception unsuppressed when saving succeeds. A save
+    /// error is propagated and Python chains any block exception as its
+    /// `__context__`.
+    pub fn __exit__(
+        &mut self,
+        _exc_type: Option<&Bound<'_, PyAny>>,
+        _exc_value: Option<&Bound<'_, PyAny>>,
+        _traceback: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<bool> {
+        self.inner
+            .kernel
+            .save()
+            .map_err(PythonBindingError::Kernel)?;
+        Ok(false)
+    }
+
     pub fn switches_json(&self) -> pyo3::PyResult<String> {
         serde_json::to_string(&self.inner.switches())
             .map_err(|e| PyValueError::new_err(format!("serialize switches failed: {e}")))

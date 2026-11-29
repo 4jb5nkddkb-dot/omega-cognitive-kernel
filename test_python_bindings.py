@@ -302,6 +302,57 @@ def test_self_modify_flag_survives_restart(state_path):
     assert reopened.status().self_modify_enabled is True
 
 
+def test_closed_loop_session_context_manager_saves_on_exit(state_path):
+    session = ok.ClosedLoopSession.from_preset("deterministic", str(state_path))
+
+    with session as entered:
+        assert entered is session
+        directive = json.loads(entered.step_internal_json())
+        assert directive["step_id"] == 1
+
+    assert state_path.is_file()
+    assert ok.Kernel.open(str(state_path)).status().total_steps == 1
+
+
+def test_closed_loop_session_context_manager_saves_before_reraising_block_error(
+    state_path,
+):
+    with pytest.raises(RuntimeError, match="managed block failed"):
+        with ok.ClosedLoopSession.from_preset(
+            "deterministic", str(state_path)
+        ) as session:
+            directive = json.loads(session.step_internal_json())
+            assert directive["step_id"] == 1
+            # Internal steps do not persist this state; __exit__ must create it.
+            assert not state_path.exists()
+            raise RuntimeError("managed block failed")
+
+    assert state_path.is_file()
+    reopened = ok.Kernel.open(str(state_path))
+    assert reopened.status().total_steps == 1
+
+
+def test_closed_loop_session_context_manager_propagates_save_failures(state_path):
+    failed_save_path = state_path.parent / "failed-save-state"
+    session = ok.ClosedLoopSession.from_preset("deterministic", str(failed_save_path))
+
+    with pytest.raises(ValueError):
+        with session:
+            failed_save_path.mkdir()
+
+    failed_save_with_body_error = state_path.parent / "failed-save-with-body-error"
+    session = ok.ClosedLoopSession.from_preset(
+        "deterministic", str(failed_save_with_body_error)
+    )
+    with pytest.raises(ValueError) as save_error:
+        with session:
+            failed_save_with_body_error.mkdir()
+            raise RuntimeError("managed block failed")
+
+    assert isinstance(save_error.value.__context__, RuntimeError)
+    assert str(save_error.value.__context__) == "managed block failed"
+
+
 def test_closed_loop_session_presets_and_external_loop(state_path):
     expected = {
         "deterministic": {"l0": True, "l1": False, "l2": False},
