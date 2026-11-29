@@ -83,7 +83,7 @@ impl<E> AsyncExecutorAdapter<E> {
     /// Panics if another clone or in-flight task still holds the adapter.
     /// Prefer [`Self::try_into_inner`] when exclusive ownership is not guaranteed.
     pub fn into_inner(self) -> E {
-      self.try_into_inner()
+        self.try_into_inner()
             .expect("AsyncExecutorAdapter is still in use")
     }
 }
