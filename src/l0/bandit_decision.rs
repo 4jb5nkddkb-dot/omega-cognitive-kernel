@@ -81,6 +81,10 @@ impl BanditUcbDecisionMaker {
 
     pub fn restore(&mut self, snapshot: BanditUcbSnapshot) {
         let mut snapshot = snapshot;
+        if snapshot.means.iter().any(|mean| !mean.is_finite()) {
+            snapshot.means = [0.5, 0.5];
+            snapshot.safety_override = true;
+        }
         if snapshot.current_arm.is_some_and(|arm| arm >= 2) {
             snapshot.current_arm = None;
             snapshot.dwell_steps = 0;
@@ -177,12 +181,8 @@ impl BanditUcbDecisionMaker {
     }
 
     pub fn observe_with_feedback(&mut self, arm: usize, reward: f64, feedback: DecisionFeedback) {
-        if arm > 1 {
+        if arm > 1 || !reward.is_finite() || !feedback.error_delta.is_finite() {
             return;
-        }
-        if self.state.current_arm.is_none() {
-            self.state.current_arm = Some(arm);
-            self.state.dwell_steps = 1;
         }
         let switch_cost = self
             .state
@@ -196,6 +196,13 @@ impl BanditUcbDecisionMaker {
             - 0.25 * feedback.error_delta
             - self.state.config.rollback_penalty * rollback as f64
             - switch_cost;
+        if !adjusted.is_finite() {
+            return;
+        }
+        if self.state.current_arm.is_none() {
+            self.state.current_arm = Some(arm);
+            self.state.dwell_steps = 1;
+        }
         let n = self.state.counts[arm];
         let discount = self.state.discount_factor.clamp(0.01, 1.0);
         self.state.means[arm] = if discount < 1.0 {
@@ -556,6 +563,47 @@ mod tests {
             ..dm.snapshot()
         });
         assert_eq!(decision(&mut dm).selected_arm, 0);
+    }
+
+    #[test]
+    fn non_finite_reward_and_error_delta_leave_state_unchanged() {
+        let mut dm = configured();
+        let before = serde_json::to_value(dm.snapshot()).unwrap();
+        let invalid_values = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+
+        for value in invalid_values {
+            dm.observe(0, value);
+            dm.observe_with_feedback(
+                0,
+                0.75,
+                DecisionFeedback {
+                    error_delta: value,
+                    ..DecisionFeedback::default()
+                },
+            );
+        }
+
+        assert_eq!(serde_json::to_value(dm.snapshot()).unwrap(), before);
+        assert!(dm.snapshot().means.iter().all(|mean| mean.is_finite()));
+    }
+
+    #[test]
+    fn non_finite_restored_means_are_replaced_with_safe_defaults() {
+        for invalid_mean in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut dm = configured();
+            dm.restore(BanditUcbSnapshot {
+                means: [0.1, invalid_mean],
+                counts: [2, 3],
+                total: 5,
+                ..BanditUcbSnapshot::default()
+            });
+
+            let restored = dm.snapshot();
+            assert_eq!(restored.means, [0.5, 0.5]);
+            assert!(restored.safety_override);
+            assert!(restored.means.iter().all(|mean| mean.is_finite()));
+            assert!(serde_json::to_value(restored).is_ok());
+        }
     }
 
     #[test]

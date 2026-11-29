@@ -154,7 +154,7 @@ impl DashboardApp {
         }
         kernel.set_autosave(true);
         kernel.set_dump_trajectory(true);
-        kernel.inner_mut().l1.self_modify_enabled = false;
+        kernel.set_l1_self_modify_enabled(false);
 
         let slot = WorkspaceSlot {
             label: "default".into(),
@@ -183,12 +183,12 @@ impl DashboardApp {
     }
 
     fn refresh_flags_from_kernel(&mut self) {
-        self.self_modify = self.kernel.inner().l1.self_modify_enabled;
+        self.self_modify = self.kernel.l1_self_modify_enabled();
         self.dump_trajectory = self.kernel.dump_trajectory();
     }
 
     fn apply_flags_to_kernel(&mut self) {
-        self.kernel.inner_mut().l1.self_modify_enabled = self.self_modify;
+        self.kernel.set_l1_self_modify_enabled(self.self_modify);
         self.kernel.set_dump_trajectory(self.dump_trajectory);
     }
 
@@ -268,7 +268,7 @@ impl DashboardApp {
             let mut k = Kernel::with_state_path(&path);
             k.set_autosave(true);
             k.set_dump_trajectory(self.dump_trajectory);
-            k.inner_mut().l1.self_modify_enabled = self.self_modify;
+            k.set_l1_self_modify_enabled(self.self_modify);
             let _ = k.save();
             self.kernel = k;
             self.remember_workspace(path.clone(), None);
