@@ -19,6 +19,7 @@ pub type KernelEvent = AuditEvent;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum AuditEvent {
     Step {
         step: u64,
