@@ -302,6 +302,27 @@ def test_self_modify_flag_survives_restart(state_path):
     assert reopened.status().self_modify_enabled is True
 
 
+def test_closed_loop_session_context_manager_saves_on_exit(state_path):
+    session = ok.ClosedLoopSession.from_preset("deterministic", str(state_path))
+
+    with session as entered:
+        assert entered is session
+        directive = json.loads(entered.step_internal_json())
+        assert directive["step_id"] == 1
+
+    assert state_path.is_file()
+    assert ok.Kernel.open(str(state_path)).status().total_steps == 1
+
+
+def test_closed_loop_session_context_manager_does_not_suppress_errors(state_path):
+    with pytest.raises(RuntimeError, match="managed block failed"):
+        with ok.ClosedLoopSession.from_preset("deterministic", str(state_path)):
+            raise RuntimeError("managed block failed")
+
+    assert state_path.is_file()
+    assert ok.Kernel.open(str(state_path)).status().total_steps == 0
+
+
 def test_closed_loop_session_presets_and_external_loop(state_path):
     expected = {
         "deterministic": {"l0": True, "l1": False, "l2": False},

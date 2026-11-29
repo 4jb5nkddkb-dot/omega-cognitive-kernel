@@ -38,9 +38,11 @@ kernel.save()
 import json
 import omega_cognitive_kernel_python as ok
 
-session = ok.ClosedLoopSession.from_preset("control_plane", "/tmp/omega.json")
-directive = json.loads(session.step_external_json(1, 0.55, 0.20))
+with ok.ClosedLoopSession.from_preset("control_plane", "/tmp/omega.json") as session:
+    directive = json.loads(session.step_external_json(1, 0.55, 0.20))
 ```
+
+`ClosedLoopSession` can be used as a synchronous context manager. Leaving the `with` block saves the current kernel state, including when the block raises; the original exception is not suppressed. This is a persistence boundary, not a transaction or rollback boundary.
 
 `ClosedLoopSession` supports cross-process persistence of `ExternalLoopState` (`step_id` idempotency, cooldown backoff, and checkpoints) via the `Kernel` state file, automatically writes to `AuditLog`, and exposes real `L2MetaLayer` metrics (`kl_prior_bias`, `lyapunov_potential`, `lyapunov_veto`, `alpha`, `beta`, `selected_expert`) in the `l2_prior` payload returned by `step_external_json` / `step_internal_json`. When `autosave` and `auto_checkpoint_on_patch` are enabled, `step_external_json` automatically persists a real `CheckpointStore` snapshot when an active patch is triggered, exposing `checkpoint_uuid` and `rollback_checkpoint_uuid` (on degradation rollback) in the returned JSON (interoperable with `CheckpointStore.beside_state(...).list()` and CLI `checkpoints` / `rollback`).
 
