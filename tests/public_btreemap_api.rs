@@ -5,7 +5,7 @@ use omega_cognitive_kernel::l2::L2MetaLayer;
 use omega_cognitive_kernel::memory::MemoryFacade;
 use omega_cognitive_kernel::persist::KernelSnapshot;
 use omega_cognitive_kernel::types::{
-    Action, Intent, L2Policy, Observation, Prediction, RuleEffect, SystemState, Trajectory,
+    Action, Intent, Observation, Prediction, RuleEffect, SystemState, Trajectory,
 };
 use omega_cognitive_kernel::{Kernel, Result, TrajectoryReplayRow};
 
@@ -88,23 +88,8 @@ fn public_map_contract_uses_btree_map() {
     let status = kernel.status();
     let _: &BTreeMap<String, f64> = &status.l2_expert_weights;
 
-    let row = TrajectoryReplayRow {
-        step: 0,
-        action: "observe".into(),
-        patched: false,
-        avg_err: None,
-        goal: None,
-        l2_decision: None,
-        l2_gate_state: omega_cognitive_kernel::l2::control::L2GateState::Dormant,
-        l2_alpha: 0.0,
-        l2_expert_weights: BTreeMap::new(),
-        l2_beta: 0.0,
-        l2_lyapunov_potential: 0.0,
-        l2_lyapunov_veto: false,
-        l2_meta_cache_hit: false,
-        l2_dayan_residual: 0.0,
-        l2_applied_policy: L2Policy::default(),
-        l2_pending_policy: L2Policy::default(),
-    };
-    let _: &BTreeMap<String, f64> = &row.l2_expert_weights;
+    fn assert_replay_row_l2_weights(row: &TrajectoryReplayRow) -> &BTreeMap<String, f64> {
+        &row.l2_expert_weights
+    }
+    let _: fn(&TrajectoryReplayRow) -> &BTreeMap<String, f64> = assert_replay_row_l2_weights;
 }
