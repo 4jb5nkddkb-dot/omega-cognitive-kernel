@@ -131,6 +131,10 @@ required-features = ["ureq"]
 [[example]]
 name = "tool_gate_http"
 required-features = ["ureq"]
+[[bench]]
+name = "core_bench"
+harness = false
+required-features = ["std"]
 [[example]]
 name = "wasm_runtime_smoke"
 required-features = ["std"]

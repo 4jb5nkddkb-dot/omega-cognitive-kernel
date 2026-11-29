@@ -6,7 +6,25 @@
 
 The benchmark does **not** claim that one run proves improvement. It aggregates multiple seeds and reports treatment deltas against a baseline. The top-level `paired_runs` array retains both raw `BanditReport` values for each seed, the paired reward/best-arm/error deltas, and `treatment_influenced_l0`. The last flag is true only when an L2 commit, applied policy, or effect nudge occurred; cache hits and proposals alone do not qualify. `l0_influenced_runs` counts these runs. `paired_reward_difference` and `paired_best_arm_difference` report the per-seed mean difference and a 95% Student-t interval (using a normal approximation above 30 degrees of freedom); intervals are `null` with fewer than two runs. These descriptive intervals do not turn non-intervention differences into causal evidence. Use these records to diagnose seed-specific differences before attributing a result to L2.
 
-## Run
+## Core hot-path microbenchmarks
+
+Run the in-tree custom microbenchmark harness (without Criterion or another new benchmark dependency) with:
+
+```bash
+cargo bench --bench core_bench -- --json
+```
+
+The benchmark uses only dependencies already used by the crate; it adds no benchmark-specific third-party crate. It covers L1 reflection/patching at window sizes 8, 32, and 128; L2 stable-gate and anomaly/return-to-stable sequences; `OmegaOrchestrator::run_once`; internal and external `ClosedLoopSession` steps (including a three-parameter `PolicySchema` update); and snapshot JSON plus an in-memory `MemoryStateStore` round trip. The snapshot case does not measure disk I/O.
+
+Each case has 3 warmup rounds and then 21 samples of 16 iterations (336 measured operations). Cases reuse and mutate their session, gate, or kernel state, so `ns/op` is the average cost of the named operation in an evolving sequence, not a cold one-shot latency. Each `l2.gate.anomaly_and_return_to_stable` operation includes one anomaly step and three stable steps. The reported p50/p95 are percentiles of the 21 per-sample mean latencies, not percentiles of individual operation latencies. Treat results as observational trends, not a hard regression threshold.
+
+`--json` writes the result object as pretty JSON to stdout, suitable for capture as an artifact. To build and run this benchmark with the Rust 1.74-compatible feature set (standard library enabled, default network and TOML features disabled), use:
+
+```bash
+cargo +1.74.0 bench --locked --no-default-features --features msrv --bench core_bench -- --json
+```
+
+## Run the L2 task benchmark
 
 ```bash
 cargo run --release --bin omega-kernel -- benchmark-l2
