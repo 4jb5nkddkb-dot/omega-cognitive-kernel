@@ -118,6 +118,9 @@ pub use config::{
 pub use critic::{Critic, ReflectionReport, RewardSignal, TrialBudget};
 pub use error::{OmegaError, Result};
 pub use orchestrator::{OmegaOrchestrator, StepResult};
+#[cfg(all(feature = "std", feature = "async"))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "async"))))]
+pub use persist::AsyncStateStore;
 #[cfg(feature = "std")]
 pub use persist::{KernelSnapshot, CURRENT_SCHEMA_VERSION, DEFAULT_STATE_PATH};
 #[cfg(feature = "std")]
