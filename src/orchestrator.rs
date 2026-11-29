@@ -63,6 +63,11 @@ where
     D: crate::l0::decision::DecisionMaker,
     E: crate::l0::executor::Executor,
 {
+    /// Run one low-level orchestration step.
+    ///
+    /// This standalone API does not provide the `Kernel` wrapper's audit,
+    /// step-journal, or autosave lifecycle. Applications using `Kernel` should
+    /// call `Kernel::step` or `Kernel::run` instead.
     pub fn run_once(&mut self, high_level_goal: &str) -> Result<StepResult> {
         self.run_once_with_executor_hooks(high_level_goal, || Ok(()), || Ok(()))
     }
