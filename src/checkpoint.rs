@@ -5,7 +5,6 @@ use crate::prelude::*;
 
 use crate::error::{OmegaError, Result};
 use crate::persist::KernelSnapshot;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -21,7 +20,7 @@ pub struct CheckpointMeta {
     pub id: Uuid,
     pub label: String,
     pub step: u64,
-    pub created_at: DateTime<Utc>,
+    pub created_at: crate::UtcTimestamp,
     pub avg_err: f64,
     pub damping: f64,
 }

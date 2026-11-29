@@ -17,14 +17,8 @@ pub fn new_uuid() -> uuid::Uuid {
     uuid::Uuid::from_u128(0x4f4d_4547_412d_4b45_524e_454c_0000_0000u128 | sequence)
 }
 
-#[cfg(feature = "std")]
-pub fn now_utc() -> chrono::DateTime<chrono::Utc> {
-    chrono::Utc::now()
-}
-
-#[cfg(not(feature = "std"))]
-pub fn now_utc() -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::<chrono::Utc>::UNIX_EPOCH
+pub fn now_utc() -> crate::types::UtcTimestamp {
+    crate::types::UtcTimestamp::now()
 }
 
 #[cfg(feature = "std")]

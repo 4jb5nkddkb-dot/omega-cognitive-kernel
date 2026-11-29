@@ -22,8 +22,6 @@
 //! ```
 
 #[cfg(feature = "toml")]
-use chrono::Utc;
-#[cfg(feature = "toml")]
 use omega_cognitive_kernel::types::{Action, Modality};
 #[cfg(feature = "toml")]
 use omega_cognitive_kernel::Executor;
@@ -117,7 +115,7 @@ impl Observer for EventQueueObserver {
         let pressure = (depth as f64 / 10.0).min(1.0);
 
         Ok(vec![Observation {
-            timestamp: Utc::now(),
+            timestamp: omega_cognitive_kernel::UtcTimestamp::now(),
             modality: Modality::Structured,
             content: json!({
                 "step": self.step,
@@ -178,7 +176,7 @@ impl Executor for PolicyGateExecutor {
             };
 
             let entry = json!({
-                "ts": Utc::now().to_rfc3339(),
+                "ts": omega_cognitive_kernel::UtcTimestamp::now().to_rfc3339(),
                 "action": act.name,
                 "posture": posture,
                 "params": act.params,

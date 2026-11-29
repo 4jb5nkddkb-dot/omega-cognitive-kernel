@@ -2,9 +2,63 @@
 use crate::prelude::*;
 
 use alloc::collections::BTreeMap;
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct UtcTimestamp(chrono::DateTime<chrono::Utc>);
+
+impl UtcTimestamp {
+    pub const UNIX_EPOCH: Self = Self(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH);
+
+    #[cfg(feature = "std")]
+    pub fn now() -> Self {
+        Self(chrono::Utc::now())
+    }
+
+    #[cfg(not(feature = "std"))]
+    pub fn now() -> Self {
+        Self::UNIX_EPOCH
+    }
+
+    pub fn to_rfc3339(&self) -> alloc::string::String {
+        self.0.to_rfc3339()
+    }
+
+    pub fn from_rfc3339(s: &str) -> Result<Self, alloc::string::String> {
+        chrono::DateTime::parse_from_rfc3339(s)
+            .map(|dt| Self(dt.with_timezone(&chrono::Utc)))
+            .map_err(|e| alloc::format!("{}", e))
+    }
+
+    pub fn timestamp(&self) -> i64 {
+        self.0.timestamp()
+    }
+
+    pub fn timestamp_millis(&self) -> i64 {
+        self.0.timestamp_millis()
+    }
+}
+impl Default for UtcTimestamp {
+    fn default() -> Self {
+        Self::UNIX_EPOCH
+    }
+}
+
+impl core::fmt::Debug for UtcTimestamp {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("UtcTimestamp")
+            .field(&self.to_rfc3339())
+            .finish()
+    }
+}
+
+impl core::fmt::Display for UtcTimestamp {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}", self.to_rfc3339())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Modality {
@@ -17,7 +71,7 @@ pub enum Modality {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Observation {
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: UtcTimestamp,
     pub modality: Modality,
     pub content: serde_json::Value,
     pub confidence: f64,
@@ -312,7 +366,7 @@ pub struct CognitivePatch {
     pub target_module: String,
     pub expected_effect: String,
     pub risk_level: f64,
-    pub created_at: DateTime<Utc>,
+    pub created_at: UtcTimestamp,
     pub effect: RuleEffect,
 }
 
@@ -322,7 +376,7 @@ pub struct MetaMetrics {
     pub consistency: f64,
     pub predictive_power: f64,
     pub self_ref_stability: f64,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: UtcTimestamp,
 }
 
 #[derive(Debug, Clone, Default)]
