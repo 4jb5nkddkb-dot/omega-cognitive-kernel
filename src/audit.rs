@@ -7,7 +7,6 @@
 use crate::prelude::*;
 
 use crate::error::{OmegaError, Result};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -111,7 +110,7 @@ pub enum AuditEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditRecord {
-    pub ts: DateTime<Utc>,
+    pub ts: crate::UtcTimestamp,
     pub event: AuditEvent,
 }
 
@@ -131,8 +130,8 @@ pub struct AuditSummary {
     pub fixed_point_exits: usize,
     pub l2_modulation_proposals: usize,
     pub l2_modulation_commits: usize,
-    pub first_ts: Option<DateTime<Utc>>,
-    pub last_ts: Option<DateTime<Utc>>,
+    pub first_ts: Option<crate::UtcTimestamp>,
+    pub last_ts: Option<crate::UtcTimestamp>,
     pub last_action: Option<String>,
     pub last_avg_err: Option<f64>,
     pub last_damping: Option<f64>,
