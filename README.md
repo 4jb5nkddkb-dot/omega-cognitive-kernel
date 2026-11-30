@@ -300,13 +300,12 @@ Before changing behavior, start at `Kernel::step` in [`src/api.rs`](src/api.rs),
 
 ## Documentation map
 
-Current behavior is documented in the files below. `docs/releases/RELEASE_NOTES_v*.md`, `docs/API_FREEZE_0.4.md`, `docs/ROADMAP_0.5.md`, dated experiment results, and weekly reports are historical snapshots rather than current-default references.
+Current behavior is documented in the files below. `docs/releases/RELEASE_NOTES_v*.md`, `docs/archive/*.md`, dated experiment results, and weekly reports are historical snapshots rather than current-default references.
 
 | Document | Focus |
 |---|---|
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Layer model, safety gates, and persistence design |
-| [`docs/API_0.6.md`](docs/API_0.6.md) | Public API, schema, replay, and events |
-| [`docs/INTEGRATING.md`](docs/INTEGRATING.md) | Adapters, configuration, and embedding |
+| [`docs/INTEGRATING.md`](docs/INTEGRATING.md) | Current Rust API usage, adapters, configuration, and embedding |
 | [`docs/persistence-privacy.md`](docs/persistence-privacy.md) | Persisted data scope, opt-in redaction, and file permissions |
 | [`docs/CLOSED_LOOP.md`](docs/CLOSED_LOOP.md) | Safety switches and trajectory behavior |
 | [`docs/DASHBOARD.md`](docs/DASHBOARD.md) | Operator dashboard workflows |

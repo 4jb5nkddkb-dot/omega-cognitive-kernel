@@ -39,7 +39,7 @@ Still **git-tag preferred** (crates.io optional, not required).
 
 ## Compatibility
 
-- Same freeze list as [docs/API_FREEZE_0.4.md](./docs/API_FREEZE_0.4.md)
+- Same freeze list as [docs/archive/API_FREEZE_0.4.md](../archive/API_FREEZE_0.4.md)
 - Examples are illustrative and may change without a major bump
 
 See [CHANGELOG.md](./CHANGELOG.md).

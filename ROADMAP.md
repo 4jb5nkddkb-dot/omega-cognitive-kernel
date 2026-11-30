@@ -299,14 +299,36 @@ Continue 0.x production-readiness polishing across structured observability, mul
 Continue 0.x polishing across embedded/WASM target parity, Python/CLI feature parity, operational metrics export, and deterministic long-running soak verification.
 
 ### Planned Phases
-- [ ] **Phase 1 — Embedded no_std & WASM Parity:** Add `wasm32-unknown-unknown` build and smoke verification alongside `thumbv7em` in CI, audit bounded-memory paths across L0/L1/L2 under `no_std`, and add an embedded/WASM integration guide.
-- [ ] **Phase 2 — Python & CLI Feature Parity:** Expose `Kernel.metrics_snapshot()` and `Kernel` context manager (`__enter__`/`__exit__`) in `bindings/python/` and `.pyi` stubs, add optional `sqlite` storage backend support to the CLI (e.g., `--store sqlite://<path>`, gated by the `sqlite` feature), and sync examples.
-- [ ] **Phase 3 — Operational Metrics Export & Long-Running Soak Tests:** Provide a zero-external-dependency Prometheus text export helper (`to_prometheus_text()`) on `KernelMetricsSnapshot`, and add multi-thousand-step deterministic soak tests verifying bounded memory/audit/trajectory rotation, drift-free repeated L1/L2 switching, and `SqliteStateStore` restart consistency.
+- [x] **Phase 1 — Embedded no_std & WASM Parity:** Add the `wasm32-unknown-unknown` check alongside the `thumbv7em` gate, document embedded/WASM integration, and test bounded `CaseMemory` entry counts under a no-default-features build. (#193)
+- [x] **Phase 2 — Python & CLI Feature Parity:** Expose Python `Kernel.metrics_snapshot()` and `Kernel` context-manager support (`__enter__`/`__exit__`), add optional SQLite storage to the CLI through `--store sqlite://<path>`, and sync examples. (#194, #196)
+- [x] **Phase 3 — Operational Metrics Export & Long-Running Soak Tests:** Add zero-external-dependency Prometheus exposition on `KernelMetricsSnapshot`, a fixed-seed 256-step L1/L2 toggle soak for bounded state and finite metrics, and SQLite persistence checks across ten restart cycles. (#195)
 
 ### Exit Criteria
 - `thumbv7em` `no_std` and `wasm32-unknown-unknown` CI checks pass with documented bounded-memory guarantees and integration guidance.
 - Python bindings (`.pyi` + runtime) expose `Kernel.metrics_snapshot()` and `Kernel` context manager, and CLI supports feature-gated `sqlite://<path>` storage with updated examples.
-- `KernelMetricsSnapshot::to_prometheus_text()` and deterministic multi-thousand-step soak tests pass CI without memory/rotation drift or persistence inconsistency.
+- `KernelMetricsSnapshot::to_prometheus_text()`, the deterministic 256-step soak, and ten-cycle SQLite restart checks pass CI without memory/rotation drift or persistence inconsistency.
+
+## v0.15.0 — Lean Dependency Graph, Supply-Chain Governance & Docs Hygiene
+
+**Prerequisite:** Complete the v0.14.0 embedded/WASM, Python/CLI, and metrics/soak phases on `main`.
+
+### Goal
+Make the dependency graph easier to audit and maintain, strengthen supply-chain checks, and keep current documentation accurate while preserving the portable core and the 0.x compatibility line.
+
+### Compatibility guardrails
+- Preserve Rust 1.74 MSRV, `no_std` plus `alloc` support, `#![forbid(unsafe_code)]`, and `#![warn(missing_docs)]`.
+- Add no external crate dependencies; remove or isolate unnecessary dependencies only when the supported feature and target matrix remains green.
+- Keep optional integrations opt-in and prevent host-only dependencies from leaking into portable builds.
+
+### Planned Phases
+- [ ] **Phase 1 — Lean Dependency Graph & Feature Boundaries:** Classify direct and transitive dependencies by feature and target, remove unused dependencies, separate CLI/diagnostic tools from the core feature set where appropriate, and verify default, optional, Rust 1.74, `no_std`, and WASM builds.
+- [ ] **Phase 2 — Supply-Chain Governance:** Define auditable dependency-update, vulnerability-advisory, license, and exception policies; validate lockfile and source provenance with existing CI tooling, without adding runtime dependencies.
+- [ ] **Phase 3 — Documentation Hygiene:** Keep current guides aligned with the feature graph and public API, retain superseded references in a clearly marked archive, and validate internal Markdown links offline across the repository.
+
+### Exit Criteria
+- The documented feature graph matches the manifest, unused dependencies are removed or explicitly justified, and supported portability gates remain intact.
+- Dependency, advisory, license, and provenance checks are repeatable and have a documented response path.
+- Current documentation is clearly distinguished from historical snapshots, archived links resolve, and the offline Docs Links check passes.
 
 ## Cross-cutting backlog
 

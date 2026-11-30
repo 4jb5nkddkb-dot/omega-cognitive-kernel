@@ -10,7 +10,7 @@ Still a **research prototype** for cognitive claims (L2 fixed-point language rem
 
 For **0.4.x** we intend **not** to rename or remove:
 
-- `Kernel` construction / config / run / persist / checkpoint / audit methods listed in `docs/API_FREEZE_0.4.md`
+- `Kernel` construction / config / run / persist / checkpoint / audit methods listed in `docs/archive/API_FREEZE_0.4.md`
 - `KernelConfig` fields
 - `Observer` / `Executor` and shipped adapters (File, Dir, HTTP, Logging, Sandboxed)
 - CLI `--state`, `--config`, and existing subcommands
@@ -53,5 +53,5 @@ cargo run --example drop_inbox_loop
 
 - [docs/PRODUCT.md](./docs/PRODUCT.md)
 - [docs/INTEGRATING.md](./docs/INTEGRATING.md)
-- [docs/API_FREEZE_0.4.md](./docs/API_FREEZE_0.4.md)
+- [docs/archive/API_FREEZE_0.4.md](../archive/API_FREEZE_0.4.md)
 - [CHANGELOG.md](./CHANGELOG.md)

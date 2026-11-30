@@ -29,5 +29,5 @@ omega-kernel status
 ## Compatibility
 
 - 0.4 state files load under 0.5
-- Additive `KernelStatus` field; see `docs/API_0.5.md`
+- Additive `KernelStatus` field; see `docs/archive/API_0.5.md`
 - Dashboard / full event subscribe deferred to 0.5.1+
