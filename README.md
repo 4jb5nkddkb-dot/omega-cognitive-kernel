@@ -14,7 +14,7 @@ World (L0) -> Reflect & patch (L1) -> Meta-modulate (L2) -> bias next L0
 
 Adaptive systems often require retraining/fine-tuning or allow unrestricted code changes that are difficult to inspect and reverse. Omega takes a narrower approach: online adaptation is expressed as bounded `RuleEffect` data and validated `L2Policy` snapshots, persisted as cognitive state, and exposed through audit and replay surfaces.
 
-The current repository is a **research prototype**. The Rust and Python packages declare version `0.15.0`. Check the linked package registries and Releases page for published versions.
+The current repository is a **research prototype**. The Rust and Python packages declare version `0.15.1`. Check the linked package registries and Releases page for published versions.
 
 ## Core concepts
 
@@ -246,7 +246,7 @@ Rust applications can import `omega_cognitive_kernel::AsyncStateStore` when both
 External closed-loop mode supports cross-process persistence (`ExternalLoopState`, compatible with `schema v6`), structured audit events (`ExternalStep`, `ExternalRollback`, `ExternalStepDuplicate`), and real `L2MetaLayer` engine bridging.
 State writes serialize to a same-directory temporary file, call `sync_all`, and atomically rename the file. Audit append, trajectory writes, and autosave failures are returned to the caller instead of being silently ignored. These failures do not roll back an external action that an executor already performed; custom executors need their own timeout, idempotency, and recovery policy.
 
-In `v0.15.0`, external closed-loop control adds a `BTreeMap`-backed multi-dimensional bounded parameter space (`PolicySchema` / `ParameterSpec`) that automatically dispatches and rolls back parameter tables across processes via `ControlDirective::active_params`, unifies `ClosedLoopSession` errors under `OmegaError`, and introduces a pluggable `StateStore` trait (`FileStateStore` / `MemoryStateStore`).
+In `v0.15.1`, external closed-loop control adds a `BTreeMap`-backed multi-dimensional bounded parameter space (`PolicySchema` / `ParameterSpec`) that automatically dispatches and rolls back parameter tables across processes via `ControlDirective::active_params`, unifies `ClosedLoopSession` errors under `OmegaError`, and introduces a pluggable `StateStore` trait (`FileStateStore` / `MemoryStateStore`).
 
 New kernels cap `trajectory.jsonl` at 64 MiB by default. Rust and Python callers can change the per-kernel limit with `set_trajectory_max_bytes`; an append that would exceed it fails the step instead of truncating or rotating history. Existing oversized files remain replayable, but new rows are rejected until the limit is raised. Set `dump_trajectory = false` to disable trajectory writes.
 
