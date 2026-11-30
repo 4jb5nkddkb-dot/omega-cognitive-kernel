@@ -22,7 +22,7 @@ For a remote source dependency, pin a verified full commit with `{ git = "https:
 
 ## Cargo feature boundaries
 
-The default feature set is `std`, `ureq`, and `toml`. These features cover the standard host runtime and its synchronous HTTP and TOML integrations; they do not enable the asynchronous client stack or GUI dependencies.
+The default feature set is `std`, `cli`, `ureq`, and `toml`. These features cover the standard host runtime and its synchronous HTTP and TOML integrations; they do not enable the asynchronous client stack or GUI dependencies.
 
 | Feature | Role and boundary |
 | --- | --- |
