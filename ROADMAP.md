@@ -2,7 +2,7 @@
 
 This roadmap describes the next development sequence for Omega Cognitive Kernel based on the current source tree, Memory Bank, changelog, benchmarks, and the existing 0.5 roadmap.
 
-The project is currently a research prototype. The source package declares version `0.6.1`, and the current on-disk schema is `6`. The 0.6.0 source line contains the core L0/L1/L2 loop, structured `RuleEffect` adaptation, audit/replay, checkpoints/rollback, async adapters, Python bindings, generic decision makers, and an optional dashboard.
+The project is currently in its `0.x` stabilization and polishing line (`v0.15.0` released, on-disk schema `6`). It provides the core L0/L1/L2 loop, structured `RuleEffect` and bounded `PolicySchema` adaptation, pluggable `StateStore` (`File`, `Memory`, optional `sqlite`, `AsyncStateStore`), audit/replay, checkpoints/rollback, Prometheus metrics export, Python bindings with PEP 561 stubs, `no_std` / `wasm32` targets, and an optional dashboard.
 
 ## Planning principles
 
@@ -20,9 +20,9 @@ The current implementation provides a generic `Kernel<O, D, E>` over observer, d
 
 ### Language and build compatibility
 
-- **Core Rust proposal:** This branch proposes Rust 1.89 for the next release and updates the candidate manifest/CI accordingly. Main and already published versions remain at Rust 1.74 until the proposal is accepted ([CI workflow](.github/workflows/ci.yml)).
+- **Core Rust MSRV:** Core and non-GUI targets require Rust `1.89` ([Cargo.toml](Cargo.toml), [CI workflow](.github/workflows/ci.yml)); the optional `gui` feature (`eframe 0.37`) is validated separately on Rust `1.95`.
 - **Python:** The package declares CPython 3.10–3.15 support, and CI builds and tests a wheel for each version ([package metadata](pyproject.toml), [Python CI](.github/workflows/ci.yml)). The release workflow defines Linux, Windows, and macOS wheel build and install-test jobs for the same version range ([PyPI workflow](.github/workflows/release-pypi.yml)).
-- **Python binding build proposal:** The candidate next-release binding manifest and CI use Rust 1.89 with PyO3 0.29.3; this proposal is pending review ([binding manifest](bindings/python/Cargo.toml), [binding MSRV CI](.github/workflows/ci.yml)).
+- **Python bindings:** Built with Rust `1.89+` and PyO3 `0.30.1` ([binding manifest](bindings/python/Cargo.toml), [binding CI](.github/workflows/ci.yml)).
 
 ### Known baseline gaps
 
@@ -32,7 +32,7 @@ The paired benchmark now distinguishes commits, counterfactual candidate/selecti
 
 **Priority:** P0
 
-**Status:** In progress. The source manifests declare version `0.6.1`; `v0.6.0` has an immutable GitHub Release, and the 0.6.1 release restores the complete PyPI wheel pipeline.
+**Status:** Completed for `v0.6.x`–`v0.15.0` (`v0.15.0` is released on GitHub Releases and PyPI with automated release workflows).
 
 **Objective:** Make the current 0.6.x behavior easy to verify, document, and release before adding new policy mechanisms.
 
@@ -321,9 +321,9 @@ Make the dependency graph easier to audit and maintain, strengthen supply-chain 
 - Keep optional integrations opt-in and prevent host-only dependencies from leaking into portable builds.
 
 ### Planned Phases
-- [ x] **Phase 1 — Lean Dependency Graph & Feature Boundaries:** Classify direct and transitive dependencies by feature and target, remove unused dependencies, separate CLI/diagnostic tools from the core feature set where appropriate, and verify default, optional, the proposed Rust 1.89 toolchain, `no_std`, and WASM builds. (#199)
-- [ x] **Phase 2 — Supply-Chain Governance:** Define auditable dependency-update, vulnerability-advisory, license, and exception policies; validate lockfile and source provenance with existing CI tooling, without adding runtime dependencies. (#200, #201)
-- [ x] **Phase 3 — Documentation Hygiene:** Keep current guides aligned with the feature graph and public API, retain superseded references in a clearly marked archive, and validate internal Markdown links offline across the repository. (#197, #198)
+- [x] **Phase 1 — Lean Dependency Graph & Feature Boundaries:** Classify direct and transitive dependencies by feature and target, remove unused dependencies, separate CLI/diagnostic tools from the core feature set where appropriate, and verify default, optional, the proposed Rust 1.89 toolchain, `no_std`, and WASM builds. (#199)
+- [x] **Phase 2 — Supply-Chain Governance:** Define auditable dependency-update, vulnerability-advisory, license, and exception policies; validate lockfile and source provenance with existing CI tooling, without adding runtime dependencies. (#200, #201)
+- [x] **Phase 3 — Documentation Hygiene:** Keep current guides aligned with the feature graph and public API, retain superseded references in a clearly marked archive, and validate internal Markdown links offline across the repository. (#197, #198)
 
 ### Exit Criteria
 - The documented feature graph matches the manifest, unused dependencies are removed or explicitly justified, and supported portability gates remain intact.
