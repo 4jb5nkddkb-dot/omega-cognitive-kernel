@@ -38,6 +38,10 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Check std-only library dependency surface
+        run: cargo check --locked --lib --no-default-features --features std
+      - name: Check all feature combinations
+        run: cargo check --locked --all-features
       - name: Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
@@ -194,7 +198,7 @@ jobs:
         run: cargo build --locked --lib --no-default-features --target wasm32-unknown-unknown
 
       # WASI target (wasm32-wasip1): test no_std core library and std library + example
-      # Note: async runtimes (tokio, async-std) don't yet support wasm32-wasip1
+      # Note: the async runtime (tokio) does not yet support wasm32-wasip1
       - name: Build WASI library surface (no_std core)
         run: cargo build --locked --lib --no-default-features --target wasm32-wasip1
 
