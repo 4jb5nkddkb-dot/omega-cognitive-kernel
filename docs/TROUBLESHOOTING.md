@@ -8,10 +8,10 @@ Common issues and solutions when using Omega Cognitive Kernel.
 
 **Problem:** Build fails with errors about unsupported Rust features.
 
-**Solution:** Ensure you have Rust 1.74 or later:
+**Solution:** This proposal's next-release branch requires Rust 1.89 or later. Until accepted, main and already published versions remain compatible with Rust 1.74:
 ```bash
 rustup update
-rustc --version  # Should be >= 1.74
+rustc --version  # Should be >= 1.89
 ```
 
 ### Python binding build fails

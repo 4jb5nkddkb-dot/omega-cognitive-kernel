@@ -239,7 +239,7 @@ Given a state path such as `.omega/state.json`, the runtime stores:
 
 The current on-disk schema is version `6`. It persists total steps, biases, constraints, CAS metrics, cases, strategies, active modules, patch history, L1 safety state, UCB decision state, the resident L2 controller, bounded cache, Dayan residual, pending/applied policy snapshots, and a per-instance case-replay cursor. Older snapshots migrate forward with safe defaults; newer unsupported schema versions are rejected.
 
-The optional `sqlite` feature links to a system SQLite library instead of bundling SQLite. Building it requires the system SQLite development library and headers; the linked runtime must be version 3.54.0 or newer. `SqliteStateStore` checks the linked version before opening or creating a database and rejects older versions to avoid [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459).
+Under this proposal, the optional `sqlite` feature moves to the advisory-fixed `rusqlite 0.43.0` / `libsqlite3-sys 0.40.0` line and links to a system SQLite library instead of bundling SQLite. Building it requires the system SQLite development library and headers; the linked runtime must be version 3.54.0 or newer. `SqliteStateStore` checks the linked version before opening or creating a database and rejects older versions under [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459).
 
 Rust applications can import `omega_cognitive_kernel::AsyncStateStore` when both Cargo features `std` and `async` are enabled (for example, `--features "std,async"`). This root re-export is gated on `std + async` and is unavailable in no-`std` or non-async builds.
 
@@ -285,7 +285,7 @@ memory-bank/           # persistent project context for contributors/agents
 
 ## Development and verification
 
-The crate targets Rust `1.74` or newer and uses Rust 2021. Common checks are:
+Already-published releases continue to support Rust `1.74`; this pending proposal does not change them. If accepted, the minimum supported Rust version (MSRV) would move from `1.74` to `1.89` starting with the next release, so the optional SQLite feature can use the fixed dependency chain for [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459). Common checks are:
 
 ```bash
 cargo test

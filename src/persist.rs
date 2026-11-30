@@ -496,7 +496,7 @@ pub type AsyncStateStoreFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> +
 
 /// Asynchronous access to persisted kernel snapshots.
 ///
-/// The boxed-future contract remains compatible with the core Rust 1.74 MSRV.
+/// The boxed-future contract remains compatible with the Rust 1.89 MSRV proposed for the next release.
 /// Implementations should replace a snapshot atomically and return an error
 /// when a snapshot cannot be loaded or durably stored.
 #[cfg(feature = "async")]

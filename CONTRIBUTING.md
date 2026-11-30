@@ -8,7 +8,7 @@ Please read [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) before participating. For
 
 ### Prerequisites
 
-- Rust `1.74+` and `rustup` for Rust development.
+- Rust `1.89+` and `rustup` to build this proposed next-release branch; already published versions remain on Rust `1.74`.
 - Python `3.10+` for Python bindings.
 - Git.
 - Docker, optionally, for manylinux wheel testing.
@@ -76,7 +76,7 @@ Before changing runtime behavior, start at `Kernel::step` in [`src/api.rs`](src/
 - `KernelSnapshot::migrate` and `CURRENT_SCHEMA_VERSION`.
 - `AuditEvent` variants and JSONL compatibility.
 - Audit, trajectory, checkpoint, and autosave ordering.
-- Rust feature combinations and the declared Rust `1.74` MSRV.
+- Rust feature combinations and this branch's proposed Rust `1.89` MSRV.
 
 If a change modifies public API, serialized state, audit events, safety defaults, or feature behavior, explain the compatibility and migration implications in the PR.
 
