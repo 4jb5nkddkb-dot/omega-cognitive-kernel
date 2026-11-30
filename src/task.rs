@@ -2166,9 +2166,10 @@ pub fn run_closed_loop_comparison_benchmark(steps: u32) -> ClosedLoopComparisonR
         let mut last_outcome: Option<ExternalOutcome> = None;
 
         let mut session = maybe_preset.map(|preset| {
-            let cfg = KernelConfig::default()
+            let mut cfg = KernelConfig::default()
                 .with_loop_preset(preset)
                 .with_policy_schema(schema.clone());
+            cfg.error_threshold = 0.15;
             let mut kernel =
                 DefaultKernel::with_state_path(base_dir.join(format!("{arm_name}.json")));
             kernel.set_autosave(false);
