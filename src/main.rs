@@ -13,9 +13,9 @@ use omega_cognitive_kernel::config_toml;
 #[cfg(feature = "sqlite")]
 use omega_cognitive_kernel::persist::{KernelSnapshot, SqliteStateStore, StateStore};
 use omega_cognitive_kernel::task::{
-    run_bandit_task, run_l1_l2_factorial_benchmark, run_l2_benchmark_scenario_with_gate,
-    run_l2_gain_matrix, L2ExperimentSettings, L2_GAIN_DEFAULT_EPISODES, L2_GAIN_DEFAULT_RUNS,
-    L2_GAIN_DEFAULT_STEPS, L2_GAIN_DISCOVERY_SEED,
+    run_bandit_task, run_closed_loop_comparison_benchmark, run_l1_l2_factorial_benchmark,
+    run_l2_benchmark_scenario_with_gate, run_l2_gain_matrix, L2ExperimentSettings,
+    L2_GAIN_DEFAULT_EPISODES, L2_GAIN_DEFAULT_RUNS, L2_GAIN_DEFAULT_STEPS, L2_GAIN_DISCOVERY_SEED,
 };
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -280,6 +280,15 @@ enum Commands {
         scenario: CliLoopBenchmarkScenario,
         /// Steps to execute per preset.
         #[arg(long, default_value_t = 24)]
+        steps: u32,
+        /// Emit machine-readable JSON report.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Benchmark true closed-loop multi-parameter adaptation (baseline vs L1 vs L1+L2).
+    BenchmarkClosedLoop {
+        /// Total steps per arm (default 150: steady -> drift -> noisy).
+        #[arg(long, default_value_t = 150)]
         steps: u32,
         /// Emit machine-readable JSON report.
         #[arg(long)]
@@ -1049,6 +1058,47 @@ fn main() -> anyhow::Result<()> {
                         row.rollbacks,
                         row.steady_steps,
                         row.avg_step_us
+                    );
+                }
+            }
+        }
+        Commands::BenchmarkClosedLoop { steps, json } => {
+            let report = run_closed_loop_comparison_benchmark(*steps);
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Closed-loop multi-parameter comparison (steps_per_arm={})",
+                    report.steps_per_arm
+                );
+                println!(
+                    "{:<18} {:>9} {:>9} {:>9} {:>10} {:>8} {:>6} {:>7} {:>9}",
+                    "arm",
+                    "mean_err",
+                    "drift_err",
+                    "p95_err",
+                    "recover",
+                    "steady%",
+                    "osc",
+                    "patches",
+                    "rollbacks"
+                );
+                for r in &report.rows {
+                    let rec = r
+                        .drift_recovery_steps
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| String::from("-"));
+                    println!(
+                        "{:<18} {:>9.4} {:>9.4} {:>9.4} {:>10} {:>7.1}% {:>6} {:>7} {:>9}",
+                        r.arm,
+                        r.mean_error,
+                        r.drift_mean_error,
+                        r.p95_error,
+                        rec,
+                        r.steady_preservation_rate * 100.0,
+                        r.param_oscillations,
+                        r.patches_emitted,
+                        r.rollbacks,
                     );
                 }
             }
