@@ -3903,6 +3903,16 @@ where
         match telemetry.last_outcome {
             Some(ExternalOutcome::AcceptedAndImproved) => {
                 self.cooldown.record_improved();
+                if self.switches.l2 {
+                    let reward = (1.0 - telemetry.prediction_error).clamp(0.0, 1.0);
+                    self.kernel.observe_l2_feedback(
+                        reward,
+                        telemetry.prediction_error,
+                        false,
+                        0.2,
+                        [0.5, 0.5],
+                    );
+                }
             }
             Some(ExternalOutcome::Degraded) => {
                 self.cooldown.record_rollback();
@@ -3911,6 +3921,15 @@ where
                     self.current_params = Some(prev_params.clone());
                 }
                 rollback_checkpoint_uuid = self.last_checkpoint_uuid.clone();
+                if self.switches.l2 {
+                    self.kernel.observe_l2_feedback(
+                        0.0,
+                        telemetry.prediction_error,
+                        true,
+                        -0.35,
+                        [0.5, 0.5],
+                    );
+                }
             }
             Some(ExternalOutcome::TimeoutOrSkipped) | None => {}
         }
