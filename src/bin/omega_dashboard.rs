@@ -36,7 +36,7 @@ fn setup_cjk_fonts(ctx: &egui::Context) {
             };
             fonts
                 .font_data
-                .insert(name.to_owned(), egui::FontData::from_owned(data));
+                .insert(name.to_owned(), egui::FontData::from_owned(data).into());
             if name == "cjk_font" {
                 fonts
                     .families
@@ -143,7 +143,7 @@ impl DashboardApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         setup_cjk_fonts(&cc.egui_ctx);
         let mut visuals = egui::Visuals::dark();
-        visuals.window_rounding = 8.0.into();
+        visuals.window_corner_radius = egui::CornerRadius::same(8);
         visuals.panel_fill = Color32::from_rgb(16, 18, 24);
         cc.egui_ctx.set_visuals(visuals);
 
@@ -378,8 +378,8 @@ impl DashboardApp {
 }
 
 impl eframe::App for DashboardApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.heading(RichText::new("Omega Kernel").strong().size(22.0));
@@ -402,9 +402,29 @@ impl eframe::App for DashboardApp {
                 ui.selectable_value(&mut self.tab, Tab::Settings, "Settings");
             });
             ui.add_space(4.0);
-        });
+            ui.separator();
 
-        egui::TopBottomPanel::bottom("bottom").show(ctx, |ui| {
+            let footer_height = ui.spacing().interact_size.y * 2.0 + ui.spacing().item_spacing.y;
+            let content_size = egui::vec2(
+                ui.available_width(),
+                (ui.available_height() - footer_height).max(0.0),
+            );
+            ui.allocate_ui_with_layout(
+                content_size,
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_height(content_size.y);
+                    match self.tab {
+                        Tab::Dashboard => self.ui_dashboard(ui),
+                        Tab::Run => self.ui_run(ui),
+                        Tab::Audit => self.ui_audit(ui),
+                        Tab::Replay => self.ui_replay(ui),
+                        Tab::Strategies => self.ui_strategies(ui),
+                        Tab::Settings => self.ui_settings(ui),
+                    }
+                },
+            );
+            ui.separator();
             ui.horizontal(|ui| {
                 ui.label(format!("state: {}", self.kernel.state_path().display()));
                 ui.separator();
@@ -421,23 +441,14 @@ impl eframe::App for DashboardApp {
                 }
             });
         });
-
-        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
-            Tab::Dashboard => self.ui_dashboard(ui),
-            Tab::Run => self.ui_run(ui),
-            Tab::Audit => self.ui_audit(ui),
-            Tab::Replay => self.ui_replay(ui),
-            Tab::Strategies => self.ui_strategies(ui),
-            Tab::Settings => self.ui_settings(ui),
-        });
     }
 }
 
 impl DashboardApp {
     fn stat_card(&self, ui: &mut egui::Ui, title: &str, value: &str, accent: Color32) {
-        egui::Frame::none()
+        egui::Frame::NONE
             .fill(Color32::from_rgb(28, 30, 38))
-            .rounding(8.0)
+            .corner_radius(8)
             .inner_margin(14.0)
             .show(ui, |ui| {
                 ui.set_min_width(120.0);

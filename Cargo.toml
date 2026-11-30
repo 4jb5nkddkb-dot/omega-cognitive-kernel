@@ -58,7 +58,8 @@ wasm = ["getrandom/js"]
 docsrs = []
 
 # Core compatibility subset used by the MSRV CI job; excludes optional network
-# and TOML integrations so the minimum-toolchain check stays focused.
+# and TOML integrations so the minimum-toolchain check stays focused. The GUI
+# feature is validated separately on Rust 1.95 because eframe 0.37 requires it.
 msrv = ["std"]
 
 [dependencies]
@@ -88,9 +89,8 @@ rusqlite = { version = "=0.43.0", default-features = false, optional = true }
 tracing-subscriber = "0.3"
 [target.'cfg(any(unix, windows))'.dependencies]
 fs2 = "0.4"
-
-eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"], optional = true }
-egui = { version = "0.29", optional = true }
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"], optional = true }
+egui = { version = "0.37", optional = true }
 # rfd's build script hard-fails on Linux/BSD unless exactly one backend is
 # selected, and `xdg-portal` requires an async runtime feature. Keep
 # `default-features = false` (to stay off gtk3 and its system libs) but pick the

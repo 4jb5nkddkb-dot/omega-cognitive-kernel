@@ -21,6 +21,8 @@ allow = [
     "LicenseRef-UFL-1.0",
     "MIT",
     "OFL-1.1",
+    # Required by epaint_default_fonts 0.37.0 bundled with eframe 0.37.0.
+    "Ubuntu-font-1.0",
     "Unicode-3.0",
     "Unlicense",
     "Zlib",
