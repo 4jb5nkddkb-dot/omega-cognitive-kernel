@@ -330,6 +330,29 @@ Make the dependency graph easier to audit and maintain, strengthen supply-chain 
 - Dependency, advisory, license, and provenance checks are repeatable and have a documented response path.
 - Current documentation is clearly distinguished from historical snapshots, archived links resolve, and the offline Docs Links check passes.
 
+## Adaptive Kernel Protocol v1 — proposed adaptive contract
+
+**Status:** Draft 0.2 design proposal only; no protocol implementation or effectiveness claim. See [the complete design](docs/ADAPTIVE_V1.md).
+
+### Goal
+
+Add an auditable external adaptation lifecycle with explicit observation, immutable policy proposals, host execution receipts, and outcome attribution. Reuse the existing L0/L1/L2 runtime and bounded policy surface rather than introducing another cognitive layer.
+
+### Guardrails
+
+- Default to keep; shadow proposals are non-executable and active adaptation requires an explicit gate.
+- Bind every proposal, actual execution, and outcome by stable IDs and policy versions.
+- Reject non-finite or conflicting inputs; unknown execution outcomes require reconciliation.
+- Keep legacy APIs and all seven presets working; protocol stability and crate `1.0.0` are separate decisions.
+
+### Planned phases
+
+- [ ] **Phase 0 — Contract and failure model:** Review state transitions, single pending active proposals, idempotency, persistence boundaries, and JSON conformance vectors.
+- [ ] **Phase 1 — Durable shadow loop:** Add additive `adaptive` APIs, schema-v7 migration, execution/outcome attribution, and crash-recovery tests without active changes.
+- [ ] **Phase 2 — Explicit active integration:** Deliver full policy snapshots, bounded rollback advice, and Rust/Python host examples.
+- [ ] **Phase 3 — Controlled evaluation:** Compare against shadow using external outcomes, paired seeds, independent validation, and preregistered safety criteria.
+- [ ] **Phase 4 — Stabilization decision:** Review protocol and crate versioning separately after compatibility and evidence gates.
+
 ## Cross-cutting backlog
 
 | Area | Next useful increment | Success signal |
