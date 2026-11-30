@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+## [0.15.0] - 2026-11-30
 
 ### Security
 - Fix [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459) by upgrading the optional SQLite integration to `rusqlite 0.43.0` / `libsqlite3-sys 0.40.0`, removing its global audit ignore, and raising the Rust MSRV from 1.74 to 1.89 (#201).
