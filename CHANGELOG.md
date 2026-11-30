@@ -2,9 +2,20 @@
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-11-30
+
+### Added
+- Forward external telemetry outcomes to L2 consequence feedback in `api` (#222).
+- Add closed-loop multi-parameter comparison benchmark (#220).
+
+### Changed
+- Bump `chacha20poly1305` to `0.11.0` and migrate vault `XNonce` handling (#224).
+- Bump optional `rfd` GUI dependency from `0.15.4` to `0.16.1` (#217).
+- Clean up unused `Cargo.toml` fields and sync `ROADMAP.md` (#216).
+
 ### Fixed
-- Include `benches/**/*` in root `Cargo.toml` `include` list so `maturin sdist` and PyPI source-distribution builds resolve `[[bench]] name = "core_bench"` cleanly.
-- Point `Cargo.toml` `documentation` metadata to `https://docs.rs/omega-cognitive-kernel` and align `ROADMAP.md` Phase 0 PyPI release status.
+- Include `benches/**/*` in root `Cargo.toml` `include` list so `maturin sdist` and PyPI source-distribution builds resolve `[[bench]] name = "core_bench"` cleanly (#225).
+- Point `Cargo.toml` `documentation` metadata to `https://docs.rs/omega-cognitive-kernel` and align `ROADMAP.md` Phase 0 PyPI release status (#225).
 
 ## [0.15.0] - 2026-11-30
 
