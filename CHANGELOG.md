@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- Include `omega_cognitive_kernel_python.pyi` and `py.typed` at the sdist root via `[tool.maturin] include` in `bindings/python/pyproject.toml` so wheels built from PyPI source distributions retain PEP 561 typing files.
+
 ## [0.15.1] - 2026-11-30
 
 ### Added
