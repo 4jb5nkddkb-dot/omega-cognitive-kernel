@@ -9,11 +9,17 @@
 - Add `KernelMetricsSnapshot` and structured observability support (#186).
 - Add `AsyncStateStore` and root re-exports with SQLite concurrency hardening (#188, #189).
 - Add Python `ClosedLoopSession` context manager support (#185).
+- Add the `wasm32-unknown-unknown` CI gate, embedded/WASM guide, and bounded-memory coverage (#193).
+- Expose Python `Kernel.metrics_snapshot()` and `Kernel` context-manager support (#194).
+- Add Prometheus text exposition and deterministic L1/L2 and SQLite restart soak coverage (#195).
+- Add optional CLI SQLite storage through `--store sqlite://<path>` (#196).
   
 ### Changed
 - Encapsulate `Kernel` fields behind accessors, implement `Debug`, and add `#[non_exhaustive]` to `TrajectoryReplaySummary` and `TrajectoryReplayRow` (#169, #170, #176).
 - Replace `chrono::DateTime` public exposure with `UtcTimestamp`, narrow internal `pub mod` surface, and add `doc_cfg` annotations (#171, #172).
 - Enable `missing_docs` auditing, add runnable doctests, and expand API contract tests (#182).
+- Mark v0.14.0 Phases 1–3 complete and add the v0.15.0 dependency, supply-chain, and documentation plan.
+- Archive superseded API/freeze/roadmap snapshots under `docs/archive/` and repair Markdown references.
 
 ### Correctness / safety
 - Harden SSRF guards, L2 gating, non-finite number handling, step saturation, audit shim clamping, and Python 3.10+ compatibility checks (#173–#179).
@@ -169,7 +175,7 @@
 - Align schema-v6 migration, executable source-installation guidance, and independent L1/L2 defaults with the current runtime. Document L2 `L2Policy` execution attribution separately from commits and no-op proposals.
 - Regenerate spectral benchmark checksums for the pre-action dry-run implementation, distinguish historical evidence from current verification, and mark the incomplete component-ablation series explicitly.
 - Keep the drop-inbox example state in a configurable persistent directory, resume it on later runs, and document loading that exact state file in the dashboard.
-- Sync `README.md`, `docs/API_0.6.md`, `examples/README.md`, architecture, closed-loop, and release documentation with current commands, paths, APIs, safety defaults, and repository layout.
+- Sync `README.md`, `docs/archive/API_0.6.md`, `examples/README.md`, architecture, closed-loop, and release documentation with current commands, paths, APIs, safety defaults, and repository layout.
 - `RELEASING.md` documents the PyPI build/test/publish pipeline and the one-time Trusted Publisher setup.
 - Clarify version mapping in `README.md`: distinguish source package versions from Git tags and registry availability.
 - Add `docs/TROUBLESHOOTING.md` with common issues and solutions for installation, runtime, configuration, performance, and Python-specific problems.

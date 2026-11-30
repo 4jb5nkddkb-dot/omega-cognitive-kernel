@@ -22,7 +22,7 @@ For a remote source dependency, pin a verified full commit with `{ git = "https:
 
 ## Cargo feature boundaries
 
-The default feature set is `std`, `ureq`, and `toml`. These features cover the standard host runtime and its synchronous HTTP and TOML integrations; they do not enable the asynchronous client stack or GUI dependencies.
+The default feature set is `std`, `cli`, `ureq`, and `toml`. These features cover the standard host runtime and its synchronous HTTP and TOML integrations; they do not enable the asynchronous client stack or GUI dependencies.
 
 | Feature | Role and boundary |
 | --- | --- |
@@ -31,7 +31,7 @@ The default feature set is `std`, `ureq`, and `toml`. These features cover the s
 | `toml` | Adds the TOML parser. The file-based `config_toml` module requires both `std` and `toml`; this feature is included by default. |
 | `ureq` | Adds the synchronous HTTP transport used by the built-in HTTP adapters and tool gate. It is included by default and is independent of the async `reqwest` path. |
 | `wasm` | Enables `getrandom`'s JavaScript backend for browser-style `wasm32-unknown-unknown` targets. It is a target integration switch, not a replacement for `std` and not a guarantee that every optional dependency supports every WASM target. |
-| `async` | Adds asynchronous adapter/runtime dependencies (`tokio`, `async-std`, and `futures`) and includes `reqwest`. Use it when the host needs async I/O; it is not part of the default feature set. |
+| `async` | Adds asynchronous adapter/runtime dependencies (`tokio` and `futures`) and includes the async HTTP transport (`reqwest`). Use it when the host needs async I/O; it is not part of the default feature set. |
 | `reqwest` | Adds the optional async HTTP transport. Enable it directly only when using an async HTTP adapter; it is also enabled by `async`. |
 | `gui` | Adds the `eframe`, `egui`, and `rfd` desktop UI dependencies and implies `toml`. The dashboard binary additionally requires `std`. |
 | `msrv` | Alias for the Rust 1.74-compatible `std` subset. It intentionally excludes TOML and network features whose dependency trees require newer Rust editions. |
@@ -314,8 +314,8 @@ so they integrate seamlessly with async runtimes without blocking the event loop
 - [DASHBOARD.md](./DASHBOARD.md)
 - [PORTABILITY.md](./PORTABILITY.md)
 - [examples/README.md](../examples/README.md)
-- [API_0.5.md](./API_0.5.md)
-- [ROADMAP_0.5.md](./ROADMAP_0.5.md)
+- [Archived API_0.5.md](./archive/API_0.5.md)
+- [Archived ROADMAP_0.5.md](./archive/ROADMAP_0.5.md)
 - [ARCHITECTURE.md](../ARCHITECTURE.md)
 - [NOTICE](../NOTICE) — trademark / open-core boundary
 - [CRATES_IO.md](./CRATES_IO.md)

@@ -1,10 +1,12 @@
+> **Note:** For the complete 0.6.0 public API reference, see the [archived API_0.6.md snapshot](API_0.6.md).
+
 # API notes — 0.6.x
 
 **Source baseline:** `0.6.0`
 **On-disk state schema:** `6`
 **API status:** the 0.6 surface is implemented in the current source tree. L1/L2 heuristics and the exact trajectory payload remain experimental.
 
-This document describes the public Rust API, persisted state, audit/event stream, and compatibility expectations. It complements [`INTEGRATING.md`](INTEGRATING.md) and [`ARCHITECTURE.md`](../ARCHITECTURE.md).
+This document describes the public Rust API, persisted state, audit/event stream, and compatibility expectations. It complements [`INTEGRATING.md`](../INTEGRATING.md) and [`ARCHITECTURE.md`](../../ARCHITECTURE.md).
 
 ## Public kernel surface
 
@@ -48,7 +50,7 @@ The runtime has two intentionally independent mutation channels:
 
 `self_modify_enabled = false` does not disable L2. To freeze all policy mutation, disable both gates explicitly. Disabling L2 clears its fixed-point state and dwell counter but still evaluates metrics for comparable baselines.
 
-L1 patch candidates are distilled, reflected, sanitized, validated by `CodeSandbox`, and subject to a minimum step cooldown. The behavior-changing surface is structured `RuleEffect`; arbitrary patch code is not executed. When L2 blocks an L1 write, `StepResult.l1_blocked_by_l2` reports the arbitration decision. After a genuinely restored L1 patch, `StepResult.l1.rollback_effect` contains the restored effect; an expired one-step rollback window does not produce this notification.
+L1 patch candidates are distilled, reflected, sanitized, validated by `CodeSandbox`, and subject to a minimum step cooldown. The behavior-changing surface is structured `RuleEffect`; arbitrary patch code is not executed.
 
 ## Schema v6 and migration
 
@@ -176,14 +178,9 @@ The in-process API is:
 ```text
 Kernel::set_event_hook(FnMut(&AuditEvent) + Send + 'static)
 Kernel::clear_event_hook()
-Kernel::set_audit_max_bytes(max_bytes: u64)
-AuditLog::append_with_max_bytes(event, max_bytes)
-ToolGateExecutor::audit_max_bytes(max_bytes)
 ```
 
-A new audit JSONL file is limited to 64 MiB by default. `Kernel::set_audit_max_bytes` changes the per-kernel ceiling, the Python `Kernel` wrapper exposes the same setter, and `ToolGateExecutor::audit_max_bytes` configures tool-event writes. Direct callers can use `AuditLog::append_with_max_bytes` to set a per-append ceiling. The size check includes the serialized record and newline and is serialized across cooperating local writers. An append that would cross the configured limit returns an error before adding bytes; records are never rotated, truncated, or dropped. Existing files that already exceed the limit remain readable, but further appends are rejected until the caller chooses a higher limit. Kernel step and ToolGate audit failures propagate to the caller, and an event hook fires only after its related audit record has been appended successfully.
-
-`AuditLog::byte_len()` returns a cursor position and `AuditLog::poll_after(offset)` returns complete records plus the next cursor. An incomplete trailing JSONL line is held for a later poll; if the file was truncated or rotated, polling resynchronizes from offset zero. A malformed complete record returns an error with its path, line, and byte offset instead of being silently dropped. The line number is relative to the requested polling slice; the byte offset is absolute.
+A hook fires only after the related audit record has been appended successfully. `AuditLog::byte_len()` returns a cursor position and `AuditLog::poll_after(offset)` returns complete records plus the next cursor. An incomplete trailing JSONL line is held for a later poll; if the file was truncated or rotated, polling resynchronizes from offset zero. A malformed complete record returns an error with its path, line, and byte offset instead of being silently dropped. The line number is relative to the requested polling slice; the byte offset is absolute.
 
 The `Kernel::step` event ordering is intentionally observable:
 
@@ -198,8 +195,6 @@ Step
 ```
 
 Audit append, trajectory write, and autosave errors are returned to the caller. A failed optional pre-patch checkpoint does not suppress the primary `PatchAccepted` event; if its own audit append fails, that failure is returned. External execution precedes these writes, so a returned error does not roll back an action already performed by an executor. Integrators must define adapter-specific timeout, idempotency, and recovery behavior.
-
-Trajectory appends have a 64 MiB default file-size limit (`DEFAULT_MAX_TRAJECTORY_BYTES`). Use `Kernel::set_trajectory_max_bytes` to change the per-kernel ceiling; the corresponding getter is available in Rust and Python. A row that would exceed the ceiling fails the step, without truncating or rotating existing history. Legacy files above the configured limit remain readable through replay, but new rows are rejected until the limit is raised.
 
 ## Offline trajectory replay
 
@@ -240,17 +235,6 @@ Stable compatibility surfaces are the public constructors/methods documented her
 - L1/L2 internal heuristics and exact scores.
 - Exact trajectory JSON field set.
 - Exact `AuditEvent` fields beyond the documented tagged variants.
-
-## 0.6.0 public exports
-
-In addition to the 0.5/0.6.x core surface above, `0.6.0` exposes the following public items:
-
-- **Body bus (`src/body/mod.rs`)**: `BodyBus`, `ChannelKind`, `BodyPacket` — `no_std` sensor and actuator channel types that enforce `write_authorized = false` by default.
-- **L1 shadow validation**: `l1_shadow_mode` — dry-run validation mode for L1 changes without mutating committed state.
-- **Hybrid world model (`src/l0/hybrid_predictor.rs`)**: `HybridWorldPredictor` — hybrid world-model predictor.
-- **Weight management (`src/memory/weights.rs`)**: `export_weights`, `verify_weights`, `migrate_payload`, `squash_delta_history` — weight snapshot export, integrity verification, payload schema migration, and incremental delta history compression.
-- **Built-in authorization and encryption primitives**: `TokenBook` provides capability tokens. `Vault` writes XChaCha20-Poly1305 v2 blobs with internally generated 24-byte CSPRNG nonces and PBKDF2-HMAC-SHA256 key derivation (at least 10,000 iterations); legacy v1 blobs remain readable for migration. The cryptographic implementation has not been externally security audited.
-
 - Dashboard internal state and workspace implementation details.
 
 Consumers should not depend on internal module layout or infer policy success solely from `PatchAccepted`/`L2ModulationCommitted`; evaluate consequence, risk, error, rollback, and benchmark results separately.
