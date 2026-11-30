@@ -73,7 +73,7 @@ libm = "0.2"
 indexmap = "=1.9.3"
 toml = { version = "0.7", optional = true }
 clap = { version = "=4.6.10", optional = true, features = ["derive"] }
-ureq = { version = "2.12", default-features = true, optional = true }
+ureq = { version = "3.5", default-features = true, optional = true }
 
 tokio = { version = "1", optional = true, features = ["fs", "io-util", "time", "rt-multi-thread", "macros"] }
 futures = { version = "0.3", optional = true }
