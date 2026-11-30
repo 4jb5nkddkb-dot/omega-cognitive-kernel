@@ -7,9 +7,24 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use omega_cognitive_kernel::{Kernel, KernelMetricsSnapshot};
 
 const SOAK_SEED: u64 = 0x0A14_5EED_CAFE_BABE;
-const SOAK_STEPS: u64 = 256;
+const DEFAULT_SOAK_STEPS: u64 = 256;
 const FILE_LIMIT_BYTES: u64 = 8 * 1024 * 1024;
+const FILE_LIMIT_BYTES_PER_STEP: u64 = 4 * 1024;
 const L2_META_CACHE_CAPACITY: usize = 16;
+
+fn configured_soak_steps() -> u64 {
+    let steps = match std::env::var("OMEGA_SOAK_STEPS") {
+        Ok(value) => value
+            .parse::<u64>()
+            .expect("OMEGA_SOAK_STEPS must be a positive integer"),
+        Err(std::env::VarError::NotPresent) => DEFAULT_SOAK_STEPS,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            panic!("OMEGA_SOAK_STEPS must be valid Unicode")
+        }
+    };
+    assert!(steps > 0, "OMEGA_SOAK_STEPS must be greater than zero");
+    steps
+}
 
 fn temporary_directory(label: &str) -> PathBuf {
     let timestamp = SystemTime::now()
@@ -131,12 +146,15 @@ fn deterministic_soak_keeps_metrics_and_bounded_outputs_valid_across_toggles() {
     let trajectory_path = directory.join("trajectory.jsonl");
     let mut kernel = Kernel::with_state_path(state_path);
     kernel.set_autosave(false);
-    kernel.set_audit_max_bytes(FILE_LIMIT_BYTES);
-    kernel.set_trajectory_max_bytes(FILE_LIMIT_BYTES);
 
+    let soak_steps = configured_soak_steps();
+    let file_limit_bytes =
+        FILE_LIMIT_BYTES.max(soak_steps.saturating_mul(FILE_LIMIT_BYTES_PER_STEP));
+    kernel.set_audit_max_bytes(file_limit_bytes);
+    kernel.set_trajectory_max_bytes(file_limit_bytes);
     let started = Instant::now();
     let mut input_seed = SOAK_SEED;
-    for step in 0..SOAK_STEPS {
+    for step in 0..soak_steps {
         if step % 8 == 0 {
             let cycle = step / 8;
             kernel.set_l1_self_modify_enabled(cycle % 2 == 0);
@@ -182,22 +200,22 @@ fn deterministic_soak_keeps_metrics_and_bounded_outputs_valid_across_toggles() {
             .audit_summary()
             .expect("audit summary should be readable")
             .steps as u64,
-        SOAK_STEPS
+        soak_steps
     );
     assert!(
         fs::metadata(audit_path)
             .expect("audit log should exist")
             .len()
-            <= FILE_LIMIT_BYTES
+            <= file_limit_bytes
     );
     assert!(
         fs::metadata(trajectory_path)
             .expect("trajectory log should exist")
             .len()
-            <= FILE_LIMIT_BYTES
+            <= file_limit_bytes
     );
     eprintln!(
-        "deterministic soak: seed={SOAK_SEED:#x}, steps={SOAK_STEPS}, elapsed={:?}",
+        "deterministic soak: seed={SOAK_SEED:#x}, steps={soak_steps}, elapsed={:?}",
         started.elapsed()
     );
 
