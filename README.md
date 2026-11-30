@@ -285,7 +285,7 @@ memory-bank/           # persistent project context for contributors/agents
 
 ## Development and verification
 
-Already published releases continue to support Rust `1.74`. This proposal raises the minimum to Rust `1.89` starting with the next release so the optional SQLite feature can use the fixed dependency chain for [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459); the change is pending review and does not alter existing releases. Common checks are:
+Already-published releases continue to support Rust `1.74`; this pending proposal does not change them. If accepted, the minimum supported Rust version (MSRV) would move from `1.74` to `1.89` starting with the next release, so the optional SQLite feature can use the fixed dependency chain for [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459). Common checks are:
 
 ```bash
 cargo test
