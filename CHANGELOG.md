@@ -26,6 +26,7 @@
 - Mark v0.14.0 Phases 1–3 complete and add the v0.15.0 dependency, supply-chain, and documentation plan.
 - Archive superseded API/freeze/roadmap snapshots under `docs/archive/` and repair Markdown references. (#197)
 - Remove unused `async-std` dependency, move `tracing-subscriber` to `dev-dependencies`, and split out an independent `cli` feature (#199).
+- Document the Rust `1.95` minimum for the optional eframe `0.37` GUI feature and validate it separately; retain the core and non-GUI Rust `1.89` target.
 
 ### Correctness / safety
 - Harden SSRF guards, L2 gating, non-finite number handling, step saturation, audit shim clamping, and Python 3.10+ compatibility checks (#173–#179).

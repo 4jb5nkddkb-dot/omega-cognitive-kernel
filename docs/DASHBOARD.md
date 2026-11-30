@@ -2,6 +2,10 @@
 
 Desktop control panel for the cognitive kernel (egui).
 
+## Rust version
+
+The optional `gui` feature uses eframe `0.37` and requires Rust `1.95`. This feature-specific floor does not change the core and non-GUI Rust `1.89` MSRV; CI validates the dashboard on `1.95` and the core compatibility subset on `1.89`.
+
 ## Build & run
 
 ```bash

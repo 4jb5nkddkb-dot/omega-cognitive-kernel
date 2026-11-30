@@ -162,7 +162,7 @@ jobs:
         run: cargo test --manifest-path bindings/python/Cargo.toml --locked
 
   gui:
-    name: Dashboard GUI
+    name: Dashboard GUI (Rust 1.95 feature MSRV)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -173,17 +173,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends libwayland-dev
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      # eframe 0.37 requires Rust 1.95; the core MSRV job remains on 1.89.
+      - name: Install GUI feature minimum Rust toolchain
+        uses: dtolnay/rust-toolchain@1.95.0
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
       - name: Test Dashboard binary and fixed-point event parser
-        run: cargo test --locked --features gui --bin omega-dashboard
+        run: cargo test --locked --no-default-features --features std,gui --bin omega-dashboard
 
       - name: Build GUI release binary
-        run: cargo build --locked --release --features gui --bin omega-dashboard
+        run: cargo build --locked --release --no-default-features --features std,gui --bin omega-dashboard
 
   wasm:
     name: WASM portability

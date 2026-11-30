@@ -285,7 +285,9 @@ memory-bank/           # persistent project context for contributors/agents
 
 ## Development and verification
 
-Already-published releases continue to support Rust `1.74`; this pending proposal does not change them. If accepted, the minimum supported Rust version (MSRV) would move from `1.74` to `1.89` starting with the next release, so the optional SQLite feature can use the fixed dependency chain for [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459). Common checks are:
+Already-published releases and maintenance branches continue to support Rust `1.74`; the next release targets Rust `1.89` so the optional SQLite feature can use the fixed dependency chain for [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459). Common checks are:
+
+The optional `gui` feature uses eframe `0.37` and requires Rust `1.95`. This is feature-specific: the core and non-GUI feature set retains the Rust `1.89` MSRV. CI validates the core compatibility subset on Rust `1.89` and the GUI feature on Rust `1.95`.
 
 ```bash
 cargo test
