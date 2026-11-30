@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+- Include `benches/**/*` in root `Cargo.toml` `include` list so `maturin sdist` and PyPI source-distribution builds resolve `[[bench]] name = "core_bench"` cleanly.
+- Point `Cargo.toml` `documentation` metadata to `https://docs.rs/omega-cognitive-kernel` and align `ROADMAP.md` Phase 0 PyPI release status.
+
 ## [0.15.0] - 2026-11-30
 
 ### Security
