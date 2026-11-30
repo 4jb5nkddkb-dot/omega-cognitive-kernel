@@ -12,6 +12,10 @@ python -m pip install omega-cognitive-kernel
 
 The published distribution name is `omega-cognitive-kernel`; the import name is `omega_cognitive_kernel_python`.
 
+## Type-checking support
+
+The package follows PEP 561 and ships type information for the native extension: the wheel includes the `omega_cognitive_kernel_python.pyi` stub and the `py.typed` marker. Type checkers such as mypy and Pyright can use these declarations when your code imports `omega_cognitive_kernel_python`; no separate stub package is needed. The Python binding tests verify that both files are present in the built distribution.
+
 ## Quick start
 
 ```python
