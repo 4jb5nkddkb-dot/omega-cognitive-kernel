@@ -358,7 +358,7 @@ dependencies = [
 
 [[package]]
 name = "omega-cognitive-kernel"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
@@ -376,7 +376,7 @@ dependencies = [
 
 [[package]]
 name = "omega-cognitive-kernel-python"
-version = "0.15.1"
+version = "0.15.2"
 dependencies = [
  "omega-cognitive-kernel",
  "pyo3",
