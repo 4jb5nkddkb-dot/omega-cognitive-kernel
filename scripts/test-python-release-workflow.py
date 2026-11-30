@@ -70,6 +70,11 @@ class PythonReleaseWorkflowTests(unittest.TestCase):
         if "[[bench]]" in cargo_toml:
             self.assertIn('"benches/**/*"', cargo_toml)
 
+    def test_binding_pyproject_includes_pep561_stubs_in_sdist(self):
+        binding_project = (ROOT / "bindings/python/pyproject.toml").read_text()
+        self.assertIn('{ path = "omega_cognitive_kernel_python.pyi", format = "sdist" }', binding_project)
+        self.assertIn('{ path = "py.typed", format = "sdist" }', binding_project)
+
 
 if __name__ == "__main__":
     unittest.main()

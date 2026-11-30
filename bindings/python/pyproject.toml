@@ -32,6 +32,10 @@ Issues = "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues"
 features = ["pyo3/extension-module"]
 compatibility = "manylinux2014"
 skip-audit = true
+include = [
+    { path = "omega_cognitive_kernel_python.pyi", format = "sdist" },
+    { path = "py.typed", format = "sdist" },
+]
 
 [build-system]
 requires = ["maturin>=1.4,<2.0"]
