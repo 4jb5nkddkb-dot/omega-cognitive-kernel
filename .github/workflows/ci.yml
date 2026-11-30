@@ -247,7 +247,8 @@ jobs:
         run: cargo clippy --locked --all-targets --no-default-features --features msrv -- -D warnings
 
       - name: Run tests at MSRV
-        run: cargo test --locked --all-targets --no-default-features --features msrv --verbose
+        # --all-targets includes CLI integration tests, so enable their required binary feature.
+        run: cargo test --locked --all-targets --no-default-features --features msrv,cli --verbose
 
   core-benchmark-smoke:
     name: Core benchmark JSON smoke
