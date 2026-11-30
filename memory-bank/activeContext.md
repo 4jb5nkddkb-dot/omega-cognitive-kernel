@@ -27,6 +27,7 @@ For changes affecting behavior, start at `Kernel::step` in `src/api.rs` and foll
 
 ## Open engineering priorities
 
+- **Adaptive protocol design:** `docs/ADAPTIVE_V1.md` now proposes an observation → policy proposal → host execution receipt → attributed feedback lifecycle. This is unimplemented. Preserve keep defaults, non-executable shadow proposals, existing layer gates, stable-ID conflict handling, and fail-closed persistence during its review; do not treat protocol v1 as a crate 1.0 release decision.
 - Conduct end-to-end comparative evaluations in real-world business scenarios.
 - Keep `0.x` feature gates, `missing_docs` / doctests, Prometheus metrics, soak tests, and `cargo-deny` checks green in CI.
 - Cut the next `0.x` release on demand with synchronized publishing to GitHub Releases, PyPI, and crates.io.

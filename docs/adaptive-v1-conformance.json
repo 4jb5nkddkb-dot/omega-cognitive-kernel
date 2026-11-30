@@ -1,0 +1,183 @@
+{
+  "format": "omega-adaptive-conformance",
+  "format_version": 1,
+  "protocol_draft": "0.2",
+  "status": "design_fixture_not_runtime_output",
+  "defaults": {
+    "mode": "keep",
+    "confirmed_policy_version": 0,
+    "confirmed_params": { "temperature": 0.25 },
+    "max_pending_active_proposals": 1
+  },
+  "cases": [
+    {
+      "id": "same_request_replays_original_response",
+      "given": {
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "proposal_id": "00000000-0000-4000-8000-000000000101",
+        "request_digest": "digest-request-a"
+      },
+      "operations": ["propose_active", "propose_same_request_same_digest"],
+      "expect": {
+        "response": "original_active_proposal",
+        "new_checkpoint_count": 0,
+        "confirmed_policy_version": 0,
+        "candidate_version": 1
+      }
+    },
+    {
+      "id": "same_request_rejects_different_payload",
+      "given": {
+        "request_id": "00000000-0000-4000-8000-000000000002",
+        "original_digest": "digest-request-a",
+        "retry_digest": "digest-request-b"
+      },
+      "operations": ["propose_active", "propose_same_request_different_digest"],
+      "expect": {
+        "error": "StepIdConflict",
+        "revision_changed": false,
+        "learning_updates": 0
+      }
+    },
+    {
+      "id": "shadow_cannot_be_applied",
+      "given": {
+        "mode": "shadow",
+        "proposal_id": "00000000-0000-4000-8000-000000000103"
+      },
+      "operations": ["propose_shadow", "acknowledge_applied"],
+      "expect": {
+        "error": "InvalidTransition",
+        "confirmed_policy_version": 0,
+        "learning_updates": 0
+      }
+    },
+    {
+      "id": "pending_active_blocks_next_active",
+      "given": {
+        "mode": "active",
+        "pending_proposal_id": "00000000-0000-4000-8000-000000000104"
+      },
+      "operations": ["propose_active_with_new_ids"],
+      "expect": {
+        "response": "keep_pending",
+        "confirmed_policy_version": 0,
+        "new_pending_proposals": 0
+      }
+    },
+    {
+      "id": "partial_application_does_not_confirm_policy",
+      "given": {
+        "candidate_params": { "temperature": 0.2, "max_concurrency": 4.0 },
+        "applied_params": { "temperature": 0.2, "max_concurrency": 3.0 }
+      },
+      "operations": ["propose_active", "acknowledge_applied"],
+      "expect": {
+        "error": "PolicySnapshotMismatch",
+        "confirmed_policy_version": 0,
+        "learning_updates": 0
+      }
+    },
+    {
+      "id": "unknown_outcome_requires_reconciliation",
+      "given": {
+        "proposal_id": "00000000-0000-4000-8000-000000000106",
+        "execution_id": "00000000-0000-4000-8000-000000000206",
+        "feedback_id": "00000000-0000-4000-8000-000000000306"
+      },
+      "operations": ["propose_active", "acknowledge_applied", "feedback_unknown"],
+      "expect": {
+        "state": "ReconciliationRequired",
+        "learning_updates": 0,
+        "next_active_response": "keep_pending"
+      }
+    },
+    {
+      "id": "completed_feedback_is_consumed_once",
+      "given": {
+        "feedback_id": "00000000-0000-4000-8000-000000000307",
+        "reward": 0.75,
+        "error_delta": -0.1,
+        "risk_delta": 0.0
+      },
+      "operations": ["propose_active", "acknowledge_applied", "feedback_completed", "feedback_same_payload"],
+      "expect": {
+        "learning_updates": 1,
+        "duplicate_response": "original_feedback_receipt"
+      }
+    },
+    {
+      "id": "completed_feedback_settles_and_allows_next_proposal",
+      "given": {
+        "mode": "active",
+        "confirmed_policy_version": 0,
+        "feedback_id": "00000000-0000-4000-8000-000000000308",
+        "reward": 0.8,
+        "error_delta": -0.05,
+        "risk_delta": 0.0
+      },
+      "operations": ["propose_active", "acknowledge_applied", "feedback_completed", "propose_active_with_new_ids"],
+      "expect": {
+        "state_after_feedback": "Settled",
+        "confirmed_policy_version_after_ack": 1,
+        "learning_updates": 1,
+        "next_active_response": "active_proposal",
+        "next_candidate_version": 2
+      }
+    },
+    {
+      "id": "recovery_restores_old_params_with_new_version",
+      "given": {
+        "confirmed_policy_version": 2,
+        "confirmed_params": { "temperature": 0.1 },
+        "recovery_params": { "temperature": 0.25 },
+        "next_candidate_version": 3
+      },
+      "operations": ["recommend_recovery", "propose_recovery", "acknowledge_recovery_applied"],
+      "expect": {
+        "confirmed_params": { "temperature": 0.25 },
+        "confirmed_policy_version": 3,
+        "next_candidate_version": 4,
+        "reused_old_policy_version": false
+      }
+    },
+    {
+      "id": "legacy_snapshot_cannot_gain_active_permission",
+      "given": { "snapshot_version": 6, "active_mode_requested": true },
+      "operations": ["restore", "propose_active"],
+      "expect": {
+        "response": "keep",
+        "active_permission_granted": false,
+        "learning_updates": 0
+      }
+    },
+    {
+      "id": "saved_revision_requires_commit_reconciliation",
+      "given": {
+        "journal": "prepared",
+        "snapshot_revision": 8,
+        "committed_marker": false
+      },
+      "operations": ["restore", "propose_same_request_same_digest"],
+      "expect": {
+        "action": "verify_revision_then_complete_commit",
+        "new_checkpoint_count": 0,
+        "response": "original_persisted_response"
+      }
+    },
+    {
+      "id": "expired_tombstone_never_reexecutes",
+      "given": {
+        "completed_response_count": 1024,
+        "request_retention_expired": true,
+        "tombstone_present": true
+      },
+      "operations": ["propose_same_request_same_digest"],
+      "expect": {
+        "error": "Expired",
+        "new_checkpoint_count": 0,
+        "learning_updates": 0
+      }
+    }
+  ]
+}
