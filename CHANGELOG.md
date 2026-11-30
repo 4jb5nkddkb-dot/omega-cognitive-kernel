@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Proposal — pending review
+- Proposed for the next release: fix [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459) by upgrading the optional SQLite integration to `rusqlite 0.43.0` / `libsqlite3-sys 0.40.0` and removing its global audit ignore. This proposal raises the Rust MSRV from 1.74 to 1.89 starting with the next release only; already published versions are unchanged. Highlight the toolchain transition in the next release notes before publication.
+
 ### Added
 - Add optional `sqlite` feature with `SqliteStateStore` for SQLite-backed state persistence (#181).
 - Add Python PEP 561 type stubs and in-memory backend support (#183).

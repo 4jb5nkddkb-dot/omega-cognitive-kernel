@@ -140,7 +140,7 @@ Trajectory replay summarizes existing JSONL rows without re-executing the world.
 
 ## Feature and portability boundaries
 
-The crate is Rust 2021 with MSRV `1.74`. The `std` feature gates product-facing filesystem, audit, configuration, task, and persistence modules. Optional feature groups provide TOML, `ureq`, `reqwest`, GUI, async adapters, WASM support, and docs.rs attributes. The `msrv` feature intentionally avoids dependency combinations that require Rust 2024-era transitive packages.
+This proposal sets the next-release MSRV to Rust `1.89`; main and already published versions remain at `1.74` until the proposal is accepted. The `std` feature gates product-facing filesystem, audit, configuration, task, and persistence modules. Optional feature groups provide TOML, `ureq`, `reqwest`, GUI, async adapters, WASM support, and docs.rs attributes. The `msrv` feature gives CI a focused core feature set without optional network and TOML integrations.
 
 The portability goal is to keep core data types and orchestration usable in reduced environments, while filesystem persistence, network adapters, GUI, and some task utilities remain host-feature concerns.
 

@@ -8,7 +8,7 @@ The project is currently a research prototype. The source package declares versi
 
 1. **Safety before autonomy.** Keep L1 self-modification disabled by default, preserve the independent L2 gate, and require bounded effects, explicit consequence feedback, and rollback paths for new mutation behavior.
 2. **Evidence before product claims.** Do not describe L2 modulation as an improvement until reproducible benchmarks demonstrate better or safer outcomes than the disabled-L2 baseline.
-3. **Compatibility is a feature.** Treat public Rust APIs, Python wrappers, `KernelSnapshot`, `AuditEvent`, JSONL formats, feature flags, and the core Rust package's 1.74 MSRV as compatibility surfaces. The Python binding has a separate Rust build MSRV.
+3. **Compatibility is a feature.** Treat public Rust APIs, Python wrappers, `KernelSnapshot`, `AuditEvent`, JSONL formats, feature flags, and the proposed next-release Rust 1.89 MSRV as compatibility surfaces.
 4. **Operational visibility is mandatory.** New behavior must be inspectable through status, audit, trajectory, metrics, or an equivalent deterministic test artifact.
 5. **Keep the open core focused.** Hosted multi-tenancy, managed policy packs, and enterprise control-plane features should remain separately scoped rather than silently expanding the MIT runtime.
 
@@ -20,9 +20,9 @@ The current implementation provides a generic `Kernel<O, D, E>` over observer, d
 
 ### Language and build compatibility
 
-- **Core Rust:** The root `Cargo.toml` declares Rust 1.74 as its MSRV, and CI tests the core package with Rust 1.74 using the `msrv` feature ([CI workflow](.github/workflows/ci.yml)).
+- **Core Rust proposal:** This branch proposes Rust 1.89 for the next release and updates the candidate manifest/CI accordingly. Main and already published versions remain at Rust 1.74 until the proposal is accepted ([CI workflow](.github/workflows/ci.yml)).
 - **Python:** The package declares CPython 3.10–3.15 support, and CI builds and tests a wheel for each version ([package metadata](pyproject.toml), [Python CI](.github/workflows/ci.yml)). The release workflow defines Linux, Windows, and macOS wheel build and install-test jobs for the same version range ([PyPI workflow](.github/workflows/release-pypi.yml)).
-- **Python binding build:** The binding package separately declares Rust 1.83 and uses PyO3 0.29.3; this build minimum is not the core Rust MSRV ([binding manifest](bindings/python/Cargo.toml), [binding MSRV CI](.github/workflows/ci.yml)).
+- **Python binding build proposal:** The candidate next-release binding manifest and CI use Rust 1.89 with PyO3 0.29.3; this proposal is pending review ([binding manifest](bindings/python/Cargo.toml), [binding MSRV CI](.github/workflows/ci.yml)).
 
 ### Known baseline gaps
 
@@ -316,12 +316,12 @@ Continue 0.x polishing across embedded/WASM target parity, Python/CLI feature pa
 Make the dependency graph easier to audit and maintain, strengthen supply-chain checks, and keep current documentation accurate while preserving the portable core and the 0.x compatibility line.
 
 ### Compatibility guardrails
-- Preserve Rust 1.74 MSRV, `no_std` plus `alloc` support, `#![forbid(unsafe_code)]`, and `#![warn(missing_docs)]`.
+- Evaluate the proposed Rust 1.89 next-release MSRV while preserving `no_std` plus `alloc`, `#![forbid(unsafe_code)]`, and `#![warn(missing_docs)]`.
 - Add no external crate dependencies; remove or isolate unnecessary dependencies only when the supported feature and target matrix remains green.
 - Keep optional integrations opt-in and prevent host-only dependencies from leaking into portable builds.
 
 ### Planned Phases
-- [ ] **Phase 1 — Lean Dependency Graph & Feature Boundaries:** Classify direct and transitive dependencies by feature and target, remove unused dependencies, separate CLI/diagnostic tools from the core feature set where appropriate, and verify default, optional, Rust 1.74, `no_std`, and WASM builds.
+- [ ] **Phase 1 — Lean Dependency Graph & Feature Boundaries:** Classify direct and transitive dependencies by feature and target, remove unused dependencies, separate CLI/diagnostic tools from the core feature set where appropriate, and verify default, optional, the proposed Rust 1.89 toolchain, `no_std`, and WASM builds.
 - [ ] **Phase 2 — Supply-Chain Governance:** Define auditable dependency-update, vulnerability-advisory, license, and exception policies; validate lockfile and source provenance with existing CI tooling, without adding runtime dependencies.
 - [ ] **Phase 3 — Documentation Hygiene:** Keep current guides aligned with the feature graph and public API, retain superseded references in a clearly marked archive, and validate internal Markdown links offline across the repository.
 

@@ -3,7 +3,7 @@
 name = "omega-cognitive-kernel-python"
 version = "0.10.0"
 edition = "2021"
-rust-version = "1.83"
+rust-version = "1.89"
 description = "Python bindings for omega-cognitive-kernel"
 license = "MIT"
 repository = "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel"
@@ -14,10 +14,8 @@ name = "omega_cognitive_kernel_python"
 crate-type = ["cdylib"]
 
 [dependencies]
-# The Python API exposes the simulated adapters only; avoid the core's default
-# ureq feature, which pulls in an edition-2024 dependency requiring Rust 1.85.
-# Keep the binding lockfile's indexmap at 2.13.1: 2.14.2 uses edition 2024
-# and exceeds this package's declared Rust 1.83 minimum.
+# The Python API exposes simulated adapters only; avoid the core's default
+# ureq feature to keep the extension on the smaller adapter dependency surface.
 omega-cognitive-kernel = { path = "../../", default-features = false, features = ["std", "toml"] }
 pyo3 = { version = "0.29.3", features = ["extension-module"] }
 serde = { version = "1", features = ["derive"] }

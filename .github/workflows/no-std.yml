@@ -37,21 +37,21 @@ jobs:
         run: ./scripts/test-no-std.sh
 
   core-no-std-msrv:
-    name: Rust 1.74 embedded no_std check
+    name: Rust 1.89 embedded no_std check
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install Rust 1.74 toolchain and embedded target
-        uses: dtolnay/rust-toolchain@1.74.0
+      - name: Install Rust 1.89 toolchain and embedded target
+        uses: dtolnay/rust-toolchain@1.89.0
         with:
           targets: thumbv7em-none-eabihf
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Check kernel core with Rust 1.74 and no_std target
+      - name: Check kernel core with Rust 1.89 and no_std target
         run: cargo check --locked --target thumbv7em-none-eabihf --no-default-features
 
   core-no-std:

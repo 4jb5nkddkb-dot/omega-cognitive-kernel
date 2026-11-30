@@ -34,7 +34,7 @@ The default feature set is `std`, `cli`, `ureq`, and `toml`. These features cove
 | `async` | Adds asynchronous adapter/runtime dependencies (`tokio` and `futures`) and includes the async HTTP transport (`reqwest`). Use it when the host needs async I/O; it is not part of the default feature set. |
 | `reqwest` | Adds the optional async HTTP transport. Enable it directly only when using an async HTTP adapter; it is also enabled by `async`. |
 | `gui` | Adds the `eframe`, `egui`, and `rfd` desktop UI dependencies and implies `toml`. The dashboard binary additionally requires `std`. |
-| `msrv` | Alias for the Rust 1.74-compatible `std` subset. It intentionally excludes TOML and network features whose dependency trees require newer Rust editions. |
+| `msrv` | Focused `std` subset used by this proposal branch's Rust 1.89 minimum-toolchain CI job. The proposed baseline would apply from the next release; main remains at Rust 1.74 pending acceptance. |
 | `docsrs` | Internal documentation-build marker for rendering feature availability with `doc_cfg`; applications normally should not enable it. |
 
 To use only the portable core, set `default-features = false`. Add `std` when the application needs filesystem-backed state or the product `Kernel`; add `toml`, `ureq`, `async`/`reqwest`, or `gui` only for the corresponding integration.

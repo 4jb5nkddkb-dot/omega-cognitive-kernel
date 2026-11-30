@@ -1,7 +1,2 @@
-# RUSTSEC-2026-0459 is conditional on libsqlite3-sys's bundled SQLite source.
-# This project disables rusqlite/bundled and links to system SQLite; both
-# SqliteStateStore constructors reject linked versions below 3.54.0 before any
-# database is opened. Keep this single, scoped ignore while rusqlite 0.31 keeps
-# the Rust 1.74-compatible libsqlite3-sys 0.28 dependency.
 [advisories]
-ignore = ["RUSTSEC-2026-0459"]
+ignore = []

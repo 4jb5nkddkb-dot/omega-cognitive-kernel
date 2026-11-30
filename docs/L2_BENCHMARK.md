@@ -18,10 +18,10 @@ The benchmark uses only dependencies already used by the crate; it adds no bench
 
 Each case has 3 warmup rounds and then 21 samples of 16 iterations (336 measured operations). Cases reuse and mutate their session, gate, or kernel state, so `ns/op` is the average cost of the named operation in an evolving sequence, not a cold one-shot latency. Each `l2.gate.anomaly_and_return_to_stable` operation includes one anomaly step and three stable steps. The reported p50/p95 are percentiles of the 21 per-sample mean latencies, not percentiles of individual operation latencies. Treat results as observational trends, not a hard regression threshold.
 
-`--json` writes the result object as pretty JSON to stdout, suitable for capture as an artifact. To build and run this benchmark with the Rust 1.74-compatible feature set (standard library enabled, default network and TOML features disabled), use:
+`--json` writes the result object as pretty JSON to stdout, suitable for capture as an artifact. To build and run this benchmark with the focused `msrv` feature set (standard library enabled, default network and TOML features disabled) on the Rust 1.89 minimum toolchain proposed for the next release, use:
 
 ```bash
-cargo +1.74.0 bench --locked --no-default-features --features msrv --bench core_bench -- --json
+cargo +1.89.0 bench --locked --no-default-features --features msrv --bench core_bench -- --json
 ```
 
 ## Run the L2 task benchmark

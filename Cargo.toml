@@ -2,7 +2,7 @@
 name = "omega-cognitive-kernel"
 version = "0.10.0"
 edition = "2021"
-rust-version = "1.74"
+rust-version = "1.89"
 default-run = "omega-kernel"
 description = "Online strategy-patch runtime: training-free RuleEffect adaptation with audit and rollback"
 license = "MIT"
@@ -46,7 +46,7 @@ toml = ["dep:toml"]
 # Optional SQLite-backed snapshot persistence; not enabled by default.
 # Links to system SQLite (not bundled) and requires version 3.54.0 or newer.
 sqlite = ["std", "dep:rusqlite"]
-# Network deps (ureq/reqwest) pulled out of std for MSRV compatibility.
+# Network deps remain separate from std so consumers can opt into transports.
 # ureq/reqwest pull in idna_adapter requiring Rust 2024 edition.
 ureq = ["dep:ureq", "dep:url"]
 reqwest = ["dep:reqwest", "dep:url"]
@@ -57,9 +57,8 @@ wasm = ["getrandom/js"]
 # docs.rs feature to enable #[cfg_attr(docsrs, doc(cfg(...)))] rendering
 docsrs = []
 
-# MSRV-compatible subset: std without network deps (ureq/reqwest pull in
-# idna_adapter requiring Rust 2024 edition, incompatible with Rust 1.74).
-# Also excludes toml (toml_edit requires indexmap 2.x / Rust 2024).
+# Core compatibility subset used by the MSRV CI job; excludes optional network
+# and TOML integrations so the minimum-toolchain check stays focused.
 msrv = ["std"]
 
 [dependencies]
@@ -71,10 +70,7 @@ anyhow = { version = "1", default-features = false }
 tracing = { version = "0.1", default-features = false }
 hashbrown = { version = "0.14", default-features = false, features = ["serde", "ahash"] }
 libm = "0.2"
-# indexmap 2.x requires Rust 2024 edition; pin to 1.x for MSRV 1.74 compatibility.
 indexmap = "=1.9.3"
-# toml 0.8 uses toml_edit 0.22 which requires indexmap 2.x (Rust 2024).
-# Pin to 0.7.x which uses toml_edit 0.19 (compatible with indexmap 1.x / Rust 2021).
 toml = { version = "0.7", optional = true }
 clap = { version = "=4.5.43", optional = true, features = ["derive"] }
 ureq = { version = "2.12", default-features = true, optional = true }
@@ -85,8 +81,8 @@ reqwest = { version = "0.12", optional = true, features = ["json", "rustls-tls",
 chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"], optional = true }
 url = { version = "2.5", optional = true }
 getrandom = { version = "0.2", optional = true }
-# Keep rusqlite at the Rust 1.74-compatible version; do not enable its bundled SQLite.
-rusqlite = { version = "=0.31.0", default-features = false, optional = true }
+# Use the advisory-fixed rusqlite line and link system SQLite, not bundled SQLite.
+rusqlite = { version = "=0.43.0", default-features = false, optional = true }
 
 [dev-dependencies]
 tracing-subscriber = "0.3"

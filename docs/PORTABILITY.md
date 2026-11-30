@@ -22,7 +22,7 @@
 | no_std core       | 基本完成   | portable UUID / time helpers 已加入       |
 | WASM runtime smoke| CI 已覆盖  | 见 `scripts/test-wasm-runtime.sh`         |
 | Host-gated std    | 已实现     | 文件 IO、网络、CLI 通过 feature 隔离      |
-| MSRV 1.74         | 已锁定     | 依赖图已 pin，Clippy 在 1.74 通过         |
+| 提案 MSRV 1.89    | 待审核     | 仅拟从下一版生效；main/已发布版本仍为 1.74 |
 | Dashboard / CLI   | 仅 std     | 依赖 `std` + `gui` feature                |
 
 ## 已知限制

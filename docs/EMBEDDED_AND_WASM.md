@@ -4,11 +4,11 @@ This guide describes the portable library surface of Omega Cognitive Kernel and 
 
 ## Embedded `no_std` core
 
-The `thumbv7em-none-eabihf` target is checked with Rust 1.74, the crate's declared minimum supported Rust version. To run the checks locally:
+This proposal raises the embedded `no_std` check to Rust 1.89 for the next release. Until accepted, main and already published versions remain at Rust 1.74. To test this proposal branch locally:
 
 ```sh
-rustup target add --toolchain 1.74.0 thumbv7em-none-eabihf
-cargo +1.74.0 check --locked --target thumbv7em-none-eabihf --no-default-features
+rustup target add --toolchain 1.89.0 thumbv7em-none-eabihf
+cargo +1.89.0 check --locked --target thumbv7em-none-eabihf --no-default-features
 
 rustup target add thumbv7em-none-eabihf
 ./scripts/test-no-std.sh

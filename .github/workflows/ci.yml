@@ -54,14 +54,14 @@ jobs:
         run: cargo build --locked --release --bin omega-kernel
 
   sqlite-state-store:
-    name: SQLite state store (Rust 1.74, SQLite 3.54.0)
+    name: SQLite state store (Rust 1.89, SQLite 3.54.0)
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install Rust 1.74 toolchain
-        uses: dtolnay/rust-toolchain@1.74.0
+      - name: Install Rust 1.89 toolchain
+        uses: dtolnay/rust-toolchain@1.89.0
 
       - name: Build system SQLite 3.54.0
         shell: bash
@@ -143,12 +143,12 @@ jobs:
         run: python -m pytest
 
   python-binding-msrv:
-    name: Python binding MSRV (Rust 1.83)
+    name: Python binding MSRV (Rust 1.89)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@1.83.0
+      - uses: dtolnay/rust-toolchain@1.89.0
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v6
         with:
@@ -225,14 +225,14 @@ jobs:
             target/wasm32-wasip1/debug/examples/wasm_runtime_smoke.wasm
 
   msrv:
-    name: MSRV Rust 1.74
+    name: MSRV Rust 1.89
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
 
       - name: Install MSRV toolchain
-        uses: dtolnay/rust-toolchain@1.74.0
+        uses: dtolnay/rust-toolchain@1.89.0
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
@@ -240,8 +240,8 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      # MSRV job uses `msrv` feature (std without ureq/reqwest) to avoid
-      # idna_adapter requiring Rust 2024 edition.
+      # Keep the minimum-toolchain job focused on the core feature subset;
+      # optional network and TOML integrations are exercised by stable CI.
       # Must use --no-default-features to disable default "std" feature.
       - name: Clippy at MSRV
         run: cargo clippy --locked --all-targets --no-default-features --features msrv -- -D warnings
