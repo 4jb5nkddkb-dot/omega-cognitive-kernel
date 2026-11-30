@@ -321,9 +321,9 @@ Make the dependency graph easier to audit and maintain, strengthen supply-chain 
 - Keep optional integrations opt-in and prevent host-only dependencies from leaking into portable builds.
 
 ### Planned Phases
-- [ ] **Phase 1 — Lean Dependency Graph & Feature Boundaries:** Classify direct and transitive dependencies by feature and target, remove unused dependencies, separate CLI/diagnostic tools from the core feature set where appropriate, and verify default, optional, the proposed Rust 1.89 toolchain, `no_std`, and WASM builds.
-- [ ] **Phase 2 — Supply-Chain Governance:** Define auditable dependency-update, vulnerability-advisory, license, and exception policies; validate lockfile and source provenance with existing CI tooling, without adding runtime dependencies.
-- [ ] **Phase 3 — Documentation Hygiene:** Keep current guides aligned with the feature graph and public API, retain superseded references in a clearly marked archive, and validate internal Markdown links offline across the repository.
+- [ x] **Phase 1 — Lean Dependency Graph & Feature Boundaries:** Classify direct and transitive dependencies by feature and target, remove unused dependencies, separate CLI/diagnostic tools from the core feature set where appropriate, and verify default, optional, the proposed Rust 1.89 toolchain, `no_std`, and WASM builds. (#199)
+- [ x] **Phase 2 — Supply-Chain Governance:** Define auditable dependency-update, vulnerability-advisory, license, and exception policies; validate lockfile and source provenance with existing CI tooling, without adding runtime dependencies. (#200, #201)
+- [ x] **Phase 3 — Documentation Hygiene:** Keep current guides aligned with the feature graph and public API, retain superseded references in a clearly marked archive, and validate internal Markdown links offline across the repository. (#197, #198)
 
 ### Exit Criteria
 - The documented feature graph matches the manifest, unused dependencies are removed or explicitly justified, and supported portability gates remain intact.

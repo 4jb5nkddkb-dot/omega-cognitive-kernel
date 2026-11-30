@@ -2,30 +2,31 @@
 
 ## Source snapshot
 
-This context reflects the `main` source tree after PR #42 and the documentation corrections prepared on `docs/repo-audit-fixes`. The crate and Python binding declare source version `0.6.0`, Rust 2021, MSRV `1.74`, and persistence schema `6`. Source-package versions and registry/tag availability are tracked separately.
+Updated as of `2026-11-30` on branch `docs/v0.15.0-full-docs-and-memory-sync`.
 
-## Current implementation focus
+- **Published release baseline:** `v0.10.0` (published on GitHub Releases, crates.io, and PyPI).
+- **Current `main` branch status:** All `v0.11.0`–`v0.15.0` changes (PRs `#153`–`#201`) are merged into `main`, awaiting an on-demand `0.x` release cut.
+- **Release strategy:** Continue iterating and polishing in the `0.x` series rather than rushing a major-version transition.
 
-The 0.6.0 changelog and code cover generic decision makers and correctness/safety at the product step boundary. `Kernel<O, D, E>` accepts a `DecisionMaker`; `BanditKernel` and `with_bandit_ucb` support UCB-based bandit decisions. Persistence failures are fail-closed: audit append, trajectory write, and autosave errors return through `Kernel::step`. Event hooks run only after audit append. Atomic snapshot replacement preserves the previous file if replacement fails. Schema v2 persists L1 enablement, patch cooldown, and the L2 pre-commit effect across restarts; schema v6 additionally retains controller state and a per-instance case-replay cursor.
+## Current implementation focus (`v0.11.0`–`v0.15.0` landed on `main`)
 
-L1 restores its previous `RuleEffect` when an accepted patch worsens error by more than the configured threshold on the next observation. L2 queues an immutable `L2Policy` for a subsequent L0 decision, tracks its actual execution attribution, and retains separate consequence/rollback state. The status surface exposes fixed-point, cooldown, consequence, and defensive-mode state.
+The `main` tree (see [CHANGELOG.md](../CHANGELOG.md)) now incorporates:
+
+- **Pluggable persistence & async storage:** Pluggable `File`, `Memory`, `SQLite`, and `Async` storage backends for kernel state, audit logs, and trajectories.
+- **Kernel encapsulation & clean public surface:** Full `Kernel` encapsulation with `UtcTimestamp` and `BTreeMap` exposed on the public API surface.
+- **Documentation & doctest enforcement:** `missing_docs` coverage across public items alongside runnable Rust doctests.
+- **Python bindings polish:** PEP 561 type stubs (`py.typed` / `.pyi`) and Python context manager support.
+- **Observability & soak testing:** Prometheus metrics export and 10,000-step timed soak testing.
+- **Cross-target CI gates:** Automated CI verification gates for `thumbv7em` and `wasm32` targets.
+- **Dependency slimming & `cli` split:** Workspace/crate dependency reduction and separation of the `cli` target.
+- **Supply-chain & security hardening:** `cargo-deny` policy checks, Dependabot automation, and resolution of `RUSTSEC-2026-0459`.
 
 ## Active code path to keep stable
 
-For changes affecting behavior, start at `Kernel::step` in `src/api.rs`, follow `OmegaOrchestrator::run_once`, then inspect the relevant layer and persistence/audit code. The most compatibility-sensitive paths are `RuleEffect::sanitize`, L1's `self_modify_enabled` gate, L2's independent `enabled` gate, `KernelSnapshot::migrate`, and the ordering of audit/trajectory/autosave writes.
+For changes affecting behavior, start at `Kernel::step` in `src/api.rs` and follow the storage/audit/trajectory pipeline and Python binding boundaries. Maintain compatibility across pluggable storage backends (`File`, `Memory`, `SQLite`, `Async`), `UtcTimestamp`/`BTreeMap` public types, and `thumbv7em`/`wasm32` feature gates.
 
-## Deferred product work
+## Open engineering priorities
 
-The roadmap still defers a full multi-tenant control plane, a workspace multi-kernel orchestration service, and possible docs.rs feature-flag polish. These are not present as runtime services in the current source.
-
-The current branch `test/l2-gain-matrix` adds `benchmark-l2-gain`, a fixed four-scenario, two-seed-set L1/L2 factorial assessment focused on L2-only external reward. It retains the existing `benchmark-l1l2` fixture and production gate defaults, adds explicit discovery/validation, execution and stable-safety verdicts, and supplies CI smoke reports. The completed 960-run matrix found no reproducible L2 benefit; primary reward differences were negative in both seed sets. Full details and artifact checksum are in `docs/EXPERIMENTS.md`.
-
-The earlier `benchmark-l1l2` fixture compares L0, L1-only, L2-only, and L1+L2 without changing production gate defaults or state schema. `StepResult::l1_blocked_by_l2` and `BanditReport::mean_adjusted_reward` expose mechanism and learning-feedback accounting. Neither matrix establishes a reproducible L1/L2 benefit. Raw JSON artifacts remain outside the repository.
-
-## Open engineering questions
-
-The current tree retains resident L2 state through schema v6, including controller/cache state, validated pending/applied policy snapshots, and a per-instance case-replay cursor. New kernels and missing `[l2]` configuration enable L2 by default; legacy snapshots without an explicit L2 permission remain disabled. L1 self-modification remains disabled by default. Current documentation distinguishes the `L2Policy` intervention path from L1's discrete `RuleEffect` patches. Optional feature combinations, especially `async`, `gui`, `wasm`, and `msrv`, deserve continued CI coverage when dependencies change. Any schema or audit enum change requires a migration/compatibility decision before implementation.
-
-## Maintenance rule
-
-When active work changes, update this file with the exact module/path, behavior, blocker, and verification result. Keep claims grounded in source or executed tests; this file is not a substitute for the API or architecture documentation.
+- Conduct end-to-end comparative evaluations in real-world business scenarios.
+- Keep `0.x` feature gates, `missing_docs` / doctests, Prometheus metrics, soak tests, and `cargo-deny` checks green in CI.
+- Cut the next `0.x` release on demand with synchronized publishing to GitHub Releases, PyPI, and crates.io.
