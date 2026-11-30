@@ -40,7 +40,7 @@ pub trait Observer {
 
 /// External world observation interface (asynchronous).
 ///
-/// Async version of [`Observer`] for use with async runtimes (tokio, async-std).
+/// Async version of [`Observer`] for use with async runtimes (tokio).
 /// Requires the `async` feature (which implies `std`).
 #[cfg(all(feature = "std", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "async"))))]

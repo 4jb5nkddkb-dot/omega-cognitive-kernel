@@ -26,7 +26,7 @@ include = [
 ]
 
 [features]
-default = ["std", "ureq", "toml"]
+default = ["std", "cli", "ureq", "toml"]
 # std feature: enables std support + core deps (serde, chrono, etc.).
 # Does NOT include toml (which pulls indexmap 2.x / Rust 2024).
 std = [
@@ -37,11 +37,10 @@ std = [
   "uuid/std",
   "anyhow/std",
   "tracing/std",
-  "dep:clap",
-  "dep:tracing-subscriber",
   "dep:chacha20poly1305",
   "dep:getrandom",
 ]
+cli = ["std", "dep:clap"]
 # Optional toml support (requires indexmap 2.x / Rust 2024).
 toml = ["dep:toml"]
 # Optional SQLite-backed snapshot persistence; not enabled by default.
@@ -52,7 +51,7 @@ sqlite = ["std", "dep:rusqlite"]
 ureq = ["dep:ureq", "dep:url"]
 reqwest = ["dep:reqwest", "dep:url"]
 gui = ["dep:eframe", "dep:egui", "dep:rfd", "toml"]
-async = ["dep:tokio", "dep:async-std", "dep:futures", "reqwest"]
+async = ["dep:tokio", "dep:futures", "reqwest"]
 # Enable wasm32-unknown-unknown support (requires getrandom with js feature)
 wasm = ["getrandom/js"]
 # docs.rs feature to enable #[cfg_attr(docsrs, doc(cfg(...)))] rendering
@@ -78,11 +77,9 @@ indexmap = "=1.9.3"
 # Pin to 0.7.x which uses toml_edit 0.19 (compatible with indexmap 1.x / Rust 2021).
 toml = { version = "0.7", optional = true }
 clap = { version = "=4.5.43", optional = true, features = ["derive"] }
-tracing-subscriber = { version = "0.3", optional = true }
 ureq = { version = "2.12", default-features = true, optional = true }
 
 tokio = { version = "1", optional = true, features = ["fs", "io-util", "time", "rt-multi-thread", "macros"] }
-async-std = { version = "1", optional = true, features = ["attributes"] }
 futures = { version = "0.3", optional = true }
 reqwest = { version = "0.12", optional = true, features = ["json", "rustls-tls", "stream"] }
 chacha20poly1305 = { version = "=0.10.1", default-features = false, features = ["alloc"], optional = true }
@@ -91,6 +88,8 @@ getrandom = { version = "0.2", optional = true }
 # Keep rusqlite at the Rust 1.74-compatible version; do not enable its bundled SQLite.
 rusqlite = { version = "=0.31.0", default-features = false, optional = true }
 
+[dev-dependencies]
+tracing-subscriber = "0.3"
 [target.'cfg(any(unix, windows))'.dependencies]
 fs2 = "0.4"
 
@@ -102,10 +101,11 @@ egui = { version = "0.29", optional = true }
 # pure-Rust portal backend explicitly with tokio (no libgtk-3-dev needed in CI).
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"], optional = true }
 
+
 [[bin]]
 name = "omega-kernel"
 path = "src/main.rs"
-required-features = ["std"]
+required-features = ["cli"]
 
 [[bin]]
 name = "omega-audit-panel"

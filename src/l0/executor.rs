@@ -36,7 +36,7 @@ pub trait Executor {
 
 /// External world execution interface (asynchronous).
 ///
-/// Async version of [`Executor`] for use with async runtimes (tokio, async-std).
+/// Async version of [`Executor`] for use with async runtimes (tokio).
 /// Requires the `async` feature (which implies `std`).
 #[cfg(all(feature = "std", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "async"))))]
