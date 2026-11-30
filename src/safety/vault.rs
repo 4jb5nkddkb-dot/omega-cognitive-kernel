@@ -73,7 +73,7 @@ impl Vault {
             .map_err(|_| OmegaError::Persist("invalid vault encryption key".into()))?;
         let ciphertext = cipher
             .encrypt(
-                XNonce::from_slice(&nonce),
+                (&nonce).into(),
                 Payload {
                     msg: plaintext,
                     aad: &header,
@@ -108,7 +108,8 @@ impl Vault {
         if blob.len() < V2_HEADER_LEN + AEAD_TAG_LEN {
             return Err(OmegaError::Persist("vault blob truncated".into()));
         }
-        let nonce = XNonce::from_slice(&blob[VERSION_HEADER_LEN..V2_HEADER_LEN]);
+        let nonce = <&XNonce>::try_from(&blob[VERSION_HEADER_LEN..V2_HEADER_LEN])
+            .map_err(|_| OmegaError::Persist("invalid vault nonce length".into()))?;
         let cipher = XChaCha20Poly1305::new_from_slice(&self.aead_key)
             .map_err(|_| OmegaError::Persist("invalid vault encryption key".into()))?;
         cipher
