@@ -32,7 +32,7 @@ The paired benchmark now distinguishes commits, counterfactual candidate/selecti
 
 **Priority:** P0
 
-**Status:** Completed for `v0.6.x`–`v0.15.1` (`v0.15.1` aligns GitHub Releases, crates.io, and PyPI with the `benches/**/*` sdist packaging fix).
+**Status:** Completed for `v0.6.x`–`v0.15.2` (`v0.15.2` aligns GitHub Releases, crates.io, and PyPI with full sdist `benches/**/*` and PEP 561 typing stub support).
 
 **Objective:** Make the current 0.6.x behavior easy to verify, document, and release before adding new policy mechanisms.
 
