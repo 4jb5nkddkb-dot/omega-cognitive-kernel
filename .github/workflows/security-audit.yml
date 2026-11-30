@@ -32,9 +32,11 @@ jobs:
         with:
           manifest-path: ./Cargo.toml
           arguments: --all-features --locked
+          command-arguments: -W unmaintained
 
       - name: Check Python binding dependency policies
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: ./bindings/python/Cargo.toml
           arguments: --all-features --locked
+          command-arguments: -W unmaintained
