@@ -9,12 +9,13 @@ license = "MIT"
 authors = ["Omega Core Contributors"]
 readme = "README.md"
 repository = "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel"
-documentation = "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel#readme"
+documentation = "https://docs.rs/omega-cognitive-kernel"
 keywords = ["cognitive", "agent", "runtime", "patch", "adaptive"]
 categories = ["algorithms", "command-line-utilities"]
 include = [
   "src/**/*",
   "examples/**/*",
+  "benches/**/*",
   "Cargo.toml",
   "README.md",
   "LICENSE",

@@ -65,6 +65,11 @@ class PythonReleaseWorkflowTests(unittest.TestCase):
         metadata = (ROOT / "bindings/python/pyproject.toml").read_text()
         self.assertIn('requires-python = ">=3.10"', metadata)
 
+    def test_root_cargo_include_covers_declared_benches(self):
+        cargo_toml = (ROOT / "Cargo.toml").read_text()
+        if "[[bench]]" in cargo_toml:
+            self.assertIn('"benches/**/*"', cargo_toml)
+
 
 if __name__ == "__main__":
     unittest.main()
