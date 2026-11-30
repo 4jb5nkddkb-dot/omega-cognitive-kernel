@@ -28,6 +28,7 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Check root Rust dependency policies
+        if: ${{ !cancelled() }}
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: ./Cargo.toml
@@ -35,6 +36,7 @@ jobs:
           command-arguments: -W unmaintained
 
       - name: Check Python binding dependency policies
+        if: ${{ !cancelled() }}
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: ./bindings/python/Cargo.toml
