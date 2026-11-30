@@ -15,9 +15,9 @@ permissions:
 
 jobs:
   security-audit:
-    name: Cargo Audit
+    name: Cargo Audit and Dependency Policy
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -26,3 +26,15 @@ jobs:
         uses: rustsec/audit-check@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check root Rust dependency policies
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: ./Cargo.toml
+          arguments: --all-features --locked
+
+      - name: Check Python binding dependency policies
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: ./bindings/python/Cargo.toml
+          arguments: --all-features --locked

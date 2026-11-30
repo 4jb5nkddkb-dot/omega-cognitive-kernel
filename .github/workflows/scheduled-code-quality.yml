@@ -1,4 +1,4 @@
-name: Scheduled Code Quality Autofix
+name: Scheduled Code Quality and Soak Tests
 
 on:
   schedule:
@@ -72,3 +72,24 @@ jobs:
       - name: No changes
         if: steps.changes.outputs.changed == 'false'
         run: echo "No code quality changes needed."
+
+  long-running-soak:
+    name: 10,000-step release soak test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run 10,000-step soak test in release mode
+        env:
+          OMEGA_SOAK_STEPS: 10000
+        run: cargo test --locked --release --test long_running_soak
