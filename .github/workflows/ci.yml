@@ -24,6 +24,11 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Install Linux GUI build dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libwayland-dev
+
       - name: Validate Python release workflow configuration
         run: python3 scripts/test-python-release-workflow.py
 
@@ -162,6 +167,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
+
+      - name: Install Linux GUI build dependency
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libwayland-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
