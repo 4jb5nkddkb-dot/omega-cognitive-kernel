@@ -1226,7 +1226,9 @@ where
             recovery_used_commit |= last_warm_commit == Some(applied) && applied.committed;
             if matches!(scenario, "regime_shift" | "cyclic_shift") {
                 let transition = (scenario == "regime_shift" && global_step == shift_step)
-                    || (scenario == "cyclic_shift" && global_step > 0 && global_step % 12 == 0);
+                    || (scenario == "cyclic_shift"
+                        && global_step > 0
+                        && global_step.is_multiple_of(12));
                 if transition {
                     recovery_started_at = Some(global_step);
                     recovery_streak = 0;

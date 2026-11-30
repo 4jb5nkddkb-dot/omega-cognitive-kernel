@@ -4123,9 +4123,9 @@ fn scenario_telemetry(scenario: LoopBenchmarkScenario, step: u32, total: u32) ->
             }
         }
         LoopBenchmarkScenario::Noisy => {
-            let err = if step % 2 == 0 { 0.68 } else { 0.24 };
-            let risk = if step % 5 == 0 { 0.80 } else { 0.25 };
-            let out = if step > 1 && step % 3 == 0 {
+            let err = if step.is_multiple_of(2) { 0.68 } else { 0.24 };
+            let risk = if step.is_multiple_of(5) { 0.80 } else { 0.25 };
+            let out = if step > 1 && step.is_multiple_of(3) {
                 Some(ExternalOutcome::Degraded)
             } else {
                 None
