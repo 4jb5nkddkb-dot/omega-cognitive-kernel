@@ -546,6 +546,46 @@ where
 }
 
 #[cfg(all(feature = "std", feature = "ureq"))]
+#[derive(Debug)]
+struct PinnedHttpResolver {
+    addresses: ureq::unversioned::resolver::ResolvedSocketAddrs,
+}
+
+#[cfg(all(feature = "std", feature = "ureq"))]
+impl PinnedHttpResolver {
+    fn new(addresses: Vec<SocketAddr>) -> Result<Self> {
+        let mut pinned = ureq::unversioned::resolver::ResolvedSocketAddrs::from_fn(|_| {
+            SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), 0)
+        });
+        for address in addresses {
+            if pinned.try_push(address).is_err() {
+                return Err(OmegaError::ExecutionBlocked(
+                    "HttpObserver DNS lookup returned too many addresses".into(),
+                ));
+            }
+        }
+        if pinned.is_empty() {
+            return Err(OmegaError::ExecutionBlocked(
+                "HttpObserver has no vetted target addresses".into(),
+            ));
+        }
+        Ok(Self { addresses: pinned })
+    }
+}
+
+#[cfg(all(feature = "std", feature = "ureq"))]
+impl ureq::unversioned::resolver::Resolver for PinnedHttpResolver {
+    fn resolve(
+        &self,
+        _uri: &ureq::http::Uri,
+        _config: &ureq::config::Config,
+        _timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> std::result::Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        Ok(self.addresses.clone())
+    }
+}
+
+#[cfg(all(feature = "std", feature = "ureq"))]
 fn fetch_http_sync_with_resolver_mode<F>(
     mut current: Url,
     timeout: Duration,
@@ -558,7 +598,6 @@ where
     F: FnMut(&Url, Duration) -> Result<Vec<SocketAddr>>,
 {
     use std::io::Read;
-    use ureq::OrAnyStatus;
 
     let started = Instant::now();
     for redirect_count in 0..=MAX_HTTP_REDIRECTS {
@@ -576,23 +615,28 @@ where
             .checked_sub(started.elapsed())
             .filter(|remaining| !remaining.is_zero())
             .ok_or_else(|| OmegaError::ExecutionBlocked("HttpObserver total timeout".into()))?;
-        let pinned_addresses = addresses.clone();
-        let agent = ureq::AgentBuilder::new()
-            .redirects(0)
-            .try_proxy_from_env(false)
-            .timeout_connect(connect_timeout.min(remaining))
-            .timeout(remaining)
-            .resolver(move |_netloc: &str| -> std::io::Result<Vec<SocketAddr>> {
-                Ok(pinned_addresses.clone())
-            })
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .proxy(None)
+            .timeout_connect(Some(connect_timeout.min(remaining)))
+            .timeout_global(Some(remaining))
             .build();
+        let agent = ureq::Agent::with_parts(
+            config,
+            ureq::unversioned::transport::DefaultConnector::new(),
+            PinnedHttpResolver::new(addresses)?,
+        );
         let response = agent
             .get(current.as_str())
             .call()
-            .or_any_status()
             .map_err(|_| OmegaError::ExecutionBlocked("HttpObserver request failed".into()))?;
-        let status = response.status();
-        let location = response.header("Location").map(str::to_owned);
+        let status = response.status().as_u16();
+        let location = response
+            .headers()
+            .get("Location")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         if let Some(next) = redirected_http_url(&current, status, location.as_deref())? {
             if redirect_count == MAX_HTTP_REDIRECTS {
                 return Err(OmegaError::ExecutionBlocked(
@@ -606,6 +650,7 @@ where
         let read_limit = u64::try_from(max_response_bytes.saturating_add(1)).unwrap_or(u64::MAX);
         let mut body = Vec::with_capacity(max_response_bytes.min(8192));
         response
+            .into_body()
             .into_reader()
             .take(read_limit)
             .read_to_end(&mut body)

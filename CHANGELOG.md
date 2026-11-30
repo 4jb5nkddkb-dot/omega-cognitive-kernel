@@ -2,8 +2,8 @@
 
 ## [Unreleased]
 
-### Proposal — pending review
-- Proposed for the next release: fix [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459) by upgrading the optional SQLite integration to `rusqlite 0.43.0` / `libsqlite3-sys 0.40.0` and removing its global audit ignore. Only if accepted, this proposal would raise the Rust MSRV from 1.74 to 1.89 starting with the next release; already-published versions remain unchanged. Before publication, prominently highlight the toolchain transition in the next release notes.
+### Security
+- Fix [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459) by upgrading the optional SQLite integration to `rusqlite 0.43.0` / `libsqlite3-sys 0.40.0`, removing its global audit ignore, and raising the Rust MSRV from 1.74 to 1.89 (#201).
 
 ### Added
 - Add optional `sqlite` feature with `SqliteStateStore` for SQLite-backed state persistence (#181).
@@ -16,13 +16,16 @@
 - Expose Python `Kernel.metrics_snapshot()` and `Kernel` context-manager support (#194).
 - Add Prometheus text exposition and deterministic L1/L2 and SQLite restart soak coverage (#195).
 - Add optional CLI SQLite storage through `--store sqlite://<path>` (#196).
-  
+- Document Python PEP 561 type-checking support and update documentation guides (#198).
+-   Add `dependabot.yml`, `deny.toml` with `cargo-deny` supply-chain CI gate, and scheduled 10k-step soak stress testing (#200).
+
 ### Changed
 - Encapsulate `Kernel` fields behind accessors, implement `Debug`, and add `#[non_exhaustive]` to `TrajectoryReplaySummary` and `TrajectoryReplayRow` (#169, #170, #176).
 - Replace `chrono::DateTime` public exposure with `UtcTimestamp`, narrow internal `pub mod` surface, and add `doc_cfg` annotations (#171, #172).
 - Enable `missing_docs` auditing, add runnable doctests, and expand API contract tests (#182).
 - Mark v0.14.0 Phases 1–3 complete and add the v0.15.0 dependency, supply-chain, and documentation plan.
-- Archive superseded API/freeze/roadmap snapshots under `docs/archive/` and repair Markdown references.
+- Archive superseded API/freeze/roadmap snapshots under `docs/archive/` and repair Markdown references. (#197)
+- Remove unused `async-std` dependency, move `tracing-subscriber` to `dev-dependencies`, and split out an independent `cli` feature (#199).
 
 ### Correctness / safety
 - Harden SSRF guards, L2 gating, non-finite number handling, step saturation, audit shim clamping, and Python 3.10+ compatibility checks (#173–#179).
