@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- Add end-to-end Python HTTP 429 rate-limit guardrail example (`examples/python/http_rate_limit_guard.py`) comparing `Shadow` vs `Active` `AdaptiveSession` against a live local `ThreadingHTTPServer`, with measured report in `reports/http-rate-limit-guard-2026-12-01.md`.
+
 ### Changed
 - Gate the optional `fs2` dependency behind the `std` feature in `Cargo.toml` to eliminate the `unused dependency` warning in `--no-default-features` (`no_std`) builds.
 - Add an above-the-fold 5-minute Python/Rust quickstart to `README.md`.
