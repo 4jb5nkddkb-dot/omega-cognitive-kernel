@@ -7,6 +7,7 @@
 
 ### Changed
 - Modularize `src/api.rs` into `src/api/{mod,metrics,trajectory,journal,closed_loop}.rs` while preserving all public `crate::api::*` re-exports and `no_std` compatibility.
+- Modularize `src/task.rs` into `src/task/{mod,types,stats,bandit,benchmarks,closed_loop_bench}.rs` while preserving all public `crate::task::*` re-exports.
 
 ## [1.0.0] - 2026-12-01
 
