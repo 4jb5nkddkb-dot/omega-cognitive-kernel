@@ -230,7 +230,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.validate-version.outputs.release_tag }}
-          PUBLISH_GITHUB_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_github_release || false }}
+          # A pushed release tag is the explicit publish action. Manual runs
+          # remain safe by default and require publish_github_release=true.
+          PUBLISH_GITHUB_RELEASE: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_github_release }}
         shell: bash
         run: |
           set -euo pipefail
