@@ -5,6 +5,8 @@ use omega_cognitive_kernel::prelude::*;
 
 use clap::Parser;
 use cli::args::{Cli, Commands};
+#[cfg(feature = "sqlite")]
+use cli::helpers::sqlite_store_path;
 use cli::helpers::{
     load_intervention, open_kernel, print_adaptive_eval_report, print_audit_summary,
     resolve_effective_config, validate_store_option,
@@ -14,6 +16,8 @@ use omega_cognitive_kernel::api::{
     Kernel, StepTelemetry,
 };
 use omega_cognitive_kernel::audit::AuditLog;
+#[cfg(feature = "sqlite")]
+use omega_cognitive_kernel::persist::{KernelSnapshot, SqliteStateStore, StateStore};
 use omega_cognitive_kernel::task::{
     run_bandit_task, run_closed_loop_comparison_benchmark, run_l1_l2_factorial_benchmark,
     run_l2_benchmark_scenario_with_gate, run_l2_gain_matrix, L2ExperimentSettings,

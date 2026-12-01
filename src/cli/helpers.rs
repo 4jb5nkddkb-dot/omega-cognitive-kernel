@@ -6,7 +6,7 @@ use omega_cognitive_kernel::config::{InterventionPolicy, KernelConfig};
 #[cfg(feature = "toml")]
 use omega_cognitive_kernel::config_toml;
 #[cfg(feature = "sqlite")]
-use omega_cognitive_kernel::persist::{KernelSnapshot, SqliteStateStore, StateStore};
+use omega_cognitive_kernel::persist::SqliteStateStore;
 use std::path::PathBuf;
 
 pub(crate) fn state_path(cli: &Cli) -> Option<String> {
