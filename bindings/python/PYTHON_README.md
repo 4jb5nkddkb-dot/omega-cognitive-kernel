@@ -18,6 +18,32 @@ The package follows PEP 561 and ships type information for the native extension:
 
 ## Quick start
 
+### Recommended: `AdaptiveGuard` (zero-boilerplate guardrail)
+
+Use `AdaptiveGuard` when integrating with rate-limited APIs, service gateways, or agent tool loops. It manages `request_id`/`proposal_id`/`execution_id` automatically and returns native Python `dict`s:
+
+```python
+import omega_cognitive_kernel_python as ok
+
+# Start in safe Shadow mode (AdaptiveGuard.shadow) or opt into Active mode:
+with ok.AdaptiveGuard.active({"max_concurrency": 4.0, "retry_backoff_ms": 40.0}) as guard:
+    step = guard.propose_and_apply({"max_concurrency": 2.0, "retry_backoff_ms": 65.0})
+    params = guard.params()  # applied snapshot (unchanged in shadow mode)
+    guard.record_outcome(step["proposal_id"], reward=0.75, error_delta=0.05)
+    recovery = guard.recommend_recovery()  # monotonic rollback advice to baseline
+```
+
+For an end-to-end live local HTTP `429` comparison (`Shadow` vs `Active`), see [examples/python/http_rate_limit_guard.py](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/examples/python/http_rate_limit_guard.py) and its measured report [reports/http-rate-limit-guard-2026-12-01.md](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/reports/http-rate-limit-guard-2026-12-01.md).
+
+| Class | When to use |
+| :--- | :--- |
+| **`AdaptiveGuard`** | Default choice for external apps: auto-managed IDs, native `dict` returns, `keep`/`shadow`/`active` modes. |
+| **`AdaptiveSession`** | Low-level Adaptive Kernel Protocol v1 host integration with caller-controlled idempotency keys and JSON receipts. |
+| **`ClosedLoopSession`** | Preset-driven external telemetry loop with `PolicySchema` bounds and checkpoint rollback. |
+| **`Kernel`** | Full simulated L0/L1/L2 kernel loop, checkpoints, trajectory replay, and Prometheus metrics. |
+
+### `Kernel` Quick start
+
 ```python
 import omega_cognitive_kernel_python as ok
 

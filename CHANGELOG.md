@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+- Add an API selection guide to `README.md` and `bindings/python/PYTHON_README.md`, and showcase `AdaptiveGuard` plus `http_rate_limit_guard.py` upfront on the PyPI package description.
+- Remove two redundant `Into::into` error conversions in `bindings/python/src/audit.rs` to satisfy `clippy::useless_conversion` under Rust 1.100+.
+
 ## [1.2.0] - 2026-12-01
 
 ### Added
