@@ -2,11 +2,14 @@
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-11-30
+
 ### Added
 - Add `omega-kernel adaptive-eval [--json]` CLI subcommand to run the preregistered Adaptive Kernel Protocol v1 Phase 3 controlled evaluation directly from the CLI.
 
 ### Changed
 - Modularize `src/main.rs` into `src/cli/{mod,args,helpers}.rs` with unit tests and extract `task::tests` from `src/task.rs` into `src/task_tests.rs`.
+- Synchronize `README.md`, `bindings/python/PYTHON_README.md`, `ARCHITECTURE.md`, `ROADMAP.md`, `docs/PRODUCT.md`, MSRV notes, Memory Bank, and historical release links to `v0.17.x` and `schema v7` (#237).
 
 ## [0.17.0] - 2026-11-30
 
