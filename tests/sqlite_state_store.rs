@@ -201,8 +201,10 @@ fn concurrent_sessions_replace_whole_snapshots_with_barrier_synchronization() {
             let barrier = Arc::clone(&barrier);
             std::thread::spawn(move || {
                 let step = index as u64 + 1;
-                let mut snapshot = KernelSnapshot::default();
-                snapshot.total_steps = step;
+                let mut snapshot = KernelSnapshot {
+                    total_steps: step,
+                    ..Default::default()
+                };
                 snapshot
                     .constraints
                     .insert("writer_marker".into(), step as f64);
@@ -240,8 +242,10 @@ fn concurrent_sessions_replace_whole_snapshots_with_barrier_synchronization() {
 fn wal_reader_can_read_last_commit_while_another_session_holds_writer_lock() {
     let (directory, path) = test_database_path("wal-reader-writer");
     let store = open_store(&path);
-    let mut initial = KernelSnapshot::default();
-    initial.total_steps = 17;
+    let initial = KernelSnapshot {
+        total_steps: 17,
+        ..Default::default()
+    };
     store
         .save_snapshot(&initial)
         .expect("seed committed snapshot");
@@ -297,8 +301,10 @@ fn zero_busy_timeout_fails_deterministically_when_another_session_holds_write_lo
 fn reopening_after_uncommitted_writer_disconnect_recovers_last_commit() {
     let (directory, path) = test_database_path("crash-recovery");
     let store = open_store(&path);
-    let mut committed = KernelSnapshot::default();
-    committed.total_steps = 41;
+    let committed = KernelSnapshot {
+        total_steps: 41,
+        ..Default::default()
+    };
     store
         .save_snapshot(&committed)
         .expect("write initial committed snapshot");
@@ -308,8 +314,10 @@ fn reopening_after_uncommitted_writer_disconnect_recovers_last_commit() {
     writer
         .execute_batch("BEGIN IMMEDIATE;")
         .expect("begin simulated interrupted write");
-    let mut uncommitted = KernelSnapshot::default();
-    uncommitted.total_steps = 99;
+    let uncommitted = KernelSnapshot {
+        total_steps: 99,
+        ..Default::default()
+    };
     let uncommitted_payload =
         serde_json::to_string(&uncommitted).expect("serialize uncommitted replacement");
     let updated_at = omega_cognitive_kernel::UtcTimestamp::UNIX_EPOCH.to_rfc3339();

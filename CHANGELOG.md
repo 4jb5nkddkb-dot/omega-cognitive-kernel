@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- Add optional `sqlite-bundled` Cargo feature (`sqlite` + `rusqlite/bundled`) so consumers can enable `SqliteStateStore` without requiring system SQLite >= 3.54.0 headers.
+
 ## [1.0.0] - 2026-12-01
 
 ### Packaging

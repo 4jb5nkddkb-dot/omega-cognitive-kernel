@@ -28,6 +28,7 @@ The default feature set is `std`, `cli`, `ureq`, and `toml`. These features cove
 | --- | --- |
 | `std` | Enables standard-library support and the host-facing APIs for persistence, configuration, audit, and the product `Kernel`. With `default-features = false`, the crate is `no_std` and keeps its core types and algorithms available through `alloc`; `UtcTimestamp::now()` then returns the Unix epoch because there is no system clock. |
 | `sqlite` | Adds the optional `SqliteStateStore` and links to system SQLite rather than bundling it. The linked library must be SQLite 3.54.0 or newer; this feature does not affect `no_std` builds. |
+| `sqlite-bundled` | Enables `sqlite` with `rusqlite/bundled` so `libsqlite3-sys` compiles a bundled SQLite (>= 3.54.0) without requiring system SQLite development libraries; does not affect `no_std` builds. |
 | `toml` | Adds the TOML parser. The file-based `config_toml` module requires both `std` and `toml`; this feature is included by default. |
 | `ureq` | Adds the synchronous HTTP transport used by the built-in HTTP adapters and tool gate. It is included by default and is independent of the async `reqwest` path. |
 | `wasm` | Enables `getrandom`'s JavaScript backend for browser-style `wasm32-unknown-unknown` targets. It is a target integration switch, not a replacement for `std` and not a guarantee that every optional dependency supports every WASM target. |
