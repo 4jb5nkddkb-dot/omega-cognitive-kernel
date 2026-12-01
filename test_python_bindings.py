@@ -700,3 +700,22 @@ def test_adaptive_guard_keep_and_unknown_outcome():
         step = active_guard.propose_and_apply({"max_concurrency": 2.0})
         unknown = active_guard.record_unknown(step["proposal_id"])
         assert unknown["state"] == "reconciliation_required"
+
+
+def test_adaptive_guard_persists_sequence_across_restarts(state_path):
+    baseline = {"max_concurrency": 4.0}
+    with ok.AdaptiveGuard.active(baseline, state_path=str(state_path)) as g1:
+        s1 = g1.propose_and_apply({"max_concurrency": 2.0})
+        assert s1["applied"] is True
+        g1.record_outcome(s1["proposal_id"], reward=0.8)
+
+    # Reopening from disk must advance sequence IDs cleanly without colliding with guard-prop-1.
+    with ok.AdaptiveGuard.active(baseline, state_path=str(state_path)) as g2:
+        assert g2.params() == {"max_concurrency": 2.0}
+        s2 = g2.propose_and_apply({"max_concurrency": 3.0})
+        assert s2["decision"] == "active_proposal"
+        assert s2["applied"] is True
+        assert s2["proposal_id"] != s1["proposal_id"]
+        assert g2.params() == {"max_concurrency": 3.0}
+        fb2 = g2.record_outcome(s2["proposal_id"], reward=0.9)
+        assert fb2["state"] == "settled"

@@ -257,3 +257,59 @@ fn expired_tombstone_persists_across_restart() {
 
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn adaptive_state_machine_bounds_proposals_feedbacks_and_tombstones() {
+    use omega_cognitive_kernel::adaptive::{
+        AdaptiveConfig, AdaptiveMode, AdaptiveStateMachine, ExecutionReceipt, FeedbackOutcome,
+        FeedbackRequest, PolicySnapshot, ProposalRequest,
+    };
+    use std::collections::BTreeMap;
+
+    let cfg = AdaptiveConfig {
+        mode: AdaptiveMode::Active,
+        completed_response_limit: 8,
+        max_pending_active_proposals: 1,
+    };
+    let baseline = PolicySnapshot::new(0, BTreeMap::from([("max_concurrency".to_string(), 4.0)]))
+        .expect("baseline");
+    let mut sm = AdaptiveStateMachine::new(cfg, baseline).expect("state machine");
+
+    for i in 1..=64u64 {
+        let next_val = if i % 2 == 0 { 4.0 } else { 2.0 };
+        let params = BTreeMap::from([("max_concurrency".to_string(), next_val)]);
+        let resp = sm
+            .propose(ProposalRequest {
+                request_id: format!("req-{i:04}"),
+                proposal_id: format!("prop-{i:04}"),
+                request_digest: format!("digest-{i:04}"),
+                requested_mode: AdaptiveMode::Active,
+                candidate_params: Some(params.clone()),
+            })
+            .expect("propose");
+        let pid = resp.proposal_id.expect("proposal_id");
+        sm.acknowledge_applied(ExecutionReceipt {
+            proposal_id: pid.clone(),
+            execution_id: format!("exec-{i:04}"),
+            applied_params: params,
+        })
+        .expect("ack");
+        sm.feedback(FeedbackRequest {
+            feedback_id: format!("fb-{i:04}"),
+            proposal_id: pid,
+            execution_id: format!("exec-{i:04}"),
+            outcome: FeedbackOutcome::Completed {
+                reward: 0.5,
+                error_delta: 0.0,
+                risk_delta: 0.0,
+            },
+        })
+        .expect("feedback");
+    }
+
+    let persisted = sm.export_state();
+    assert!(persisted.requests.len() <= 8);
+    assert!(persisted.proposals.len() <= 8);
+    assert!(persisted.feedbacks.len() <= 8);
+    assert!(persisted.expired_tombstones.len() <= 32);
+}
