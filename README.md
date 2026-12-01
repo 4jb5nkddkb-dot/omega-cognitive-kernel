@@ -31,6 +31,15 @@ with ok.AdaptiveGuard.active({"max_concurrency": 4.0, "retry_backoff_ms": 40.0})
 
 Using Rust? Run `cargo add omega-cognitive-kernel` and see [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) or [`docs/INTEGRATING.md`](docs/INTEGRATING.md). For an end-to-end local HTTP 429 rate-limit guardrail comparison (`Shadow` vs `Active`), run [`examples/python/http_rate_limit_guard.py`](examples/python/http_rate_limit_guard.py) (see [`reports/http-rate-limit-guard-2026-12-01.md`](reports/http-rate-limit-guard-2026-12-01.md)).
 
+## Which API should I use?
+
+| API Surface | Best For | Mode / Safety Default | Empirical Status |
+| :--- | :--- | :--- | :--- |
+| **`AdaptiveGuard`** (Python) | Fastest drop-in guardrail for rate-limited APIs, gateways, or agent tool loops (auto IDs + native `dict` returns) | Explicit `keep`, `shadow`, or `active` | Backed by Adaptive Protocol v1 ([`reports/adaptive-v1-eval-2026-11-30.md`](reports/adaptive-v1-eval-2026-11-30.md), [`reports/http-rate-limit-guard-2026-12-01.md`](reports/http-rate-limit-guard-2026-12-01.md)) |
+| **`DurableAdaptiveSession` / `AdaptiveSession`** (Rust / Python) | Production host integration needing caller-supplied idempotency keys, exact full-snapshot receipts, and schema v7 persistence | `Keep` / `Shadow` by default; `Active` requires opt-in | Stable v1 protocol contract ([`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md)) |
+| **`ClosedLoopSession`** (Rust / Python) | Preset-driven external telemetry loop (`PolicySchema` multi-parameter clamping + checkpoint rollback) | Preset-configured (`steady_prior`, `control_plane`, etc.) | Verified by `tests/closed_loop_matrix.rs` |
+| **`Kernel<O, D, E>`** (Rust / Python) | Research & custom embedded L0/L1/L2 observer/decision/executor simulations (`no_std` / `wasm32`) | L1 disabled by default; L2 opt-out | Ordinary L2 bandit benchmark has not shown reproducible gain ([`reports/l2-gain-matrix-2026-11-28.md`](reports/l2-gain-matrix-2026-11-28.md)) |
+
 ## Why Omega?
 
 Adaptive systems often require retraining/fine-tuning or allow unrestricted code changes that are difficult to inspect and reverse. Omega takes a narrower approach: online adaptation is expressed as bounded `RuleEffect` data and validated `L2Policy` snapshots, persisted as cognitive state, and exposed through audit and replay surfaces.

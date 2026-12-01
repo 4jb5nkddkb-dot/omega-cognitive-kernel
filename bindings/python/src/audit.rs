@@ -31,7 +31,6 @@ impl AuditLog {
         log.read_all()
             .map(|rows| rows.into_iter().map(Into::into).collect())
             .map_err(PythonBindingError::Kernel)
-            .map_err(Into::into)
     }
 
     /// Get the last n audit records
@@ -61,7 +60,6 @@ impl AuditLog {
         log.poll_after(offset)
             .map(|(rows, next)| (rows.into_iter().map(Into::into).collect(), next))
             .map_err(PythonBindingError::Kernel)
-            .map_err(Into::into)
     }
 
     /// Generate summary statistics
