@@ -319,3 +319,21 @@ fn cli_checkpoint_and_rollback_restores_prior_state() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn cli_adaptive_eval_json_succeeds() {
+    let binary = omega_kernel_binary();
+    let out = Command::new(&binary)
+        .args(["adaptive-eval", "--json"])
+        .output()
+        .expect("run omega-kernel adaptive-eval --json");
+    assert!(
+        out.status.success(),
+        "adaptive-eval failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("parse adaptive-eval JSON");
+    assert_eq!(report["protocol"], "adaptive-v1-phase3-gateway-eval");
+    assert_eq!(report["overall_passed"], true);
+}
