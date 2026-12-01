@@ -6,6 +6,8 @@
 //! defaults to [`AdaptiveMode::Keep`], and preserves all legacy `Kernel` and
 //! `ClosedLoopSession` APIs unchanged.
 
+/// Preregistered paired `Shadow` vs `Active` controlled evaluation harness.
+pub mod eval;
 /// Durable `StateStore`-backed Phase 1 Keep/Shadow session.
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
@@ -15,6 +17,12 @@ pub mod state;
 /// Protocol contract types, requests, receipts, and error definitions.
 pub mod types;
 
+pub use eval::{
+    run_adaptive_v1_preregistered_eval, AdaptiveEvalScenario, AdaptiveScenarioEvalResult,
+    AdaptiveSeedSetEvalReport, AdaptiveV1EvalReport, ADAPTIVE_EVAL_DISCOVERY_SEEDS,
+    ADAPTIVE_EVAL_DISCOVERY_START_SEED, ADAPTIVE_EVAL_HORIZON, ADAPTIVE_EVAL_STABLE_SAFETY_FLOOR,
+    ADAPTIVE_EVAL_VALIDATION_SEEDS, ADAPTIVE_EVAL_VALIDATION_START_SEED,
+};
 #[cfg(feature = "std")]
 pub use session::{AdaptiveSessionError, DurableAdaptiveSession};
 pub use state::AdaptiveStateMachine;

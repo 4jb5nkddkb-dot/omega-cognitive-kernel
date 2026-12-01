@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- Implement Adaptive Kernel Protocol v1 Phase 3 (`src/adaptive/eval.rs`, `examples/adaptive_v1_eval.rs`, `tests/adaptive_v1_eval.rs`, and `reports/adaptive-v1-eval-2026-11-30.md`): preregistered 30+30 paired-seed `Shadow` vs `Active` controlled evaluation on a bounded service-gateway workload.
+
 ## [0.16.0] - 2026-11-30
 
 ### Added
