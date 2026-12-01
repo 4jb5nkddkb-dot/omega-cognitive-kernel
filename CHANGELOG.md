@@ -5,6 +5,7 @@
 ### Added
 - Implement Adaptive Kernel Protocol v1 Phase 0 (`src/adaptive/types.rs`, `src/adaptive/state.rs`, `no_std`-compatible) and bind all 12 cases from `docs/adaptive-v1-conformance.json` into `tests/adaptive_v1_conformance.rs`.
 - Implement Adaptive Kernel Protocol v1 Phase 1 (`DurableAdaptiveSession` in `src/adaptive/session.rs`, `AdaptivePersistedState`, and `KernelSnapshot` schema `v6 -> v7` migration) with cross-restart, fault-injection, and legacy-migration tests (`tests/adaptive_v1_shadow_persistence.rs`).
+- Implement Adaptive Kernel Protocol v1 Phase 2 (`DurableAdaptiveSession::open_active`, `recommend_recovery`, PyO3 `AdaptiveSession` + PEP 561 `.pyi` stubs, and reference Rust/Python hosts `examples/adaptive_v1_host.rs` and `examples/python/adaptive_v1_host.py`).
 
 ### Changed
 - Relax exact `=` dependency pins in root `Cargo.toml` (`uuid`, `clap`, `chacha20poly1305`, `rusqlite`) to SemVer caret ranges to avoid downstream resolution conflicts while keeping `Cargo.lock` unchanged.

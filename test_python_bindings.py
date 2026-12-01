@@ -585,3 +585,51 @@ def test_closed_loop_session_policy_schema_and_rollback(state_path):
     assert abs(rolled["active_params"]["temperature"] - 0.7) < 1e-9
     assert abs(rolled["active_params"]["retry_backoff_ms"] - 500.0) < 1e-9
     assert len(ok.CheckpointStore.beside_state(str(state_path)).list()) >= 1
+
+def test_adaptive_session_active_lifecycle_and_recovery(state_path):
+    baseline = {"temperature": 0.25, "max_concurrency": 4.0}
+    candidate = {"temperature": 0.20, "max_concurrency": 3.0}
+
+    with ok.AdaptiveSession.open_active(baseline, state_path=state_path) as session:
+        assert session.active_permission_granted() is True
+        assert session.schema_version() == 7
+
+        resp = json.loads(
+            session.propose(
+                "req-py-1",
+                "prop-py-1",
+                "digest-py-1",
+                "active",
+                candidate,
+            )
+        )
+        assert resp["decision"] == "active_proposal"
+        assert resp["candidate_snapshot"]["version"] == 1
+
+        # Partial application fails closed with ValueError.
+        with pytest.raises(ValueError, match="PolicySnapshotMismatch"):
+            session.acknowledge_applied(
+                "prop-py-1",
+                "exec-py-1",
+                {"temperature": 0.20, "max_concurrency": 4.0},
+            )
+
+        confirmed = json.loads(
+            session.acknowledge_applied("prop-py-1", "exec-py-1", candidate)
+        )
+        assert confirmed["version"] == 1
+        assert confirmed["params"] == candidate
+
+        fb = json.loads(
+            session.feedback_completed("fb-py-1", "prop-py-1", "exec-py-1", 0.5, -0.05, 0.0)
+        )
+        assert fb["state"] == "settled"
+        assert fb["learning_applied"] is True
+
+    # Reopen from disk and verify confirmed policy + monotonic recovery advice.
+    reopened = ok.AdaptiveSession.open_active(baseline, state_path=state_path)
+    confirmed_after = json.loads(reopened.confirmed_policy_json())
+    assert confirmed_after["version"] == 1
+    rec = json.loads(reopened.recommend_recovery(baseline))
+    assert rec["next_candidate_version"] == 2
+    assert rec["recovery_params"] == baseline
