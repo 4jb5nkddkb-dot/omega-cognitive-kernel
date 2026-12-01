@@ -1,6 +1,6 @@
 # Adaptive Kernel Protocol v1 — 自适应设计提案
 
-**状态：Draft 0.2 设计提案，未实现、未发布、未证明外部任务收益。**
+**状态：Stable v1（Phase 0–4 已完成，见 [稳定化评审](ADAPTIVE_V1_STABILIZATION_REVIEW.md) 与 [Phase 3 评估报告](../reports/adaptive-v1-eval-2026-11-30.md)；crate 仍保持 `0.x` 迭代线）。**
 **设计基线：`main` @ `f114db4`（`v0.15.0` 发布后），crate `0.15.0`，现有持久化 schema v6；目标迁移为 v7。**
 
 这里的 v1 是协议版本，不是立即把 crate 升为 `1.0.0`，也不是此前的“各 L0/L1/L2 组合可独立闭环”的别名。
