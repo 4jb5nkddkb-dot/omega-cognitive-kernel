@@ -46,6 +46,9 @@ toml = ["dep:toml"]
 # Optional SQLite-backed snapshot persistence; not enabled by default.
 # Links to system SQLite (not bundled) and requires version 3.54.0 or newer.
 sqlite = ["std", "dep:rusqlite"]
+# Opt-in bundled SQLite compilation via rusqlite/bundled so consumers do not
+# need a system SQLite >= 3.54.0 library preinstalled.
+sqlite-bundled = ["sqlite", "rusqlite/bundled"]
 # Network deps remain separate from std so consumers can opt into transports.
 # ureq/reqwest pull in idna_adapter requiring Rust 2024 edition.
 ureq = ["dep:ureq", "dep:url"]
