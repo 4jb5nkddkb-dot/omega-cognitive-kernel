@@ -10,6 +10,34 @@ Omega Cognitive Kernel changes a bounded, structured policy surface instead of u
 World (L0) -> Reflect & patch (L1) -> Meta-modulate (L2) -> bias next L0
 ```
 
+## 5-Minute Quickstart (Python)
+
+Use Omega as an auditable, bounded strategy-adaptation guardrail for rate-limited APIs, gateways, or agent tool loops:
+
+```bash
+pip install omega-cognitive-kernel
+```
+
+```python
+import json
+import omega_cognitive_kernel_python as ok
+
+baseline = {"temperature": 0.25, "max_concurrency": 4.0}
+with ok.AdaptiveSession.open_active(baseline) as session:
+    proposal = json.loads(session.propose(
+        request_id="req-1", proposal_id="prop-1", request_digest="d-1",
+        requested_mode="active",
+        candidate_params={"temperature": 0.20, "max_concurrency": 3.0},
+    ))
+    if proposal["decision"] == "active_proposal":
+        params = dict(proposal["candidate_snapshot"]["params"])
+        session.acknowledge_applied(proposal["proposal_id"], "exec-1", params)
+        session.feedback_completed("fb-1", proposal["proposal_id"], "exec-1", reward=0.40, error_delta=0.10, risk_delta=0.02)
+        recovery = json.loads(session.recommend_recovery(baseline))
+```
+
+Using Rust? Run `cargo add omega-cognitive-kernel` and see [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) or [`docs/INTEGRATING.md`](docs/INTEGRATING.md).
+
 ## Why Omega?
 
 Adaptive systems often require retraining/fine-tuning or allow unrestricted code changes that are difficult to inspect and reverse. Omega takes a narrower approach: online adaptation is expressed as bounded `RuleEffect` data and validated `L2Policy` snapshots, persisted as cognitive state, and exposed through audit and replay surfaces.

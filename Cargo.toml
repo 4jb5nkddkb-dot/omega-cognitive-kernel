@@ -38,6 +38,7 @@ std = [
   "anyhow/std",
   "tracing/std",
   "dep:chacha20poly1305",
+  "dep:fs2",
   "dep:getrandom",
 ]
 cli = ["std", "dep:clap"]
@@ -90,7 +91,7 @@ rusqlite = { version = "0.43", default-features = false, optional = true }
 [dev-dependencies]
 tracing-subscriber = "0.3"
 [target.'cfg(any(unix, windows))'.dependencies]
-fs2 = "0.4"
+fs2 = { version = "0.4", optional = true }
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"], optional = true }
 egui = { version = "0.37", optional = true }
 # rfd's build script hard-fails on Linux/BSD unless exactly one backend is
