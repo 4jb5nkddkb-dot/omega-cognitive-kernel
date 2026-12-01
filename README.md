@@ -36,7 +36,7 @@ with ok.AdaptiveSession.open_active(baseline) as session:
         recovery = json.loads(session.recommend_recovery(baseline))
 ```
 
-Using Rust? Run `cargo add omega-cognitive-kernel` and see [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) or [`docs/INTEGRATING.md`](docs/INTEGRATING.md).
+Using Rust? Run `cargo add omega-cognitive-kernel` and see [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) or [`docs/INTEGRATING.md`](docs/INTEGRATING.md). For an end-to-end local HTTP 429 rate-limit guardrail comparison (`Shadow` vs `Active`), run [`examples/python/http_rate_limit_guard.py`](examples/python/http_rate_limit_guard.py) (see [`reports/http-rate-limit-guard-2026-12-01.md`](reports/http-rate-limit-guard-2026-12-01.md)).
 
 ## Why Omega?
 
