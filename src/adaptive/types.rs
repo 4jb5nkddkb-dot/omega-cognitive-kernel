@@ -1,4 +1,4 @@
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use core::fmt;
 use serde::{Deserialize, Serialize};
@@ -259,3 +259,76 @@ impl fmt::Display for AdaptiveError {
 
 #[cfg(feature = "std")]
 impl std::error::Error for AdaptiveError {}
+
+/// Persisted request-idempotency entry stored in [`AdaptivePersistedState`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PersistedRequestRecord {
+    /// Canonical request digest used to detect conflicting retries.
+    pub digest: String,
+    /// Original deterministic response returned for this request.
+    pub response: ProposalResponse,
+}
+
+/// Persisted proposal lifecycle entry stored in [`AdaptivePersistedState`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PersistedProposalRecord {
+    /// Mode under which the proposal was created.
+    pub mode: AdaptiveMode,
+    /// Current lifecycle state of the proposal.
+    pub state: ProposalState,
+    /// Candidate policy snapshot associated with the proposal.
+    pub snapshot: PolicySnapshot,
+    /// Host execution identifier once acknowledged as applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<String>,
+}
+
+/// Persisted feedback-idempotency entry stored in [`AdaptivePersistedState`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PersistedFeedbackRecord {
+    /// Proposal identifier bound to the feedback.
+    pub proposal_id: String,
+    /// Execution identifier bound to the feedback.
+    pub execution_id: String,
+    /// External outcome reported by the host.
+    pub outcome: FeedbackOutcome,
+    /// Original receipt returned for this feedback identifier.
+    pub receipt: FeedbackReceipt,
+}
+
+/// Serializable durable state of [`crate::adaptive::AdaptiveStateMachine`] (schema `v7`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdaptivePersistedState {
+    /// Persisted session mode.
+    pub mode: AdaptiveMode,
+    /// Confirmed baseline/active policy snapshot.
+    pub confirmed_policy: PolicySnapshot,
+    /// Next monotonically allocated candidate policy version.
+    pub next_candidate_version: u64,
+    /// Monotonic state revision counter.
+    pub revision: u64,
+    /// Total consumed learning updates.
+    pub learning_updates: u64,
+    /// Total checkpoints created across proposals.
+    pub checkpoint_count: u64,
+    /// Whether active adaptation permission was explicitly granted.
+    pub active_permission_granted: bool,
+    /// Currently pending active proposal identifier, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_active_proposal_id: Option<String>,
+    /// Whether reconciliation is required before issuing new active proposals.
+    pub reconciliation_required: bool,
+    /// Tracked proposals keyed by `proposal_id`.
+    #[serde(default)]
+    pub proposals: BTreeMap<String, PersistedProposalRecord>,
+    /// Idempotency cache keyed by `request_id`.
+    #[serde(default)]
+    pub requests: BTreeMap<String, PersistedRequestRecord>,
+    /// Feedback idempotency cache keyed by `feedback_id`.
+    #[serde(default)]
+    pub feedbacks: BTreeMap<String, PersistedFeedbackRecord>,
+    /// Expired request tombstones that must never be re-executed.
+    #[serde(default)]
+    pub expired_tombstones: BTreeSet<String>,
+}

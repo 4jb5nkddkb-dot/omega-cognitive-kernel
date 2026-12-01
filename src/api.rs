@@ -1978,6 +1978,7 @@ where
             l2_last_reward: self.inner.l2.last_reward,
             case_sample_counter: self.inner.l0.memory.case.sample_counter(),
             external_loop: self.external_loop_state.clone(),
+            adaptive_state: None,
         }
     }
 

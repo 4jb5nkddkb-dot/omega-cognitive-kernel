@@ -25,7 +25,7 @@ pub const MAX_SNAPSHOT_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_SNAPSHOT_COLLECTION_ITEMS: usize = 1_000_000;
 
 /// Current on-disk schema. Bump only with a migration path.
-pub const CURRENT_SCHEMA_VERSION: u32 = 6;
+pub const CURRENT_SCHEMA_VERSION: u32 = 7;
 
 fn default_schema_version() -> u32 {
     0
@@ -101,7 +101,7 @@ pub struct ExternalLoopState {
 /// Serializable snapshot of the kernel state.
 pub struct KernelSnapshot {
     /// On-disk schema version. Missing / 0 treated as pre-0.5 and migrated up to
-    /// [`CURRENT_SCHEMA_VERSION`] (currently 6) on load.
+    /// [`CURRENT_SCHEMA_VERSION`] (currently 7) on load.
     #[serde(default = "default_schema_version")]
     pub version: u32,
     /// Total number of kernel steps completed.
@@ -243,6 +243,9 @@ pub struct KernelSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// Optional external loop.
     pub external_loop: Option<ExternalLoopState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Optional Adaptive Kernel Protocol v1 durable state (introduced in schema v7).
+    pub adaptive_state: Option<crate::adaptive::AdaptivePersistedState>,
 }
 
 impl Default for KernelSnapshot {
@@ -298,6 +301,7 @@ impl Default for KernelSnapshot {
             l2_last_reward: 0.5,
             case_sample_counter: 0,
             external_loop: None,
+            adaptive_state: None,
         }
     }
 }
@@ -359,6 +363,15 @@ impl KernelSnapshot {
             // snapshots have no meaningful global cursor, so start at zero.
             self.case_sample_counter = 0;
             self.version = 6;
+        }
+        if self.version < 7 {
+            // v7 introduces optional durable Adaptive Kernel Protocol v1 state.
+            // Legacy v6 snapshots never grant active adaptation permission.
+            if let Some(adaptive) = self.adaptive_state.as_mut() {
+                adaptive.active_permission_granted = false;
+                adaptive.mode = crate::adaptive::AdaptiveMode::Keep;
+            }
+            self.version = 7;
         }
         Ok(self)
     }

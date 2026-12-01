@@ -207,7 +207,7 @@ def test_schema_version_is_current(kernel):
     kernel.save()
     payload = json.loads(ok.Kernel.open(kernel.state_path()).snapshot_json())
     # Schema v6 adds a per-instance case-replay cursor to the v5 safety state.
-    assert payload["version"] == 6
+    assert payload["version"] == 7
     assert payload["case_sample_counter"] >= 0
     assert payload["self_modify_enabled"] is False
     assert "steps_since_last_patch" in payload

@@ -6,14 +6,21 @@
 //! defaults to [`AdaptiveMode::Keep`], and preserves all legacy `Kernel` and
 //! `ClosedLoopSession` APIs unchanged.
 
+/// Durable `StateStore`-backed Phase 1 Keep/Shadow session.
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+pub mod session;
 /// Pure deterministic state transitions and conformance invariants.
 pub mod state;
 /// Protocol contract types, requests, receipts, and error definitions.
 pub mod types;
 
+#[cfg(feature = "std")]
+pub use session::{AdaptiveSessionError, DurableAdaptiveSession};
 pub use state::AdaptiveStateMachine;
 pub use types::{
-    AdaptiveConfig, AdaptiveError, AdaptiveMode, ExecutionReceipt, FeedbackOutcome,
-    FeedbackReceipt, FeedbackRequest, JournalRecoveryAction, JournalRecoveryInput, PolicySnapshot,
+    AdaptiveConfig, AdaptiveError, AdaptiveMode, AdaptivePersistedState, ExecutionReceipt,
+    FeedbackOutcome, FeedbackReceipt, FeedbackRequest, JournalRecoveryAction, JournalRecoveryInput,
+    PersistedFeedbackRecord, PersistedProposalRecord, PersistedRequestRecord, PolicySnapshot,
     ProposalDecision, ProposalRequest, ProposalResponse, ProposalState, RecoveryRecommendation,
 };
