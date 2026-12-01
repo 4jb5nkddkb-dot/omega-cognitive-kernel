@@ -4,7 +4,7 @@ This guide describes the portable library surface of Omega Cognitive Kernel and 
 
 ## Embedded `no_std` core
 
-This proposal raises the embedded `no_std` check to Rust 1.89 for the next release. Until accepted, main and already published versions remain at Rust 1.74. To test this proposal branch locally:
+The embedded `no_std` target gate uses Rust `1.89` (earlier `v0.14.x` releases supported Rust `1.74`). To test locally:
 
 ```sh
 rustup target add --toolchain 1.89.0 thumbv7em-none-eabihf

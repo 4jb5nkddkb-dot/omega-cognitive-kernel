@@ -18,7 +18,7 @@ cargo run --example tool_gate
 - High-risk tool names are blocked before any side effect
 - `ToolAllowed` / `ToolDenied` in `audit.jsonl`
 
-See [docs/TOOL_GATE.md](./docs/TOOL_GATE.md).
+See [docs/TOOL_GATE.md](../TOOL_GATE.md).
 
 ### Audit summary
 
@@ -37,7 +37,7 @@ max_level = "suggest_alternative"
 friction_threshold = 2
 ```
 
-See [docs/INTERVENTION_POLICY.md](./docs/INTERVENTION_POLICY.md).
+See [docs/INTERVENTION_POLICY.md](../INTERVENTION_POLICY.md).
 
 ---
 

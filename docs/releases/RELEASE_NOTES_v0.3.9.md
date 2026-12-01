@@ -57,4 +57,4 @@ cargo run --example config_and_dir
 - New APIs additive
 - Supported surface: `Kernel`, config, adapters (`Observer`/`Executor` + File/Dir/Http/Logging), checkpoint/audit
 
-See [CHANGELOG.md](./CHANGELOG.md).
+See [CHANGELOG.md](../../CHANGELOG.md).

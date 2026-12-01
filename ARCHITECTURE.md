@@ -102,13 +102,13 @@ consequence_score =
 
 A score below `-0.05` marks a negative consequence, extends cooldown, leaves fixed-point mode, and can activate defensive mode after repeated negatives. The saved `rollback_effect` is returned when the negative consequence qualifies. Positive consequences increase stable consequence steps, clear negative streaks, and can recover defensive mode after a strong enough result.
 
-## Persistence model and schema v6
+## Persistence model and schema v7
 
 The default state path is `.omega/state.json`. Sidecars are placed beside it:
 
 ```text
 .omega/
-├── state.json          # KernelSnapshot, CURRENT_SCHEMA_VERSION = 6
+├── state.json          # KernelSnapshot, CURRENT_SCHEMA_VERSION = 7
 ├── audit.jsonl         # append-only AuditRecord stream
 ├── trajectory.jsonl    # optional per-step replay source
 └── checkpoints/        # complete rollback snapshots
@@ -116,9 +116,9 @@ The default state path is `.omega/state.json`. Sidecars are placed beside it:
 
 `KernelSnapshot` persists total steps, biases, constraints, CAS metrics, `RuleEffect`, cases, strategies, active modules, patch history, L1 self-modification/cooldown state, UCB decision state, the resident L2 controller, bounded cache, Dayan residual, pending/applied policy snapshots, and a per-instance case-replay cursor.
 
-Loading migrates v0 or missing-version snapshots through v1, v2, v3, v4, and v5 to v6. Missing legacy safety fields default to L1/L2 disabled, a warm patch cooldown, no rollback effect, and `KEEP_L0` policy snapshots. Migrating with L2 disabled clears any restored pending/applied intervention and forces the controller dormant. A snapshot with a version newer than the supported schema is rejected. A schema bump requires a migration function, compatibility tests, and release documentation.
+Loading migrates v0 or missing-version snapshots through v1–v6 to v7 (legacy snapshots never gain active Adaptive v1 permission implicitly). Missing legacy safety fields default to L1/L2 disabled, a warm patch cooldown, no rollback effect, and `KEEP_L0` policy snapshots. Migrating with L2 disabled clears any restored pending/applied intervention and forces the controller dormant. A snapshot with a version newer than the supported schema is rejected. A schema bump requires a migration function, compatibility tests, and release documentation.
 
-Saving serializes schema v6 to a same-directory temporary file, calls `sync_all`, and atomically renames it over the state path. Temporary files are removed on failure. Audit append, trajectory write, and autosave errors propagate through `Kernel::step`; a step must not report success after dropping a durable transition. External execution happens before these writes, so a returned error cannot imply that an executor's side effect was rolled back.
+Saving serializes schema v7 to a same-directory temporary file, calls `sync_all`, and atomically renames it over the state path. Temporary files are removed on failure. Audit append, trajectory write, and autosave errors propagate through `Kernel::step`; a step must not report success after dropping a durable transition. External execution happens before these writes, so a returned error cannot imply that an executor's side effect was rolled back.
 
 ## Audit and replay ordering
 
@@ -140,7 +140,7 @@ Trajectory replay summarizes existing JSONL rows without re-executing the world.
 
 ## Feature and portability boundaries
 
-This proposal sets the next-release MSRV to Rust `1.89`; main and already published versions remain at `1.74` until the proposal is accepted. The `std` feature gates product-facing filesystem, audit, configuration, task, and persistence modules. Optional feature groups provide TOML, `ureq`, `reqwest`, GUI, async adapters, WASM support, and docs.rs attributes. The `msrv` feature gives CI a focused core feature set without optional network and TOML integrations.
+Core and non-GUI targets require Rust `1.89` (earlier `v0.14.x` releases supported Rust `1.74`); the optional `gui` feature requires Rust `1.95`. The `std` feature gates product-facing filesystem, audit, configuration, task, and persistence modules. Optional feature groups provide TOML, `ureq`, `reqwest`, GUI, async adapters, WASM support, and docs.rs attributes. The `msrv` feature gives CI a focused core feature set without optional network and TOML integrations.
 
 The portability goal is to keep core data types and orchestration usable in reduced environments, while filesystem persistence, network adapters, GUI, and some task utilities remain host-feature concerns.
 
@@ -188,3 +188,9 @@ Public Rust fields and adapter signatures that expose string-keyed maps use `all
 ## Proposed Adaptive Kernel Protocol v1
 
 [Adaptive Kernel Protocol v1](docs/ADAPTIVE_V1.md) is a design proposal, not an implemented API or a claim of adaptation benefit. It retains the L0/L1/L2 runtime and adds a separate external-host lifecycle: observation → immutable bounded policy proposal → host execution receipt → attributed external feedback. The default is keep; shadow is non-executable, active adaptation is separately gated, hosts retain execution authority and must reconcile unknown side effects. Its identity, policy-version, persistence, recovery, and evaluation contracts must be reviewed before implementation. Protocol v1 and a future crate `1.0.0` are independent versioning decisions.
+
+## Adaptive Kernel Protocol v1 (v0.16.0 - v0.17.0)
+
+- **Protocol core (`src/adaptive/{types,state,eval}.rs`)**: `no_std` + `alloc`-compatible state machine (`AdaptiveStateMachine`) enforcing default `Keep`, non-executable `Shadow`, single pending active proposal gating, request-digest conflict rejection (`StepIdConflict`), full-snapshot application verification (`PolicySnapshotMismatch`), single-consumption feedback attribution, monotonic recovery versions, and expired tombstones. All 12 fixture cases from `docs/adaptive-v1-conformance.json` run in CI (`tests/adaptive_v1_conformance.rs`).
+- **Durable session & schema v7 (`src/adaptive/session.rs`, `src/persist.rs`)**: `DurableAdaptiveSession` (`open_keep`, `open_shadow`, `open_active`) persists `AdaptivePersistedState` inside `KernelSnapshot` (`CURRENT_SCHEMA_VERSION = 7`) through any `StateStore`, rolling back in-memory state fail-closed if storage writes fail.
+- **Python bindings & stabilization (`bindings/python/src/adaptive.rs`)**: Exposes `AdaptiveSession` with PEP 561 `.pyi` stubs and reference hosts (`examples/adaptive_v1_host.rs`, `examples/python/adaptive_v1_host.py`). Protocol v1 is Stable v1 per [`docs/ADAPTIVE_V1_STABILIZATION_REVIEW.md`](docs/ADAPTIVE_V1_STABILIZATION_REVIEW.md) while the crate stays in `0.x`.

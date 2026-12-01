@@ -80,13 +80,13 @@ omega-kernel --help
 - L2 only modulates biases / soft constraints / sanitized soft-nudges
 - Checkpoint before accepted patch; rollback + audit log
 
-See [ARCHITECTURE.md](./ARCHITECTURE.md).
+See [ARCHITECTURE.md](../../ARCHITECTURE.md).
 
 ---
 
 ## Full changelog
 
-See [CHANGELOG.md](./CHANGELOG.md) for 0.3.7 and prior 0.3.x hardening notes.
+See [CHANGELOG.md](../../CHANGELOG.md) for 0.3.7 and prior 0.3.x hardening notes.
 
 ---
 

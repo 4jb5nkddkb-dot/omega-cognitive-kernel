@@ -59,4 +59,4 @@ cargo run --example custom_adapters
 - New API is additive for integrators who implement the traits
 - Supported surface: `Kernel`, status/run reports, bandit helpers, checkpoint/audit, `Observer` / `Executor`
 
-See [CHANGELOG.md](./CHANGELOG.md) and [ARCHITECTURE.md](./ARCHITECTURE.md).
+See [CHANGELOG.md](../../CHANGELOG.md) and [ARCHITECTURE.md](../../ARCHITECTURE.md).
