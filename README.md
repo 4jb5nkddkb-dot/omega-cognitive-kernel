@@ -14,7 +14,7 @@ World (L0) -> Reflect & patch (L1) -> Meta-modulate (L2) -> bias next L0
 
 Adaptive systems often require retraining/fine-tuning or allow unrestricted code changes that are difficult to inspect and reverse. Omega takes a narrower approach: online adaptation is expressed as bounded `RuleEffect` data and validated `L2Policy` snapshots, persisted as cognitive state, and exposed through audit and replay surfaces.
 
-The current repository is a **research prototype**. The Rust and Python packages declare version `0.17.1`. Check the linked package registries and Releases page for published versions.
+The current source baseline is `1.0.0` and is not published yet. The Rust crate and Python binding declare version `1.0.0`; `0.17.1` is the latest published release on crates.io and PyPI. Check the linked package registries and Releases page before selecting an install version.
 
 ## Core concepts
 

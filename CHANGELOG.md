@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [1.0.0] - Unreleased
+
+### Packaging
+- Synchronize the Rust crate, Python binding crate, and both locked package metadata records to `1.0.0`.
+- Keep the Python package version dynamically sourced from `bindings/python/Cargo.toml` and retain `requires-python >=3.10`.
+
+### Compatibility
+- Preserve the schema v7 persistence baseline and the Adaptive Kernel Protocol v1 compatibility surface while the 1.0.0 release validation is completed.
+
 ## [0.17.1] - 2026-11-30
 
 ### Added
