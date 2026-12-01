@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-01
+
 ### Added
 - Add end-to-end Python HTTP 429 rate-limit guardrail example (`examples/python/http_rate_limit_guard.py`) comparing `Shadow` vs `Active` `AdaptiveSession` against a live local `ThreadingHTTPServer`, with measured report in `reports/http-rate-limit-guard-2026-12-01.md`.
 - Add high-level `AdaptiveGuard` Python class (`keep`/`shadow`/`active`, `propose_and_apply`, `record_outcome`, `record_unknown`, `recommend_recovery`, `stats`) returning native Python `dict`s with PEP 561 `.pyi` stubs.
