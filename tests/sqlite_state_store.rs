@@ -201,7 +201,7 @@ fn concurrent_sessions_replace_whole_snapshots_with_barrier_synchronization() {
             let barrier = Arc::clone(&barrier);
             std::thread::spawn(move || {
                 let step = index as u64 + 1;
-                let snapshot = KernelSnapshot {
+                let mut snapshot = KernelSnapshot {
                     total_steps: step,
                     ..Default::default()
                 };
