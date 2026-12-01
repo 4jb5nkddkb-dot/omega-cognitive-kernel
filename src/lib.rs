@@ -50,6 +50,8 @@ pub mod prelude {
     };
 }
 
+/// Adaptive Kernel Protocol v1 contract types and pure `no_std` state machine.
+pub mod adaptive;
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod api;

@@ -1,0 +1,261 @@
+use alloc::collections::BTreeMap;
+use alloc::string::String;
+use core::fmt;
+use serde::{Deserialize, Serialize};
+
+/// Operating mode of an Adaptive Kernel Protocol v1 session.
+///
+/// The protocol always defaults to [`AdaptiveMode::Keep`] so no executable
+/// policy mutation occurs unless explicitly enabled by the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum AdaptiveMode {
+    /// Observe only; emit no executable or shadow policy proposals.
+    #[default]
+    Keep,
+    /// Emit non-executable trial snapshots that cannot be acknowledged as applied.
+    Shadow,
+    /// Emit bounded, immutable policy snapshots eligible for host application.
+    Active,
+}
+
+/// Lifecycle state of an adaptive policy proposal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ProposalState {
+    /// Observation received before durable commit.
+    Observed,
+    /// Proposal persisted by the kernel (not yet applied by the host).
+    RecordCommitted,
+    /// Host confirmed exact application of the full candidate policy snapshot.
+    Applied,
+    /// Proposal rejected by the host or policy gate.
+    Rejected,
+    /// Proposal expired before execution or retention window elapsed.
+    Expired,
+    /// Execution outcome is unknown; further active proposals are blocked until reconciled.
+    ReconciliationRequired,
+    /// Execution outcome was observed and consumed once by learning.
+    Settled,
+}
+
+/// Immutable versioned parameter snapshot transferred across process boundaries.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PolicySnapshot {
+    /// Monotonically increasing policy version (never reused on recovery).
+    pub version: u64,
+    /// Complete parameter map representing the full policy state.
+    pub params: BTreeMap<String, f64>,
+}
+
+impl PolicySnapshot {
+    /// Creates a validated [`PolicySnapshot`], rejecting non-finite parameter values.
+    pub fn new(version: u64, params: BTreeMap<String, f64>) -> Result<Self, AdaptiveError> {
+        if params.values().any(|value| !value.is_finite()) {
+            return Err(AdaptiveError::NonFiniteInput);
+        }
+        Ok(Self { version, params })
+    }
+}
+
+/// Configuration for [`crate::adaptive::AdaptiveStateMachine`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdaptiveConfig {
+    /// Requested operating mode (defaults to [`AdaptiveMode::Keep`]).
+    pub mode: AdaptiveMode,
+    /// Maximum number of concurrent pending active proposals (defaults to `1`).
+    pub max_pending_active_proposals: usize,
+    /// Maximum number of completed request responses retained before tombstoning.
+    pub completed_response_limit: usize,
+}
+
+impl Default for AdaptiveConfig {
+    fn default() -> Self {
+        Self {
+            mode: AdaptiveMode::Keep,
+            max_pending_active_proposals: 1,
+            completed_response_limit: 1024,
+        }
+    }
+}
+
+/// Decision kind returned by a proposal request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ProposalDecision {
+    /// Stay on the confirmed policy with no candidate mutation.
+    Keep,
+    /// Stay on the confirmed policy because an active proposal or reconciliation is pending.
+    KeepPending,
+    /// Non-executable shadow proposal.
+    ShadowProposal,
+    /// Executable active proposal carrying a complete immutable snapshot.
+    ActiveProposal,
+}
+
+/// Input to propose a bounded policy update under a caller-supplied idempotency key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProposalRequest {
+    /// Stable idempotency identifier for this API request.
+    pub request_id: String,
+    /// Stable identifier for the candidate proposal if one is created.
+    pub proposal_id: String,
+    /// Canonical digest of the request payload used to detect conflicting retries.
+    pub request_digest: String,
+    /// Mode requested by the host for this call.
+    pub requested_mode: AdaptiveMode,
+    /// Complete candidate parameters proposed for the next version (if any).
+    pub candidate_params: Option<BTreeMap<String, f64>>,
+}
+
+/// Deterministic response returned by [`crate::adaptive::AdaptiveStateMachine::propose`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ProposalResponse {
+    /// Idempotency key echoed from the request.
+    pub request_id: String,
+    /// Proposal identifier associated with this response (if created).
+    pub proposal_id: Option<String>,
+    /// Outcome decision (`keep`, `keep_pending`, `shadow_proposal`, `active_proposal`).
+    pub decision: ProposalDecision,
+    /// Lifecycle state of the proposal after commit.
+    pub state: ProposalState,
+    /// Confirmed policy version active on the kernel at response time.
+    pub confirmed_policy_version: u64,
+    /// Candidate policy snapshot when a shadow or active proposal is emitted.
+    pub candidate_snapshot: Option<PolicySnapshot>,
+    /// Number of new checkpoints created by this call (`0` on idempotent replay).
+    pub new_checkpoint_count: u64,
+}
+
+/// Host acknowledgement binding an applied execution to a specific proposal snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExecutionReceipt {
+    /// Identifier of the proposal being acknowledged.
+    pub proposal_id: String,
+    /// Unique identifier for the host execution instance.
+    pub execution_id: String,
+    /// Exact parameter snapshot applied by the host.
+    pub applied_params: BTreeMap<String, f64>,
+}
+
+/// Outcome classification reported by the host after executing an applied policy.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum FeedbackOutcome {
+    /// Execution completed with finite external metrics.
+    Completed {
+        /// External reward observed by the host.
+        reward: f64,
+        /// Observed prediction-error delta.
+        error_delta: f64,
+        /// Observed risk delta.
+        risk_delta: f64,
+    },
+    /// Execution outcome could not be determined; requires reconciliation.
+    Unknown,
+}
+
+/// External outcome feedback bound to a specific proposal and execution receipt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FeedbackRequest {
+    /// Stable idempotency identifier for this feedback message.
+    pub feedback_id: String,
+    /// Proposal identifier that produced the execution.
+    pub proposal_id: String,
+    /// Execution identifier previously acknowledged by the host.
+    pub execution_id: String,
+    /// Observed external outcome.
+    pub outcome: FeedbackOutcome,
+}
+
+/// Deterministic receipt returned after processing [`FeedbackRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct FeedbackReceipt {
+    /// Idempotency identifier echoed from the feedback request.
+    pub feedback_id: String,
+    /// Proposal identifier associated with this feedback.
+    pub proposal_id: String,
+    /// Lifecycle state of the proposal after processing feedback.
+    pub state: ProposalState,
+    /// Whether this call caused a new learning update (`false` on duplicate or unknown).
+    pub learning_applied: bool,
+}
+
+/// Bounded recovery recommendation pointing back to a prior safe parameter set.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RecoveryRecommendation {
+    /// Parameter values to restore.
+    pub recovery_params: BTreeMap<String, f64>,
+    /// Strictly newer policy version that will be assigned once applied.
+    pub next_candidate_version: u64,
+}
+
+/// Journal recovery state inspected when restoring from an interrupted commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalRecoveryInput {
+    /// Whether a prepared journal entry exists for the request.
+    pub journal_prepared: bool,
+    /// Snapshot revision observed in durable storage.
+    pub snapshot_revision: u64,
+    /// Whether the final commit marker was written before interruption.
+    pub committed_marker: bool,
+}
+
+/// Action required to reconcile an interrupted durable commit on restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum JournalRecoveryAction {
+    /// Commit already finalized; replay persisted response directly.
+    ReplayCommitted,
+    /// Verify the saved snapshot revision, then finalize the commit marker without re-executing.
+    VerifyRevisionThenCompleteCommit,
+    /// No prepared journal entry exists; treat as a fresh request.
+    None,
+}
+
+/// Fail-closed protocol errors defined by Adaptive Kernel Protocol v1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AdaptiveError {
+    /// Same `request_id` or `feedback_id` was reused with a different payload digest.
+    StepIdConflict,
+    /// Requested state transition is illegal for the proposal's mode or current state.
+    InvalidTransition,
+    /// Host applied a partial or mismatched parameter set rather than the full snapshot.
+    PolicySnapshotMismatch,
+    /// Caller supplied a `NaN` or infinite floating-point value.
+    NonFiniteInput,
+    /// Referenced request or proposal has expired and been tombstoned.
+    Expired,
+    /// Referenced proposal or execution does not exist.
+    UnknownProposal,
+}
+
+impl fmt::Display for AdaptiveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::StepIdConflict => {
+                write!(f, "request or feedback id reused with conflicting payload")
+            }
+            Self::InvalidTransition => write!(f, "invalid adaptive proposal state transition"),
+            Self::PolicySnapshotMismatch => {
+                write!(f, "applied parameters do not match candidate snapshot")
+            }
+            Self::NonFiniteInput => write!(f, "non-finite floating-point value rejected"),
+            Self::Expired => write!(f, "expired request tombstone cannot be re-executed"),
+            Self::UnknownProposal => write!(f, "unknown adaptive proposal or execution identifier"),
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl std::error::Error for AdaptiveError {}
