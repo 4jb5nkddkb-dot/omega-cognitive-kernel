@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+- Gate the optional `fs2` dependency behind the `std` feature in `Cargo.toml` to eliminate the `unused dependency` warning in `--no-default-features` (`no_std`) builds.
+- Add an above-the-fold 5-minute Python/Rust quickstart to `README.md`.
+
 ## [1.1.0] - 2026-12-01
 
 ### Added
