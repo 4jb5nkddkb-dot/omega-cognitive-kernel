@@ -2,13 +2,13 @@
 
 ## Toolchain and crate surface
 
-This proposal branch sets the candidate next-release manifest to Rust 2021 with `rust-version = "1.89"`; main and already published versions remain at Rust 1.74 until acceptance. `src/lib.rs` remains `no_std`-capable through `#![cfg_attr(not(feature = "std"), no_std)]` and always imports `alloc`. Standard-library modules such as API, audit, checkpoint, config, persistence, and task are feature-gated.
+The crate targets Rust 2021 with `rust-version = "1.89"` for core/non-GUI targets and Rust `1.95` for the optional `gui` feature (earlier `v0.14.x` releases supported Rust `1.74`). `src/lib.rs` remains `no_std`-capable through `#![cfg_attr(not(feature = "std"), no_std)]` and always imports `alloc`. Standard-library modules such as API, audit, checkpoint, config, persistence, and task are feature-gated.
 
 The public crate re-exports `Kernel`, `KernelStatus`, `RunReport`, trajectory replay types, audit types, configuration types, `KernelSnapshot`, `OmegaOrchestrator`, core domain types, and adapter traits. The library generates process-local UUIDs from an atomic sequence; under non-`std`, time falls back to the Unix epoch string.
 
 ## Feature model
 
-The default features are `std`, `ureq`, and `toml`. `gui` enables eframe/egui/rfd; `async` enables Tokio, async-std, futures, and reqwest; `wasm` enables getrandom JavaScript support; `msrv` provides a focused standard-library subset for minimum-toolchain CI; and `docsrs` enables documentation attributes.
+The default features are `std`, `cli`, `ureq`, and `toml`. `gui` enables eframe/egui/rfd; `async` enables Tokio, futures, and reqwest; `sqlite` enables optional `SqliteStateStore`; `wasm` enables getrandom JavaScript support; `msrv` provides a focused standard-library subset for minimum-toolchain CI; and `docsrs` enables documentation attributes.
 
 ## Module map
 

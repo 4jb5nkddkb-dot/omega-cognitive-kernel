@@ -2,32 +2,22 @@
 
 ## Source snapshot
 
-Updated as of `2026-11-30` on branch `docs/v0.15.0-full-docs-and-memory-sync`.
+Updated as of `2026-11-30` following the `v0.17.0` synchronized three-registry release.
 
-- **Published release baseline:** `v0.10.0` (published on GitHub Releases, crates.io, and PyPI).
-- **Current `main` branch status:** All `v0.11.0`–`v0.15.0` changes (PRs `#153`–`#201`) are merged into `main`, awaiting an on-demand `0.x` release cut.
-- **Release strategy:** Continue iterating and polishing in the `0.x` series rather than rushing a major-version transition.
+- **Published release baseline:** `v0.17.0` (published and verified on GitHub Releases, crates.io, and PyPI with 18 wheels + 1 sdist).
+- **On-disk schema:** `CURRENT_SCHEMA_VERSION = 7` (migrates `v0`–`v6` safely; legacy snapshots never gain active adaptation permission implicitly).
+- **Release strategy:** Stay in `0.x` to polish API ergonomics, modularity, and real-world evaluations rather than rushing `v1.0.0`.
 
-## Current implementation focus (`v0.11.0`–`v0.15.0` landed on `main`)
+## Current implementation focus (`v0.15.0`–`v0.17.0` landed on `main`)
 
 The `main` tree (see [CHANGELOG.md](../CHANGELOG.md)) now incorporates:
 
-- **Pluggable persistence & async storage:** Pluggable `File`, `Memory`, `SQLite`, and `Async` storage backends for kernel state, audit logs, and trajectories.
-- **Kernel encapsulation & clean public surface:** Full `Kernel` encapsulation with `UtcTimestamp` and `BTreeMap` exposed on the public API surface.
-- **Documentation & doctest enforcement:** `missing_docs` coverage across public items alongside runnable Rust doctests.
-- **Python bindings polish:** PEP 561 type stubs (`py.typed` / `.pyi`) and Python context manager support.
-- **Observability & soak testing:** Prometheus metrics export and 10,000-step timed soak testing.
-- **Cross-target CI gates:** Automated CI verification gates for `thumbv7em` and `wasm32` targets.
-- **Dependency slimming & `cli` split:** Workspace/crate dependency reduction and separation of the `cli` target.
-- **Supply-chain & security hardening:** `cargo-deny` policy checks, Dependabot automation, and resolution of `RUSTSEC-2026-0459`.
-
-## Active code path to keep stable
-
-For changes affecting behavior, start at `Kernel::step` in `src/api.rs` and follow the storage/audit/trajectory pipeline and Python binding boundaries. Maintain compatibility across pluggable storage backends (`File`, `Memory`, `SQLite`, `Async`), `UtcTimestamp`/`BTreeMap` public types, and `thumbv7em`/`wasm32` feature gates.
+- **Adaptive Kernel Protocol v1 (`Stable v1`, Phases 0–4 complete):** `no_std` `AdaptiveStateMachine`, 12/12 JSON conformance suite (`tests/adaptive_v1_conformance.rs`), `DurableAdaptiveSession` (`open_keep`, `open_shadow`, `open_active`), schema `v6 -> v7` migration, PyO3 `AdaptiveSession` + PEP 561 `.pyi` stubs, reference Rust/Python hosts, and Phase 3 paired 30+30 seed gateway evaluation (`reports/adaptive-v1-eval-2026-11-30.md`).
+- **Packaging & hygiene (`#225`, `#227`, `#229`):** Fixed PyPI sdist `benches/**/*` and PEP 561 stub inclusion, relaxed exact `=` crate pins to SemVer caret ranges, extracted `src/api_tests.rs`, removed `.cloudbase/`, and set GitHub Homepage/Topics.
+- **Core platform & security:** Pluggable `File`/`Memory`/`SQLite`/`Async` stores, `BTreeMap`/`UtcTimestamp` public API, Prometheus metrics, `thumbv7em`/`wasm32` CI gates, `cargo-deny`, Dependabot, and `RUSTSEC-2026-0459` fix.
 
 ## Open engineering priorities
 
-- **Adaptive protocol design:** `docs/ADAPTIVE_V1.md` now proposes an observation → policy proposal → host execution receipt → attributed feedback lifecycle. This is unimplemented. Preserve keep defaults, non-executable shadow proposals, existing layer gates, stable-ID conflict handling, and fail-closed persistence during its review; do not treat protocol v1 as a crate 1.0 release decision.
-- Conduct end-to-end comparative evaluations in real-world business scenarios.
-- Keep `0.x` feature gates, `missing_docs` / doctests, Prometheus metrics, soak tests, and `cargo-deny` checks green in CI.
-- Cut the next `0.x` release on demand with synchronized publishing to GitHub Releases, PyPI, and crates.io.
+- Modularize large production files (`src/task.rs`, `src/main.rs`) and continue `0.x` ergonomics polish.
+- Evaluate optional `sqlite` packaging ergonomics alongside system SQLite `>= 3.54.0`.
+- Expand Adaptive v1 Phase 3 evaluations to real external production-like workloads beyond simulated fixtures.

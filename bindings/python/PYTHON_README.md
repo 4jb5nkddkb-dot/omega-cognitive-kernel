@@ -47,6 +47,28 @@ with ok.Kernel.with_state_path("./agent-state.json") as kernel:
     print(metrics.steps_total, metrics.average_prediction_error)
 ```
 
+### `AdaptiveSession` Quick start (Adaptive Kernel Protocol v1)
+
+```python
+import json
+import omega_cognitive_kernel_python as ok
+
+baseline = {"temperature": 0.25, "max_concurrency": 4.0}
+with ok.AdaptiveSession.open_active(baseline, state_path="./adaptive-state.json") as session:
+    resp = json.loads(
+        session.propose("req-1", "prop-1", "digest-1", "active", {"temperature": 0.20, "max_concurrency": 3.0})
+    )
+    if resp["decision"] == "active_proposal":
+        confirmed = json.loads(
+            session.acknowledge_applied("prop-1", "exec-1", resp["candidate_snapshot"]["params"])
+        )
+        session.feedback_completed("fb-1", "prop-1", "exec-1", 0.5, -0.05, 0.0)
+        recovery = json.loads(session.recommend_recovery(baseline))
+        print(confirmed["version"], recovery["next_candidate_version"])
+```
+
+Use `AdaptiveSession.open_keep(...)` (default non-mutating) or `AdaptiveSession.open_shadow(...)` (non-executable trial snapshots) before opting into `open_active(...)`. See `examples/python/adaptive_v1_host.py` for a full reference host.
+
 ### `ClosedLoopSession` Quick start
 
 ```python

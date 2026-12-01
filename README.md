@@ -84,7 +84,7 @@ python -m pip install omega-cognitive-kernel
 
 The Python bindings support CPython 3.10–3.15; each version is included in the CI and release wheel matrices. The package minimum remains Python 3.10.
 
-The local binding module exposes `Kernel`, `ClosedLoopSession`, `AuditLog`, and `CheckpointStore` through PyO3. See [`bindings/python/PYTHON_README.md`](bindings/python/PYTHON_README.md) for development and testing instructions
+The local binding module exposes `Kernel`, `ClosedLoopSession`, `AdaptiveSession`, `AuditLog`, and `CheckpointStore` through PyO3. See [`bindings/python/PYTHON_README.md`](bindings/python/PYTHON_README.md) for development and testing instructions.
 
 ### Choosing a closed-loop preset
 
@@ -100,7 +100,11 @@ All 7 `(L0, L1, L2)` closed-loop presets can be selected via CLI (`--preset`) or
 | `control-plane` / `control_plane` | `(0, 1, 1)` | External LLM agent / microservice policy control plane |
 | `full-kernel` / `full_kernel` | `(1, 1, 1)` | Autonomous end-to-end adaptive kernel |
 
-See the [7-mode benchmark protocol and behavioral matrix](reports/loop-presets-benchmark-2026-11-28.md) for verified invariants and reproducible `benchmark-loops` commands, and explore runnable examples: [`examples/python/llm_agent_guard.py`](examples/python/llm_agent_guard.py), [`examples/python/service_policy_adapter.py`](examples/python/service_policy_adapter.py), and [`examples/external_control_plane.rs`](examples/external_control_plane.rs)..
+See the [7-mode benchmark protocol and behavioral matrix](reports/loop-presets-benchmark-2026-11-28.md) for verified invariants and reproducible `benchmark-loops` commands, and explore runnable examples: [`examples/python/llm_agent_guard.py`](examples/python/llm_agent_guard.py), [`examples/python/service_policy_adapter.py`](examples/python/service_policy_adapter.py), and [`examples/external_control_plane.rs`](examples/external_control_plane.rs).
+
+### Adaptive Kernel Protocol v1 (`Stable v1`)
+
+For hosts requiring strict request idempotency, full-snapshot application receipts, outcome attribution, and monotonic recovery versions, use `DurableAdaptiveSession` (Rust, `src/adaptive/`) or `AdaptiveSession` (Python). Defaults remain `Keep` (non-mutating), `Shadow` proposals are non-executable, and `Active` requires explicit opt-in. See [`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md), [`docs/ADAPTIVE_V1_STABILIZATION_REVIEW.md`](docs/ADAPTIVE_V1_STABILIZATION_REVIEW.md), [`reports/adaptive-v1-eval-2026-11-30.md`](reports/adaptive-v1-eval-2026-11-30.md), and reference hosts [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) / [`examples/python/adaptive_v1_host.py`](examples/python/adaptive_v1_host.py).
 
 ## Quick start
 
@@ -237,13 +241,13 @@ Given a state path such as `.omega/state.json`, the runtime stores:
 └── checkpoints/        # full rollback snapshots
 ```
 
-The current on-disk schema is version `6`. It persists total steps, biases, constraints, CAS metrics, cases, strategies, active modules, patch history, L1 safety state, UCB decision state, the resident L2 controller, bounded cache, Dayan residual, pending/applied policy snapshots, and a per-instance case-replay cursor. Older snapshots migrate forward with safe defaults; newer unsupported schema versions are rejected.
+The current on-disk schema is version `7`. It persists total steps, biases, constraints, CAS metrics, cases, strategies, active modules, patch history, L1 safety state, UCB decision state, the resident L2 controller, bounded cache, Dayan residual, pending/applied policy snapshots, a per-instance case-replay cursor, and optional durable Adaptive Kernel Protocol v1 state (`adaptive_state`). Older snapshots (`v0`–`v6`) migrate forward with safe defaults (never granting active adaptation permission implicitly); newer unsupported schema versions are rejected.
 
-Under this proposal, the optional `sqlite` feature moves to the advisory-fixed `rusqlite 0.43.0` / `libsqlite3-sys 0.40.0` line and links to a system SQLite library instead of bundling SQLite. Building it requires the system SQLite development library and headers; the linked runtime must be version 3.54.0 or newer. `SqliteStateStore` checks the linked version before opening or creating a database and rejects older versions under [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459).
+The optional `sqlite` feature uses the advisory-fixed `rusqlite 0.43` / `libsqlite3-sys 0.40` line and links to a system SQLite library instead of bundling SQLite. Building it requires the system SQLite development library and headers; the linked runtime must be version 3.54.0 or newer. `SqliteStateStore` checks the linked version before opening or creating a database and rejects older versions under [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459).
 
 Rust applications can import `omega_cognitive_kernel::AsyncStateStore` when both Cargo features `std` and `async` are enabled (for example, `--features "std,async"`). This root re-export is gated on `std + async` and is unavailable in no-`std` or non-async builds.
 
-External closed-loop mode supports cross-process persistence (`ExternalLoopState`, compatible with `schema v6`), structured audit events (`ExternalStep`, `ExternalRollback`, `ExternalStepDuplicate`), and real `L2MetaLayer` engine bridging.
+External closed-loop mode supports cross-process persistence (`ExternalLoopState`, compatible with `schema v7`), structured audit events (`ExternalStep`, `ExternalRollback`, `ExternalStepDuplicate`), and real `L2MetaLayer` engine bridging.
 State writes serialize to a same-directory temporary file, call `sync_all`, and atomically rename the file. Audit append, trajectory writes, and autosave failures are returned to the caller instead of being silently ignored. These failures do not roll back an external action that an executor already performed; custom executors need their own timeout, idempotency, and recovery policy.
 
 In `v0.17.0`, external closed-loop control adds a `BTreeMap`-backed multi-dimensional bounded parameter space (`PolicySchema` / `ParameterSpec`) that automatically dispatches and rolls back parameter tables across processes via `ControlDirective::active_params`, unifies `ClosedLoopSession` errors under `OmegaError`, and introduces a pluggable `StateStore` trait (`FileStateStore` / `MemoryStateStore`).
@@ -260,7 +264,8 @@ Trajectory replay reads JSONL and reports row count, accepted patch count, first
 
 ```text
 src/
-├── api.rs             # public Kernel API, persistence, audit, replay, status
+├── adaptive/          # Adaptive Kernel Protocol v1 (types, no_std state machine, durable session, eval)
+├── api.rs             # public Kernel API, persistence, audit, replay, status (tests in api_tests.rs)
 ├── orchestrator.rs    # L0/L1/L2 composition and one-cycle execution
 ├── types.rs           # Observation, Action, Trajectory, RuleEffect, patches
 ├── l0/                # observers, predictors, decisions, executors, hybrid predictor
@@ -285,7 +290,7 @@ memory-bank/           # persistent project context for contributors/agents
 
 ## Development and verification
 
-Already-published releases and maintenance branches continue to support Rust `1.74`; the next release targets Rust `1.89` so the optional SQLite feature can use the fixed dependency chain for [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459). Common checks are:
+Core and non-GUI targets require Rust `1.89` (earlier `v0.14.x` releases supported Rust `1.74`) so the optional SQLite feature uses the fixed dependency chain for [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459). Common checks are:
 
 The optional `gui` feature uses eframe `0.37` and requires Rust `1.95`. This is feature-specific: the core and non-GUI feature set retains the Rust `1.89` MSRV. CI validates the core compatibility subset on Rust `1.89` and the GUI feature on Rust `1.95`.
 

@@ -14,7 +14,7 @@ curl -s http://127.0.0.1:8787/audit/summary
 
 - `GET /health` · `GET /audit/summary` · `GET /audit/tail?n=20`
 - No new dependencies; `127.0.0.1` only
-- See [docs/AUDIT_HTTP_SHIM.md](./docs/AUDIT_HTTP_SHIM.md)
+- See [docs/AUDIT_HTTP_SHIM.md](../AUDIT_HTTP_SHIM.md)
 
 ---
 

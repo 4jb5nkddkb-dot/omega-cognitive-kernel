@@ -8,7 +8,7 @@ Please read [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) before participating. For
 
 ### Prerequisites
 
-- Rust `1.89+` and `rustup` to build this proposed next-release branch; already published versions remain on Rust `1.74`.
+- Rust `1.89+` and `rustup` for core/non-GUI targets (`1.95+` for optional `--features gui`; earlier `v0.14.x` releases supported Rust `1.74`).
 - Python `3.10+` for Python bindings.
 - Git.
 - Docker, optionally, for manylinux wheel testing.

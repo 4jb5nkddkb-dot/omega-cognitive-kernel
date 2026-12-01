@@ -15,7 +15,7 @@ cargo run --example tool_gate_http
 - Deny-list tools never open network connections
 - Still **not** a full LLM proxy or POST/shell gateway
 
-See [docs/TOOL_GATE.md](./docs/TOOL_GATE.md).
+See [docs/TOOL_GATE.md](../TOOL_GATE.md).
 
 ---
 

@@ -22,9 +22,10 @@
 | Strategies | Operator weight nudge (`set_strategy_weight`) |
 | Adapters | `Observer` / `Executor`; File, Dir, HTTP, Logging, ToolGate |
 | CLI | `omega-kernel` (`--preset`, `step-external`, `strategy-weight`, `audit-poll`, `step-external --no-save`, `benchmark-loops`), `omega-audit-panel` |
-| External control plane | Cross-process `ExternalLoopState` persistence (`schema v6`), structured audit events, and real `L2MetaLayer` engine bridging with real `CheckpointStore` persistence (`checkpoint_uuid` / `rollback_checkpoint_uuid` / `last_checkpoint_uuid`), plus runnable `examples/python/` and `examples/external_control_plane.rs` examples, `PolicySchema` multi-dimensional bounded parameter space, unified `OmegaError` error returns, and pluggable `StateStore` (`FileStateStore` / `MemoryStateStore`) |
+| External control plane | Cross-process `ExternalLoopState` persistence (`schema v7`), structured audit events, and real `L2MetaLayer` engine bridging with real `CheckpointStore` persistence (`checkpoint_uuid` / `rollback_checkpoint_uuid` / `last_checkpoint_uuid`), plus runnable `examples/python/` and `examples/external_control_plane.rs` examples, `PolicySchema` multi-dimensional bounded parameter space, unified `OmegaError` error returns, and pluggable `StateStore` (`FileStateStore` / `MemoryStateStore`) |
 | GUI | `omega-dashboard` (`--features gui`) — status / run / audit live follow / strategies / workspaces / replay |
-| Python bindings | `omega_cognitive_kernel_python` (`Kernel`, `ClosedLoopSession`, `AuditLog`, `CheckpointStore`) |
+| Adaptive Kernel Protocol v1 | `Stable v1` contract (`DurableAdaptiveSession` / `AdaptiveSession`, schema `v7`, 12/12 conformance suite, `examples/adaptive_v1_host.{rs,py}`, `reports/adaptive-v1-eval-2026-11-30.md`) |
+| Python bindings | `omega_cognitive_kernel_python` (`Kernel`, `ClosedLoopSession`, `AdaptiveSession`, `AuditLog`, `CheckpointStore`) |
 | Evidence | Audit log, checkpoints, bandit metrics, weekly report Actions |
 
 **Distribution:** [crates.io/crates/omega-cognitive-kernel](https://crates.io/crates/omega-cognitive-kernel). The package version and repository tag may differ during preparation; this source tree is `0.17.0`.

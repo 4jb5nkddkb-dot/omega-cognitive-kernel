@@ -94,7 +94,7 @@ let async_executor: AsyncExecutorAdapter<_> = sync_executor.into();
 
 ## Full Changelog
 
-See [CHANGELOG.md](CHANGELOG.md) for complete history.
+See [CHANGELOG.md](../../CHANGELOG.md) for complete history.
 
 ---
 

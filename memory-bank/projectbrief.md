@@ -35,4 +35,4 @@ The repository also includes Python bindings under `bindings/python`, examples u
 
 ## Baseline captured from source
 
-The working tree was clean before Memory Bank generation. The source package declares version `0.6.0`, Rust 2021, and MSRV `1.74`. `CURRENT_SCHEMA_VERSION` is `6`; the default state path is `.omega/state.json`.
+Synced to `v0.17.0` (Rust 2021, core MSRV `1.89`, optional GUI MSRV `1.95`). `CURRENT_SCHEMA_VERSION` is `7`; the default state path is `.omega/state.json`.
