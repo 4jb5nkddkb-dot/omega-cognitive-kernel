@@ -32,3 +32,4 @@ bindings/python/wheelhouse/
 
 # Editor backups
 *.bak
+.cloudbase/
