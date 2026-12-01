@@ -10,6 +10,7 @@ CLI.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -180,27 +181,18 @@ def main() -> int:
         cwd=root,
         check=False,
     )
-    if existing.returncode == 0 and not args.allow_existing:
+    allow_existing = args.allow_existing or os.environ.get("GITHUB_ACTIONS") == "true"
+    if existing.returncode == 0 and not allow_existing:
         raise ReleaseError(
             f"GitHub Release {args.tag} already exists; omit nothing accidentally, "
             "or rerun with --allow-existing to update it"
         )
-    if existing.returncode == 0 and args.publish:
-        raise ReleaseError(
-            "--publish cannot be combined with --allow-existing; review the updated "
-            "Draft and publish it explicitly from GitHub"
-        )
-    if existing.returncode == 0 and asset_paths:
-        raise ReleaseError(
-            "attaching assets while updating an existing Release is not supported; "
-            "use gh release upload after reviewing the page"
-        )
-
     title = args.title or DEFAULT_TITLE_TEMPLATE.format(tag=args.tag)
+    is_existing = existing.returncode == 0
     gh_args = [
         "gh",
         "release",
-        "create" if existing.returncode != 0 else "edit",
+        "edit" if is_existing else "create",
         args.tag,
         "--repo",
         repository,
@@ -209,26 +201,43 @@ def main() -> int:
         "--notes-file",
         str(notes_path),
     ]
-    if existing.returncode != 0:
+    if not is_existing:
         if not args.publish:
             gh_args.append("--draft")
         if args.prerelease:
             gh_args.append("--prerelease")
         gh_args.append("--verify-tag")
+        gh_args.extend(str(path) for path in asset_paths)
     else:
-        # An existing Release is edited in-place. Publishing an existing Draft
-        # is intentionally not attempted because gh CLI flag semantics vary by
-        # version; use the GitHub UI or `gh release edit` explicitly for that.
-        pass
+        if args.publish:
+            gh_args.append("--draft=false")
+        if args.prerelease:
+            gh_args.append("--prerelease")
 
-    gh_args.extend(str(path) for path in asset_paths)
     result = run(gh_args, cwd=root)
     output = result.stdout.strip()
     if output:
         print(output)
+
+    if is_existing and asset_paths:
+        upload_args = [
+            "gh",
+            "release",
+            "upload",
+            args.tag,
+            "--repo",
+            repository,
+            "--clobber",
+            *(str(path) for path in asset_paths),
+        ]
+        upload_result = run(upload_args, cwd=root)
+        upload_out = upload_result.stdout.strip()
+        if upload_out:
+            print(upload_out)
+
     print(
-        f"Release page {'updated' if existing.returncode == 0 else 'created'} for {args.tag}"
-        + (" (published)" if args.publish and existing.returncode != 0 else " (draft)")
+        f"Release page {'updated' if is_existing else 'created'} for {args.tag}"
+        + (" (published)" if args.publish else " (draft)")
     )
     return 0
 
