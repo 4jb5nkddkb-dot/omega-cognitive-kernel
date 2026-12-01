@@ -5,6 +5,9 @@
 ### Added
 - Add optional `sqlite-bundled` Cargo feature (`sqlite` + `rusqlite/bundled`) so consumers can enable `SqliteStateStore` without requiring system SQLite >= 3.54.0 headers.
 
+### Changed
+- Modularize `src/api.rs` into `src/api/{mod,metrics,trajectory,journal,closed_loop}.rs` while preserving all public `crate::api::*` re-exports and `no_std` compatibility.
+
 ## [1.0.0] - 2026-12-01
 
 ### Packaging

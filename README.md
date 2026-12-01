@@ -265,7 +265,7 @@ Trajectory replay reads JSONL and reports row count, accepted patch count, first
 ```text
 src/
 ├── adaptive/          # Adaptive Kernel Protocol v1 (types, no_std state machine, durable session, eval)
-├── api.rs             # public Kernel API, persistence, audit, replay, status (tests in api_tests.rs)
+├── api/               # public Kernel API (mod, metrics, trajectory, journal, closed_loop; tests in api_tests.rs)
 ├── orchestrator.rs    # L0/L1/L2 composition and one-cycle execution
 ├── types.rs           # Observation, Action, Trajectory, RuleEffect, patches
 ├── l0/                # observers, predictors, decisions, executors, hybrid predictor
