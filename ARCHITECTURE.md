@@ -185,9 +185,11 @@ Public Rust fields and adapter signatures that expose string-keyed maps use `all
 - **Unified session error type (v0.10.0)**: `ClosedLoopSession` unifies its error type to `OmegaError`.
 - **Pluggable StateStore trait (v0.10.0)**: `StateStore` provides a pluggable persistence abstraction with `FileStateStore` and `MemoryStateStore` implementations.
 
-## Proposed Adaptive Kernel Protocol v1
+## Kernel v1 runtime contracts
 
-[Adaptive Kernel Protocol v1](docs/ADAPTIVE_V1.md) is a design proposal, not an implemented API or a claim of adaptation benefit. It retains the L0/L1/L2 runtime and adds a separate external-host lifecycle: observation → immutable bounded policy proposal → host execution receipt → attributed external feedback. The default is keep; shadow is non-executable, active adaptation is separately gated, hosts retain execution authority and must reconcile unknown side effects. Its identity, policy-version, persistence, recovery, and evaluation contracts must be reviewed before implementation. Protocol v1 and a future crate `1.0.0` are independent versioning decisions.
+[Kernel v1 runtime contracts](docs/KERNEL_V1_CONTRACTS.md) add a `no_std` + `alloc` boundary for the five lifecycle signals (`PreAct`, `PostAct`, `EpisodeFinish`, `Intervention`, and `Feedback`), the canonical `Experience<State, Action, Outcome>` fact model, and the `Memory` / `Bridge` / `Training` extension traits. The contracts are additive: the existing L0/L1/L2 runtime, `Kernel`, and Adaptive Kernel Protocol v1 remain compatible. Concrete training algorithms stay outside this crate.
+
+[Adaptive Kernel Protocol v1](docs/ADAPTIVE_V1.md) remains the separate external-host lifecycle: observation → immutable bounded policy proposal → host execution receipt → attributed external feedback. The default is keep; shadow is non-executable, active adaptation is separately gated, hosts retain execution authority and must reconcile unknown side effects.
 
 ## Adaptive Kernel Protocol v1 (v0.16.0 - v0.17.0)
 

@@ -6,6 +6,8 @@
 //! defaults to [`AdaptiveMode::Keep`], and preserves all legacy `Kernel` and
 //! `ClosedLoopSession` APIs unchanged.
 
+/// Stable `no_std` + `alloc` signal, experience, and domain contracts.
+pub mod contracts;
 /// Preregistered paired `Shadow` vs `Active` controlled evaluation harness.
 pub mod eval;
 /// Durable `StateStore`-backed Phase 1 Keep/Shadow session.
@@ -17,6 +19,7 @@ pub mod state;
 /// Protocol contract types, requests, receipts, and error definitions.
 pub mod types;
 
+pub use contracts::{Bridge, Experience, Memory, Signal, SignalHandler, Training};
 pub use eval::{
     run_adaptive_v1_preregistered_eval, AdaptiveEvalScenario, AdaptiveScenarioEvalResult,
     AdaptiveSeedSetEvalReport, AdaptiveV1EvalReport, ADAPTIVE_EVAL_DISCOVERY_SEEDS,

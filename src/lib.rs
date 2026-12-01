@@ -106,6 +106,7 @@ pub mod task;
 /// Shared domain and state types used by the public kernel API.
 pub mod types;
 
+pub use adaptive::{Bridge, Experience, Memory, Signal, SignalHandler, Training};
 #[cfg(feature = "std")]
 pub use api::{
     replay_trajectory_file, Kernel, KernelMetricsSnapshot, KernelStatus, RunReport,
