@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-11-30
+
 ### Added
 - Implement Adaptive Kernel Protocol v1 Phase 0 (`src/adaptive/types.rs`, `src/adaptive/state.rs`, `no_std`-compatible) and bind all 12 cases from `docs/adaptive-v1-conformance.json` into `tests/adaptive_v1_conformance.rs`.
 - Implement Adaptive Kernel Protocol v1 Phase 1 (`DurableAdaptiveSession` in `src/adaptive/session.rs`, `AdaptivePersistedState`, and `KernelSnapshot` schema `v6 -> v7` migration) with cross-restart, fault-injection, and legacy-migration tests (`tests/adaptive_v1_shadow_persistence.rs`).
