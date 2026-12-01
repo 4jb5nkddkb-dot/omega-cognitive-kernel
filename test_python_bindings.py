@@ -633,3 +633,70 @@ def test_adaptive_session_active_lifecycle_and_recovery(state_path):
     rec = json.loads(reopened.recommend_recovery(baseline))
     assert rec["next_candidate_version"] == 2
     assert rec["recovery_params"] == baseline
+
+
+def test_adaptive_guard_shadow_never_mutates_params():
+    baseline = {"max_concurrency": 4.0, "retry_backoff_ms": 40.0}
+    candidate = {"max_concurrency": 2.0, "retry_backoff_ms": 65.0}
+
+    with ok.AdaptiveGuard.shadow(baseline) as guard:
+        assert guard.params() == baseline
+        step = guard.propose_and_apply(candidate)
+        assert step["decision"] == "shadow_proposal"
+        assert step["applied"] is False
+        assert step["params"] == baseline
+        assert guard.params() == baseline
+
+        stats = guard.stats()
+        assert stats["mode"] == "shadow"
+        assert stats["active_permission_granted"] is False
+        assert stats["proposals_emitted"] == 1
+        assert stats["proposals_applied"] == 0
+        assert stats["proposals_settled"] == 0
+
+        with pytest.raises(ValueError, match="no applied execution"):
+            guard.record_outcome(step["proposal_id"], reward=0.5)
+
+
+def test_adaptive_guard_active_lifecycle_persistence_and_recovery(state_path):
+    baseline = {"max_concurrency": 4.0, "retry_backoff_ms": 40.0}
+    candidate = {"max_concurrency": 2.0, "retry_backoff_ms": 65.0}
+
+    with ok.AdaptiveGuard.active(baseline, state_path=str(state_path)) as guard:
+        step = guard.propose_and_apply(candidate)
+        assert step["decision"] == "active_proposal"
+        assert step["applied"] is True
+        assert step["params"] == candidate
+        assert guard.params() == candidate
+        assert step["confirmed_policy"]["version"] == 1
+
+        fb = guard.record_outcome(step["proposal_id"], reward=0.75, error_delta=0.05)
+        assert fb["state"] == "settled"
+        assert fb["learning_applied"] is True
+
+        stats = guard.stats()
+        assert stats["mode"] == "active"
+        assert stats["proposals_emitted"] == 1
+        assert stats["proposals_applied"] == 1
+        assert stats["proposals_settled"] == 1
+
+    # Reopen from disk: confirmed params persist and recovery targets baseline at version 2.
+    reopened = ok.AdaptiveGuard.active(baseline, state_path=str(state_path))
+    assert reopened.params() == candidate
+    rec = reopened.recommend_recovery()
+    assert rec["next_candidate_version"] == 2
+    assert rec["recovery_params"] == baseline
+
+
+def test_adaptive_guard_keep_and_unknown_outcome():
+    baseline = {"max_concurrency": 4.0}
+    with ok.AdaptiveGuard.keep(baseline) as keep_guard:
+        res = keep_guard.propose_and_apply({"max_concurrency": 2.0})
+        assert res["decision"] == "keep"
+        assert res["applied"] is False
+        assert keep_guard.params() == baseline
+
+    with ok.AdaptiveGuard.active(baseline) as active_guard:
+        step = active_guard.propose_and_apply({"max_concurrency": 2.0})
+        unknown = active_guard.record_unknown(step["proposal_id"])
+        assert unknown["state"] == "reconciliation_required"

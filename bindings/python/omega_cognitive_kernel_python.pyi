@@ -1,3 +1,4 @@
+from typing import Any
 from __future__ import annotations
 
 from typing import TypeAlias
@@ -469,6 +470,52 @@ class AdaptiveSession:
     def active_permission_granted(self) -> bool: ...
     def schema_version(self) -> int: ...
     def __enter__(self) -> AdaptiveSession: ...
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_val: BaseException | None = None,
+        exc_tb: TracebackType | None = None,
+    ) -> bool: ...
+
+
+class AdaptiveGuard:
+    """High-level, zero-boilerplate Python guardrail wrapping `AdaptiveSession`."""
+
+    @staticmethod
+    def keep(
+        baseline_params: dict[str, float],
+        state_path: str | None = None,
+    ) -> AdaptiveGuard: ...
+    @staticmethod
+    def shadow(
+        baseline_params: dict[str, float],
+        state_path: str | None = None,
+    ) -> AdaptiveGuard: ...
+    @staticmethod
+    def active(
+        baseline_params: dict[str, float],
+        state_path: str | None = None,
+    ) -> AdaptiveGuard: ...
+    def params(self) -> dict[str, float]: ...
+    def propose_and_apply(
+        self,
+        candidate_params: dict[str, float] | None = None,
+        request_digest: str | None = None,
+    ) -> dict[str, Any]: ...
+    def record_outcome(
+        self,
+        proposal_id: str,
+        reward: float,
+        error_delta: float = 0.0,
+        risk_delta: float = 0.0,
+    ) -> dict[str, Any]: ...
+    def record_unknown(self, proposal_id: str) -> dict[str, Any]: ...
+    def recommend_recovery(
+        self,
+        recovery_params: dict[str, float] | None = None,
+    ) -> dict[str, Any]: ...
+    def stats(self) -> dict[str, Any]: ...
+    def __enter__(self) -> AdaptiveGuard: ...
     def __exit__(
         self,
         exc_type: type[BaseException] | None = None,

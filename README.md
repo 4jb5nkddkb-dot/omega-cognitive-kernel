@@ -19,21 +19,14 @@ pip install omega-cognitive-kernel
 ```
 
 ```python
-import json
 import omega_cognitive_kernel_python as ok
 
-baseline = {"temperature": 0.25, "max_concurrency": 4.0}
-with ok.AdaptiveSession.open_active(baseline) as session:
-    proposal = json.loads(session.propose(
-        request_id="req-1", proposal_id="prop-1", request_digest="d-1",
-        requested_mode="active",
-        candidate_params={"temperature": 0.20, "max_concurrency": 3.0},
-    ))
-    if proposal["decision"] == "active_proposal":
-        params = dict(proposal["candidate_snapshot"]["params"])
-        session.acknowledge_applied(proposal["proposal_id"], "exec-1", params)
-        session.feedback_completed("fb-1", proposal["proposal_id"], "exec-1", reward=0.40, error_delta=0.10, risk_delta=0.02)
-        recovery = json.loads(session.recommend_recovery(baseline))
+# Start in safe Shadow mode (AdaptiveGuard.shadow) or opt into Active mode:
+with ok.AdaptiveGuard.active({"max_concurrency": 4.0, "retry_backoff_ms": 40.0}) as guard:
+    step = guard.propose_and_apply({"max_concurrency": 2.0, "retry_backoff_ms": 65.0})
+    params = guard.params()  # applied snapshot (unchanged in shadow mode)
+    guard.record_outcome(step["proposal_id"], reward=0.75, error_delta=0.05)
+    recovery = guard.recommend_recovery()  # monotonic rollback advice to baseline
 ```
 
 Using Rust? Run `cargo add omega-cognitive-kernel` and see [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) or [`docs/INTEGRATING.md`](docs/INTEGRATING.md). For an end-to-end local HTTP 429 rate-limit guardrail comparison (`Shadow` vs `Active`), run [`examples/python/http_rate_limit_guard.py`](examples/python/http_rate_limit_guard.py) (see [`reports/http-rate-limit-guard-2026-12-01.md`](reports/http-rate-limit-guard-2026-12-01.md)).
