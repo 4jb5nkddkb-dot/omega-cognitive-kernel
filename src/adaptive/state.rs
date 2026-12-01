@@ -2,8 +2,9 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 
 use crate::adaptive::types::{
-    AdaptiveConfig, AdaptiveError, AdaptiveMode, ExecutionReceipt, FeedbackOutcome,
-    FeedbackReceipt, FeedbackRequest, JournalRecoveryAction, JournalRecoveryInput, PolicySnapshot,
+    AdaptiveConfig, AdaptiveError, AdaptiveMode, AdaptivePersistedState, ExecutionReceipt,
+    FeedbackOutcome, FeedbackReceipt, FeedbackRequest, JournalRecoveryAction, JournalRecoveryInput,
+    PersistedFeedbackRecord, PersistedProposalRecord, PersistedRequestRecord, PolicySnapshot,
     ProposalDecision, ProposalRequest, ProposalResponse, ProposalState, RecoveryRecommendation,
 };
 
@@ -107,6 +108,140 @@ impl AdaptiveStateMachine {
             machine.active_permission_granted = false;
         }
         Ok(machine)
+    }
+
+    /// Exports a serializable snapshot of the state machine for schema `v7` persistence.
+    pub fn export_state(&self) -> AdaptivePersistedState {
+        AdaptivePersistedState {
+            mode: self.config.mode,
+            confirmed_policy: self.confirmed_policy.clone(),
+            next_candidate_version: self.next_candidate_version,
+            revision: self.revision,
+            learning_updates: self.learning_updates,
+            checkpoint_count: self.checkpoint_count,
+            active_permission_granted: self.active_permission_granted,
+            pending_active_proposal_id: self.pending_active_proposal_id.clone(),
+            reconciliation_required: self.reconciliation_required,
+            proposals: self
+                .proposals
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        PersistedProposalRecord {
+                            mode: v.mode,
+                            state: v.state,
+                            snapshot: v.snapshot.clone(),
+                            execution_id: v.execution_id.clone(),
+                        },
+                    )
+                })
+                .collect(),
+            requests: self
+                .requests
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        PersistedRequestRecord {
+                            digest: v.digest.clone(),
+                            response: v.response.clone(),
+                        },
+                    )
+                })
+                .collect(),
+            feedbacks: self
+                .feedbacks
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.clone(),
+                        PersistedFeedbackRecord {
+                            proposal_id: v.proposal_id.clone(),
+                            execution_id: v.execution_id.clone(),
+                            outcome: v.outcome.clone(),
+                            receipt: v.receipt.clone(),
+                        },
+                    )
+                })
+                .collect(),
+            expired_tombstones: self.expired_tombstones.clone(),
+        }
+    }
+
+    /// Restores a state machine from a durable [`AdaptivePersistedState`].
+    ///
+    /// Active permission is never elevated above the lesser of `config.mode`
+    /// and the persisted `active_permission_granted` flag.
+    pub fn from_persisted_state(
+        config: AdaptiveConfig,
+        state: AdaptivePersistedState,
+    ) -> Result<Self, AdaptiveError> {
+        if state
+            .confirmed_policy
+            .params
+            .values()
+            .any(|v| !v.is_finite())
+        {
+            return Err(AdaptiveError::NonFiniteInput);
+        }
+        let active_permission_granted =
+            state.active_permission_granted && config.mode == AdaptiveMode::Active;
+        Ok(Self {
+            config,
+            confirmed_policy: state.confirmed_policy,
+            next_candidate_version: state.next_candidate_version,
+            revision: state.revision,
+            learning_updates: state.learning_updates,
+            checkpoint_count: state.checkpoint_count,
+            active_permission_granted,
+            pending_active_proposal_id: state.pending_active_proposal_id,
+            reconciliation_required: state.reconciliation_required,
+            proposals: state
+                .proposals
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        k,
+                        TrackedProposal {
+                            mode: v.mode,
+                            state: v.state,
+                            snapshot: v.snapshot,
+                            execution_id: v.execution_id,
+                        },
+                    )
+                })
+                .collect(),
+            requests: state
+                .requests
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        k,
+                        StoredRequest {
+                            digest: v.digest,
+                            response: v.response,
+                        },
+                    )
+                })
+                .collect(),
+            feedbacks: state
+                .feedbacks
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        k,
+                        StoredFeedback {
+                            proposal_id: v.proposal_id,
+                            execution_id: v.execution_id,
+                            outcome: v.outcome,
+                            receipt: v.receipt,
+                        },
+                    )
+                })
+                .collect(),
+            expired_tombstones: state.expired_tombstones,
+        })
     }
 
     /// Evaluates journal recovery state after an interrupted durable commit.

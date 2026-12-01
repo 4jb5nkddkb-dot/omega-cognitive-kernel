@@ -1,0 +1,259 @@
+use omega_cognitive_kernel::adaptive::{
+    AdaptiveConfig, AdaptiveError, AdaptiveMode, AdaptiveSessionError, DurableAdaptiveSession,
+    ExecutionReceipt, PolicySnapshot, ProposalDecision, ProposalRequest,
+};
+use omega_cognitive_kernel::error::{OmegaError, Result};
+use omega_cognitive_kernel::persist::{
+    FileStateStore, KernelSnapshot, MemoryStateStore, StateStore, CURRENT_SCHEMA_VERSION,
+};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+fn baseline_policy() -> PolicySnapshot {
+    PolicySnapshot::new(0, BTreeMap::from([("temperature".into(), 0.25)])).unwrap()
+}
+
+#[test]
+fn shadow_proposal_replays_identically_across_file_restart_and_rejects_conflict() {
+    let path = std::env::temp_dir().join(format!(
+        "omega-adaptive-shadow-restart-{}.json",
+        omega_cognitive_kernel::new_uuid()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let req = ProposalRequest {
+        request_id: "00000000-0000-4000-8000-000000000501".into(),
+        proposal_id: "00000000-0000-4000-8000-000000000601".into(),
+        request_digest: "digest-shadow-a".into(),
+        requested_mode: AdaptiveMode::Shadow,
+        candidate_params: Some(BTreeMap::from([("temperature".into(), 0.20)])),
+    };
+
+    let first = {
+        let mut session = DurableAdaptiveSession::open_shadow(
+            Box::new(FileStateStore::new(path.clone())),
+            AdaptiveConfig::default(),
+            baseline_policy(),
+        )
+        .unwrap();
+        assert_eq!(session.schema_version(), CURRENT_SCHEMA_VERSION);
+        let resp = session.propose(req.clone()).unwrap();
+        assert_eq!(resp.decision, ProposalDecision::ShadowProposal);
+        assert_eq!(session.confirmed_params()["temperature"], 0.25);
+        resp
+    };
+
+    // Reopen from disk in a fresh session and replay the same request.
+    let mut reopened = DurableAdaptiveSession::open_shadow(
+        Box::new(FileStateStore::new(path.clone())),
+        AdaptiveConfig::default(),
+        baseline_policy(),
+    )
+    .unwrap();
+    let replayed = reopened.propose(req).unwrap();
+    assert_eq!(replayed, first);
+    assert_eq!(replayed.new_checkpoint_count, 0);
+
+    // Same request_id with different digest must fail closed across restart.
+    let err = reopened
+        .propose(ProposalRequest {
+            request_id: "00000000-0000-4000-8000-000000000501".into(),
+            proposal_id: "00000000-0000-4000-8000-000000000699".into(),
+            request_digest: "digest-shadow-conflict".into(),
+            requested_mode: AdaptiveMode::Shadow,
+            candidate_params: Some(BTreeMap::from([("temperature".into(), 0.30)])),
+        })
+        .unwrap_err();
+    assert_eq!(
+        err,
+        AdaptiveSessionError::Protocol(AdaptiveError::StepIdConflict)
+    );
+
+    // Shadow proposals cannot be acknowledged as applied even after restart.
+    let ack_err = reopened
+        .acknowledge_applied(ExecutionReceipt {
+            proposal_id: "00000000-0000-4000-8000-000000000601".into(),
+            execution_id: "exec-shadow-1".into(),
+            applied_params: BTreeMap::from([("temperature".into(), 0.20)]),
+        })
+        .unwrap_err();
+    assert_eq!(
+        ack_err,
+        AdaptiveSessionError::Protocol(AdaptiveError::InvalidTransition)
+    );
+    assert_eq!(reopened.confirmed_params()["temperature"], 0.25);
+
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn non_finite_input_fails_closed_without_mutating_state() {
+    let mut session = DurableAdaptiveSession::open_shadow(
+        Box::new(MemoryStateStore::new()),
+        AdaptiveConfig::default(),
+        baseline_policy(),
+    )
+    .unwrap();
+    let rev_before = session.machine().revision();
+
+    let err = session
+        .propose(ProposalRequest {
+            request_id: "req-nan-1".into(),
+            proposal_id: "prop-nan-1".into(),
+            request_digest: "digest-nan".into(),
+            requested_mode: AdaptiveMode::Shadow,
+            candidate_params: Some(BTreeMap::from([("temperature".into(), f64::NAN)])),
+        })
+        .unwrap_err();
+    assert_eq!(
+        err,
+        AdaptiveSessionError::Protocol(AdaptiveError::NonFiniteInput)
+    );
+    assert_eq!(session.machine().revision(), rev_before);
+}
+
+#[test]
+fn legacy_v6_snapshot_migrates_to_v7_without_granting_active_permission() {
+    let path = std::env::temp_dir().join(format!(
+        "omega-adaptive-legacy-v6-{}.json",
+        omega_cognitive_kernel::new_uuid()
+    ));
+    let _ = std::fs::remove_file(&path);
+
+    let legacy = KernelSnapshot {
+        version: 6,
+        adaptive_state: None,
+        ..Default::default()
+    };
+    let json = serde_json::to_string_pretty(&legacy).unwrap();
+    std::fs::write(&path, json).unwrap();
+
+    let mut session = DurableAdaptiveSession::open_shadow(
+        Box::new(FileStateStore::new(path.clone())),
+        AdaptiveConfig {
+            mode: AdaptiveMode::Active,
+            ..AdaptiveConfig::default()
+        },
+        baseline_policy(),
+    )
+    .unwrap();
+
+    assert_eq!(session.schema_version(), CURRENT_SCHEMA_VERSION);
+    assert!(!session.machine().active_permission_granted());
+
+    let resp = session
+        .propose(ProposalRequest {
+            request_id: "req-legacy-v6".into(),
+            proposal_id: "prop-legacy-v6".into(),
+            request_digest: "digest-legacy-v6".into(),
+            requested_mode: AdaptiveMode::Active,
+            candidate_params: Some(BTreeMap::from([("temperature".into(), 0.2)])),
+        })
+        .unwrap();
+    assert_eq!(resp.decision, ProposalDecision::Keep);
+    assert_eq!(session.confirmed_params()["temperature"], 0.25);
+
+    let _ = std::fs::remove_file(path);
+}
+
+struct FailingStateStore {
+    inner: MemoryStateStore,
+    fail_saves: Arc<AtomicBool>,
+}
+
+impl StateStore for FailingStateStore {
+    fn load_snapshot(&self) -> Result<Option<KernelSnapshot>> {
+        self.inner.load_snapshot()
+    }
+
+    fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
+        if self.fail_saves.load(Ordering::SeqCst) {
+            return Err(OmegaError::Persist("injected disk write failure".into()));
+        }
+        self.inner.save_snapshot(snapshot)
+    }
+}
+
+#[test]
+fn storage_write_failure_rolls_back_in_memory_state_fail_closed() {
+    let fail_flag = Arc::new(AtomicBool::new(true));
+    let store = FailingStateStore {
+        inner: MemoryStateStore::new(),
+        fail_saves: Arc::clone(&fail_flag),
+    };
+
+    let mut session = DurableAdaptiveSession::open_shadow(
+        Box::new(store),
+        AdaptiveConfig::default(),
+        baseline_policy(),
+    )
+    .unwrap();
+    let rev_before = session.machine().revision();
+
+    let err = session
+        .propose(ProposalRequest {
+            request_id: "req-fail-write".into(),
+            proposal_id: "prop-fail-write".into(),
+            request_digest: "digest-fail-write".into(),
+            requested_mode: AdaptiveMode::Shadow,
+            candidate_params: Some(BTreeMap::from([("temperature".into(), 0.2)])),
+        })
+        .unwrap_err();
+    assert!(matches!(err, AdaptiveSessionError::Storage(_)));
+    assert_eq!(session.machine().revision(), rev_before);
+    assert!(session
+        .machine()
+        .proposal_state("prop-fail-write")
+        .is_none());
+
+    // Once storage recovers, the same request succeeds cleanly.
+    fail_flag.store(false, Ordering::SeqCst);
+    let ok = session
+        .propose(ProposalRequest {
+            request_id: "req-fail-write".into(),
+            proposal_id: "prop-fail-write".into(),
+            request_digest: "digest-fail-write".into(),
+            requested_mode: AdaptiveMode::Shadow,
+            candidate_params: Some(BTreeMap::from([("temperature".into(), 0.2)])),
+        })
+        .unwrap();
+    assert_eq!(ok.decision, ProposalDecision::ShadowProposal);
+}
+
+#[test]
+fn expired_tombstone_persists_across_restart() {
+    let path = std::env::temp_dir().join(format!(
+        "omega-adaptive-tombstone-{}.json",
+        omega_cognitive_kernel::new_uuid()
+    ));
+    let _ = std::fs::remove_file(&path);
+
+    {
+        let mut session = DurableAdaptiveSession::open_shadow(
+            Box::new(FileStateStore::new(path.clone())),
+            AdaptiveConfig::default(),
+            baseline_policy(),
+        )
+        .unwrap();
+        session.record_expired_tombstone("req-old-1").unwrap();
+    }
+
+    let mut reopened = DurableAdaptiveSession::open_shadow(
+        Box::new(FileStateStore::new(path.clone())),
+        AdaptiveConfig::default(),
+        baseline_policy(),
+    )
+    .unwrap();
+    let err = reopened
+        .propose(ProposalRequest {
+            request_id: "req-old-1".into(),
+            proposal_id: "prop-old-1".into(),
+            request_digest: "digest-old-1".into(),
+            requested_mode: AdaptiveMode::Shadow,
+            candidate_params: Some(BTreeMap::from([("temperature".into(), 0.2)])),
+        })
+        .unwrap_err();
+    assert_eq!(err, AdaptiveSessionError::Protocol(AdaptiveError::Expired));
+
+    let _ = std::fs::remove_file(path);
+}
