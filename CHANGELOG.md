@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+- Relax exact `=` dependency pins in root `Cargo.toml` (`uuid`, `clap`, `chacha20poly1305`, `rusqlite`) to SemVer caret ranges to avoid downstream resolution conflicts while keeping `Cargo.lock` unchanged.
+- Extract the 1,207-line `api::tests` unit-test suite from `src/api.rs` into `src/api_tests.rs` and remove unused `.cloudbase/` debug scaffolding.
+
 ## [0.15.2] - 2026-11-30
 
 ### Fixed

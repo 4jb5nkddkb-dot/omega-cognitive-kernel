@@ -65,24 +65,24 @@ msrv = ["std"]
 [dependencies]
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
-uuid = { version = "=1.29", default-features = false, features = ["serde"] }
+uuid = { version = "1.29", default-features = false, features = ["serde"] }
 chrono = { version = "0.4", default-features = false, features = ["serde", "alloc"] }
 anyhow = { version = "1", default-features = false }
 tracing = { version = "0.1", default-features = false }
 hashbrown = { version = "0.14", default-features = false, features = ["serde", "ahash"] }
 libm = "0.2"
 toml = { version = "1.2", optional = true }
-clap = { version = "=4.6.10", optional = true, features = ["derive"] }
+clap = { version = "4.6", optional = true, features = ["derive"] }
 ureq = { version = "3.5", default-features = true, optional = true }
 
 tokio = { version = "1", optional = true, features = ["fs", "io-util", "time", "rt-multi-thread", "macros"] }
 futures = { version = "0.3", optional = true }
 reqwest = { version = "0.12", optional = true, features = ["json", "rustls-tls", "stream"] }
-chacha20poly1305 = { version = "=0.11.0", default-features = false, features = ["alloc"], optional = true }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"], optional = true }
 url = { version = "2.5", optional = true }
 getrandom = { version = "0.2", optional = true }
 # Use the advisory-fixed rusqlite line and link system SQLite, not bundled SQLite.
-rusqlite = { version = "=0.43.0", default-features = false, optional = true }
+rusqlite = { version = "0.43", default-features = false, optional = true }
 
 [dev-dependencies]
 tracing-subscriber = "0.3"
