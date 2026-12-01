@@ -15,6 +15,11 @@ on:
         required: false
         type: boolean
         default: false
+      publish_github_release:
+        description: "Publish the GitHub Release immediately; otherwise create a Draft Release"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -115,7 +120,7 @@ jobs:
           cp target/release/omega-dashboard dist/omega-dashboard-linux-x86_64
           cp LICENSE README.md CHANGELOG.md ARCHITECTURE.md dist/ 2>/dev/null || true
           TAG="$RELEASE_TAG"
-          NOTES="RELEASE_NOTES_${TAG}.md"
+          NOTES="docs/releases/RELEASE_NOTES_${TAG}.md"
           [ -f "$NOTES" ] && cp "$NOTES" dist/ || true
           ls -la dist/
           tar -czf omega-kernel-linux-x86_64.tar.gz -C dist .
@@ -177,15 +182,18 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Publish GitHub Release
+    name: Create GitHub Release
     needs: [validate-version, build-linux, build-windows]
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.validate-version.outputs.release_sha }}
+          fetch-depth: 0
 
       - name: Verify release source commit
         env:
@@ -202,47 +210,42 @@ jobs:
 
       - name: Flatten artifacts
         run: |
+          set -euo pipefail
           mkdir -p out
           find artifacts -type f -exec cp {} out/ \;
           ls -la out/
 
-      - name: Load release notes
-        id: notes
+      - name: Verify release notes exist
         env:
           RELEASE_TAG: ${{ needs.validate-version.outputs.release_tag }}
         run: |
-          TAG="$RELEASE_TAG"
-          NOTES="RELEASE_NOTES_${TAG}.md"
-          if [ -f "$NOTES" ]; then
-            {
-              echo "body<<OMEGA_RELEASE_EOF"
-              cat "$NOTES"
-              echo ""
-              echo "OMEGA_RELEASE_EOF"
-            } >> "$GITHUB_OUTPUT"
-          else
-            {
-              echo "body<<OMEGA_RELEASE_EOF"
-              echo "## Omega Cognitive Kernel ${TAG}"
-              echo ""
-              echo "- **omega-kernel** — CLI runtime"
-              echo "- **omega-audit-panel** — audit operator tool"
-              echo "- **omega-dashboard** — desktop GUI"
-              echo ""
-              echo "See CHANGELOG.md for details."
-              echo "OMEGA_RELEASE_EOF"
-            } >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          notes="docs/releases/RELEASE_NOTES_${RELEASE_TAG}.md"
+          if [[ ! -s "$notes" ]]; then
+            echo "::error::Missing or empty release notes: $notes"
+            exit 1
           fi
 
-      - name: Create / update GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.validate-version.outputs.release_tag }}
-          name: Omega Cognitive Kernel ${{ needs.validate-version.outputs.release_tag }}
-          generate_release_notes: false
-          files: out/*
-          body: ${{ steps.notes.outputs.body }}
-          draft: false
-          prerelease: false
+      - name: Create GitHub Release page
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.validate-version.outputs.release_tag }}
+          PUBLISH_GITHUB_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_github_release || false }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          notes="docs/releases/RELEASE_NOTES_${RELEASE_TAG}.md"
+          args=("${RELEASE_TAG}" "--notes-file" "$notes")
+          shopt -s nullglob
+          assets=(out/*)
+          if (( ${#assets[@]} == 0 )); then
+            echo "::error::No release assets were downloaded"
+            exit 1
+          fi
+          for asset in "${assets[@]}"; do
+            args+=("--asset" "$asset")
+          done
+          if [[ "${PUBLISH_GITHUB_RELEASE}" == "true" ]]; then
+            args+=("--publish")
+          fi
+          python3 scripts/create-github-release.py "${args[@]}"
