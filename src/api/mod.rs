@@ -56,9 +56,11 @@ pub use trajectory::{
     DEFAULT_MAX_TRAJECTORY_BYTES,
 };
 
+#[cfg(any(unix, windows))]
+use journal::step_journal_lock_path;
 use journal::{
     append_step_journal, fresh_step_id, read_step_journal, step_goal_digest,
-    step_journal_goal_matches_record, step_journal_lock_path, StepJournalRecord, StepJournalStatus,
+    step_journal_goal_matches_record, StepJournalRecord, StepJournalStatus,
 };
 use trajectory::append_trajectory_record;
 
