@@ -69,7 +69,7 @@ Use a descriptive prefix where practical:
 
 ### Understand the compatibility-sensitive surfaces
 
-Before changing runtime behavior, start at `Kernel::step` in [`src/api.rs`](src/api.rs), follow [`src/orchestrator.rs`](src/orchestrator.rs), and inspect the affected L0/L1/L2 or persistence module. Treat the following as compatibility-sensitive:
+Before changing runtime behavior, start at `Kernel::step` in [`src/api/mod.rs`](src/api/mod.rs), follow [`src/orchestrator.rs`](src/orchestrator.rs), and inspect the affected L0/L1/L2 or persistence module. Treat the following as compatibility-sensitive:
 
 - `RuleEffect::sanitize` and its bounded action/effect fields.
 - The independent `self_modify_enabled` and `l2.enabled` gates.

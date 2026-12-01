@@ -265,7 +265,7 @@ Trajectory replay reads JSONL and reports row count, accepted patch count, first
 ```text
 src/
 ├── adaptive/          # Adaptive Kernel Protocol v1 (types, no_std state machine, durable session, eval)
-├── api.rs             # public Kernel API, persistence, audit, replay, status (tests in api_tests.rs)
+├── api/               # public Kernel API (mod, metrics, trajectory, journal, closed_loop; tests in api_tests.rs)
 ├── orchestrator.rs    # L0/L1/L2 composition and one-cycle execution
 ├── types.rs           # Observation, Action, Trajectory, RuleEffect, patches
 ├── l0/                # observers, predictors, decisions, executors, hybrid predictor
@@ -303,7 +303,7 @@ bash scripts/test-wasm-runtime.sh
 
 Relevant behavior is covered by unit and integration tests for orchestration, rule preferences, patch cooldown, fixed-point transitions, event hooks, schema migration, atomic replacement, audit polling, and intervention policy. The repository also includes Python integration tests and release/portability workflows.
 
-Before changing behavior, start at `Kernel::step` in [`src/api.rs`](src/api.rs), then follow [`src/orchestrator.rs`](src/orchestrator.rs) and the affected layer. Treat `RuleEffect::sanitize`, the independent L1/L2 gates, `KernelSnapshot::migrate`, audit event compatibility, and persistence ordering as compatibility-sensitive surfaces.
+Before changing behavior, start at `Kernel::step` in [`src/api/mod.rs`](src/api/mod.rs), then follow [`src/orchestrator.rs`](src/orchestrator.rs) and the affected layer. Treat `RuleEffect::sanitize`, the independent L1/L2 gates, `KernelSnapshot::migrate`, audit event compatibility, and persistence ordering as compatibility-sensitive surfaces.
 
 ## Documentation map
 
