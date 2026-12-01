@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+- Add `omega-kernel adaptive-eval [--json]` CLI subcommand to run the preregistered Adaptive Kernel Protocol v1 Phase 3 controlled evaluation directly from the CLI.
+
+### Changed
+- Modularize `src/main.rs` into `src/cli/{mod,args,helpers}.rs` with unit tests and extract `task::tests` from `src/task.rs` into `src/task_tests.rs`.
+
 ## [0.17.0] - 2026-11-30
 
 ### Added
