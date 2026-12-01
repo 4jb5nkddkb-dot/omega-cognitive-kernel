@@ -416,3 +416,62 @@ class _TrajectoryReplaySummary:
     last_avg_err: float | None
     action_counts: list[tuple[str, int]]
     tail: list[_TrajectoryReplayRow]
+
+class AdaptiveSession:
+    """Durable Adaptive Kernel Protocol v1 session (Keep / Shadow / explicit Active)."""
+
+    @staticmethod
+    def open_keep(
+        baseline_params: dict[str, float],
+        state_path: str | None = None,
+    ) -> AdaptiveSession: ...
+    @staticmethod
+    def open_shadow(
+        baseline_params: dict[str, float],
+        state_path: str | None = None,
+    ) -> AdaptiveSession: ...
+    @staticmethod
+    def open_active(
+        baseline_params: dict[str, float],
+        state_path: str | None = None,
+    ) -> AdaptiveSession: ...
+    def propose(
+        self,
+        request_id: str,
+        proposal_id: str,
+        request_digest: str,
+        requested_mode: str,
+        candidate_params: dict[str, float] | None = None,
+    ) -> str: ...
+    def acknowledge_applied(
+        self,
+        proposal_id: str,
+        execution_id: str,
+        applied_params: dict[str, float],
+    ) -> str: ...
+    def feedback_completed(
+        self,
+        feedback_id: str,
+        proposal_id: str,
+        execution_id: str,
+        reward: float,
+        error_delta: float,
+        risk_delta: float,
+    ) -> str: ...
+    def feedback_unknown(
+        self,
+        feedback_id: str,
+        proposal_id: str,
+        execution_id: str,
+    ) -> str: ...
+    def recommend_recovery(self, recovery_params: dict[str, float]) -> str: ...
+    def confirmed_policy_json(self) -> str: ...
+    def active_permission_granted(self) -> bool: ...
+    def schema_version(self) -> int: ...
+    def __enter__(self) -> AdaptiveSession: ...
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None = None,
+        exc_val: BaseException | None = None,
+        exc_tb: TracebackType | None = None,
+    ) -> bool: ...

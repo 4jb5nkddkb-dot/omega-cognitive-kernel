@@ -349,7 +349,7 @@ Add an auditable external adaptation lifecycle with explicit observation, immuta
 
 - [x] **Phase 0 — Contract and failure model:** Review state transitions, single pending active proposals, idempotency, persistence boundaries, and JSON conformance vectors.
 - [x] **Phase 1 — Durable shadow loop:** Add additive `adaptive` APIs, schema-v7 migration, execution/outcome attribution, and crash-recovery tests without active changes.
-- [ ] **Phase 2 — Explicit active integration:** Deliver full policy snapshots, bounded rollback advice, and Rust/Python host examples.
+- [x] **Phase 2 — Explicit active integration:** Deliver full policy snapshots, bounded rollback advice, and Rust/Python host examples.
 - [ ] **Phase 3 — Controlled evaluation:** Compare against shadow using external outcomes, paired seeds, independent validation, and preregistered safety criteria.
 - [ ] **Phase 4 — Stabilization decision:** Review protocol and crate versioning separately after compatibility and evidence gates.
 

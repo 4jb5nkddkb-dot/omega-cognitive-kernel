@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use crate::adaptive::state::AdaptiveStateMachine;
 use crate::adaptive::types::{
     AdaptiveConfig, AdaptiveError, AdaptiveMode, ExecutionReceipt, FeedbackReceipt,
-    FeedbackRequest, PolicySnapshot, ProposalRequest, ProposalResponse,
+    FeedbackRequest, PolicySnapshot, ProposalRequest, ProposalResponse, RecoveryRecommendation,
 };
 use crate::error::{OmegaError, Result};
 use crate::persist::{KernelSnapshot, StateStore, CURRENT_SCHEMA_VERSION};
@@ -54,6 +54,25 @@ impl DurableAdaptiveSession {
         )
     }
 
+    /// Opens a durable `Active`-mode adaptive session with explicit opt-in.
+    ///
+    /// Legacy snapshots (`schema < 7`) still fail closed with
+    /// `active_permission_granted == false` and emit only `Keep` until migrated.
+    pub fn open_active(
+        store: Box<dyn StateStore>,
+        config: AdaptiveConfig,
+        baseline_policy: PolicySnapshot,
+    ) -> Result<Self> {
+        Self::open_internal(
+            store,
+            AdaptiveConfig {
+                mode: AdaptiveMode::Active,
+                ..config
+            },
+            baseline_policy,
+        )
+    }
+
     fn open_internal(
         store: Box<dyn StateStore>,
         config: AdaptiveConfig,
@@ -66,15 +85,12 @@ impl DurableAdaptiveSession {
                 let machine = if let Some(persisted) = loaded.adaptive_state.clone() {
                     AdaptiveStateMachine::from_persisted_state(config, persisted)
                         .map_err(|e| OmegaError::Persist(e.to_string()))?
-                } else if original_version < CURRENT_SCHEMA_VERSION {
-                    AdaptiveStateMachine::from_legacy_snapshot(
-                        original_version,
-                        config,
-                        baseline_policy,
-                    )
-                    .map_err(|e| OmegaError::Persist(e.to_string()))?
                 } else {
-                    AdaptiveStateMachine::new(config, baseline_policy)
+                    // An existing snapshot with no adaptive_state (including migrated v0-v6
+                    // snapshots whose load_snapshot() already bumped version to v7) must
+                    // never gain active permission implicitly.
+                    let legacy_ver = original_version.min(CURRENT_SCHEMA_VERSION - 1);
+                    AdaptiveStateMachine::from_legacy_snapshot(legacy_ver, config, baseline_policy)
                         .map_err(|e| OmegaError::Persist(e.to_string()))?
                 };
                 (loaded, machine)
@@ -154,6 +170,24 @@ impl DurableAdaptiveSession {
     /// Returns the currently confirmed parameter map (unchanged in Keep/Shadow modes).
     pub fn confirmed_params(&self) -> &BTreeMap<String, f64> {
         &self.machine.confirmed_policy().params
+    }
+
+    /// Returns the currently confirmed [`PolicySnapshot`].
+    pub fn confirmed_policy(&self) -> &PolicySnapshot {
+        self.machine.confirmed_policy()
+    }
+
+    /// Returns whether active adaptation permission is granted for this session.
+    pub fn active_permission_granted(&self) -> bool {
+        self.machine.active_permission_granted()
+    }
+
+    /// Produces a bounded recovery recommendation under a strictly newer version.
+    pub fn recommend_recovery(
+        &self,
+        recovery_params: BTreeMap<String, f64>,
+    ) -> core::result::Result<RecoveryRecommendation, AdaptiveSessionError> {
+        Ok(self.machine.recommend_recovery(recovery_params)?)
     }
 
     fn commit_machine(
