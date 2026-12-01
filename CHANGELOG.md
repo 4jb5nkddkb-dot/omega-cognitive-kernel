@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- Implement Adaptive Kernel Protocol v1 Phase 0 (`src/adaptive/types.rs`, `src/adaptive/state.rs`, `no_std`-compatible) and bind all 12 cases from `docs/adaptive-v1-conformance.json` into `tests/adaptive_v1_conformance.rs`.
+
 ### Changed
 - Relax exact `=` dependency pins in root `Cargo.toml` (`uuid`, `clap`, `chacha20poly1305`, `rusqlite`) to SemVer caret ranges to avoid downstream resolution conflicts while keeping `Cargo.lock` unchanged.
 - Extract the 1,207-line `api::tests` unit-test suite from `src/api.rs` into `src/api_tests.rs` and remove unused `.cloudbase/` debug scaffolding.
