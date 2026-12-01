@@ -95,7 +95,20 @@ jobs:
 
       - name: Test SQLite feature and linked-library version guard
         run: cargo test --locked --no-default-features --features sqlite --lib --test sqlite_state_store
-
+  sqlite-bundled:
+    name: SQLite bundled feature
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Run bundled SQLite tests
+        run: |
+          cargo clippy --locked --features sqlite-bundled --tests -- -D warnings
+          cargo test --locked --features sqlite-bundled --test sqlite_state_store --test cli_sqlite_store
   async:
     name: Async feature
     runs-on: ubuntu-latest
