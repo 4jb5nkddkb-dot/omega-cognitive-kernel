@@ -332,7 +332,7 @@ Make the dependency graph easier to audit and maintain, strengthen supply-chain 
 
 ## Adaptive Kernel Protocol v1 — proposed adaptive contract
 
-**Status:** Draft 0.2 design proposal only; no protocol implementation or effectiveness claim. See [the complete design](docs/ADAPTIVE_V1.md).
+**Status:** Stable v1 protocol (Phases 0–4 complete; crate stays in `0.x` line). See [the design](docs/ADAPTIVE_V1.md), [Phase 3 evaluation](reports/adaptive-v1-eval-2026-11-30.md), and [Phase 4 stabilization review](docs/ADAPTIVE_V1_STABILIZATION_REVIEW.md).
 
 ### Goal
 
@@ -351,7 +351,7 @@ Add an auditable external adaptation lifecycle with explicit observation, immuta
 - [x] **Phase 1 — Durable shadow loop:** Add additive `adaptive` APIs, schema-v7 migration, execution/outcome attribution, and crash-recovery tests without active changes.
 - [x] **Phase 2 — Explicit active integration:** Deliver full policy snapshots, bounded rollback advice, and Rust/Python host examples.
 - [x] **Phase 3 — Controlled evaluation:** Compare against shadow using external outcomes, paired seeds, independent validation, and preregistered safety criteria.
-- [ ] **Phase 4 — Stabilization decision:** Review protocol and crate versioning separately after compatibility and evidence gates.
+- [x] **Phase 4 — Stabilization decision:** Review protocol and crate versioning separately after compatibility and evidence gates.
 
 ## Cross-cutting backlog
 
