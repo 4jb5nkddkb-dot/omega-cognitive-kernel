@@ -255,19 +255,55 @@ pub struct AdaptiveGuard {
     proposals_settled: u64,
 }
 
+fn parse_guard_seq(id: &str) -> Option<u64> {
+    for prefix in ["guard-prop-", "guard-req-", "guard-exec-", "guard-fb-"] {
+        if let Some(rest) = id.strip_prefix(prefix) {
+            if let Ok(n) = rest.parse::<u64>() {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
 impl AdaptiveGuard {
     fn from_session(
         inner: DurableAdaptiveSession,
         mode: AdaptiveMode,
         baseline_params: BTreeMap<String, f64>,
     ) -> Self {
+        let persisted = inner.machine().export_state();
+        let mut max_seen = inner
+            .machine()
+            .revision()
+            .max(inner.confirmed_policy().version);
+        for id in persisted.proposals.keys() {
+            if let Some(n) = parse_guard_seq(id) {
+                max_seen = max_seen.max(n);
+            }
+        }
+        for id in persisted.requests.keys() {
+            if let Some(n) = parse_guard_seq(id) {
+                max_seen = max_seen.max(n);
+            }
+        }
+        for id in persisted.feedbacks.keys() {
+            if let Some(n) = parse_guard_seq(id) {
+                max_seen = max_seen.max(n);
+            }
+        }
+        for id in &persisted.expired_tombstones {
+            if let Some(n) = parse_guard_seq(id) {
+                max_seen = max_seen.max(n);
+            }
+        }
         let current_params = inner.confirmed_policy().params.clone();
         Self {
             inner,
             mode,
             baseline_params,
             current_params,
-            next_seq: 1,
+            next_seq: max_seen.saturating_add(1),
             executions_by_proposal: BTreeMap::new(),
             proposals_emitted: 0,
             proposals_applied: 0,
@@ -450,6 +486,7 @@ impl AdaptiveGuard {
                 },
             })
             .map_err(map_session_err)?;
+        self.executions_by_proposal.remove(&receipt.proposal_id);
         self.proposals_settled = self.proposals_settled.saturating_add(1);
         let value =
             serde_json::to_value(&receipt).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
@@ -479,6 +516,7 @@ impl AdaptiveGuard {
                 outcome: FeedbackOutcome::Unknown,
             })
             .map_err(map_session_err)?;
+        self.executions_by_proposal.remove(&receipt.proposal_id);
         let value =
             serde_json::to_value(&receipt).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         json_value_to_py(py, &value)

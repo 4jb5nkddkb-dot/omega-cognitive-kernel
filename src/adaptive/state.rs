@@ -259,7 +259,7 @@ impl AdaptiveStateMachine {
     pub fn record_expired_tombstone(&mut self, request_id: impl Into<String>) {
         let id = request_id.into();
         self.requests.remove(&id);
-        self.expired_tombstones.insert(id);
+        self.insert_expired_tombstone(id);
     }
 
     /// Returns the currently confirmed policy snapshot.
@@ -345,6 +345,7 @@ impl AdaptiveStateMachine {
                     .candidate_params
                     .unwrap_or_else(|| self.confirmed_policy.params.clone());
                 let snapshot = PolicySnapshot::new(self.next_candidate_version, params)?;
+                self.prune_proposals_to_limit();
                 self.proposals.insert(
                     req.proposal_id.clone(),
                     TrackedProposal {
@@ -389,6 +390,7 @@ impl AdaptiveStateMachine {
                     self.checkpoint_count = self.checkpoint_count.saturating_add(1);
                     self.revision = self.revision.saturating_add(1);
                     self.pending_active_proposal_id = Some(req.proposal_id.clone());
+                    self.prune_proposals_to_limit();
                     self.proposals.insert(
                         req.proposal_id.clone(),
                         TrackedProposal {
@@ -509,6 +511,7 @@ impl AdaptiveStateMachine {
             }
         };
 
+        self.prune_feedbacks_to_limit();
         self.feedbacks.insert(
             req.feedback_id,
             StoredFeedback {
@@ -535,6 +538,54 @@ impl AdaptiveStateMachine {
         })
     }
 
+    fn prune_proposals_to_limit(&mut self) {
+        let limit = self.config.completed_response_limit;
+        if limit == 0 || self.proposals.len() < limit {
+            return;
+        }
+        let pending = self.pending_active_proposal_id.as_deref();
+        let evict_key = self
+            .proposals
+            .iter()
+            .find(|(id, p)| {
+                Some(id.as_str()) != pending
+                    && (p.mode == AdaptiveMode::Shadow
+                        || matches!(
+                            p.state,
+                            ProposalState::Settled
+                                | ProposalState::Rejected
+                                | ProposalState::Expired
+                        ))
+            })
+            .map(|(id, _)| id.clone());
+        if let Some(key) = evict_key {
+            self.proposals.remove(&key);
+        }
+    }
+
+    fn prune_feedbacks_to_limit(&mut self) {
+        let limit = self.config.completed_response_limit;
+        if limit == 0 || self.feedbacks.len() < limit {
+            return;
+        }
+        if let Some(oldest) = self.feedbacks.keys().next().cloned() {
+            self.feedbacks.remove(&oldest);
+        }
+    }
+
+    fn insert_expired_tombstone(&mut self, request_id: String) {
+        let limit = self.config.completed_response_limit;
+        if limit > 0 {
+            let max_tombstones = limit.saturating_mul(4);
+            if self.expired_tombstones.len() >= max_tombstones {
+                if let Some(oldest) = self.expired_tombstones.iter().next().cloned() {
+                    self.expired_tombstones.remove(&oldest);
+                }
+            }
+        }
+        self.expired_tombstones.insert(request_id);
+    }
+
     fn store_request_response(
         &mut self,
         request_id: String,
@@ -546,7 +597,7 @@ impl AdaptiveStateMachine {
         {
             if let Some(oldest) = self.requests.keys().next().cloned() {
                 self.requests.remove(&oldest);
-                self.expired_tombstones.insert(oldest);
+                self.insert_expired_tombstone(oldest);
             }
         }
         self.requests

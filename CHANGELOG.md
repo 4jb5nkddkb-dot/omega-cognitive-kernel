@@ -2,7 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+- Resume `AdaptiveGuard` internal sequence numbering from persisted session state across restarts so reopened file-backed guards never collide on `guard-req-1`/`guard-prop-1`, and release settled entries from `executions_by_proposal`.
+- Enforce `completed_response_limit` bounds on terminal `proposals`, `feedbacks`, and `expired_tombstones` in `AdaptiveStateMachine` to prevent unbounded snapshot growth in long-running services.
+
 ### Changed
+- Update PyPI `Development Status` classifier from `4 - Beta` to `5 - Production/Stable` in `pyproject.toml` and `bindings/python/pyproject.toml`.
 - Add an API selection guide to `README.md` and `bindings/python/PYTHON_README.md`, and showcase `AdaptiveGuard` plus `http_rate_limit_guard.py` upfront on the PyPI package description.
 - Remove two redundant `Into::into` error conversions in `bindings/python/src/audit.rs` to satisfy `clippy::useless_conversion` under Rust 1.100+.
 
