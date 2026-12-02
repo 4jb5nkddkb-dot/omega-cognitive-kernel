@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- Add `examples/python/skill_guarded_agent.py` (with pytest coverage in `test_python_bindings.py`) bridging repository `skills/*/SKILL.md` workflows with `AdaptiveGuard` closed-loop control, durable mid-run restarts, and monotonic recovery advice.
+
 ### Fixed
 - Resume `AdaptiveGuard` internal sequence numbering from persisted session state across restarts so reopened file-backed guards never collide on `guard-req-1`/`guard-prop-1`, and release settled entries from `executions_by_proposal`.
 - Enforce `completed_response_limit` bounds on terminal `proposals`, `feedbacks`, and `expired_tombstones` in `AdaptiveStateMachine` to prevent unbounded snapshot growth in long-running services.

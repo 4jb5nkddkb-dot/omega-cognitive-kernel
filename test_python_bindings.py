@@ -719,3 +719,30 @@ def test_adaptive_guard_persists_sequence_across_restarts(state_path):
         assert g2.params() == {"max_concurrency": 3.0}
         fb2 = g2.record_outcome(s2["proposal_id"], reward=0.9)
         assert fb2["state"] == "settled"
+
+
+def test_skill_guarded_agent_closed_loop_example(tmp_path):
+    import importlib.util
+
+    repo_root = Path(__file__).resolve().parent
+    example_path = repo_root / "examples" / "python" / "skill_guarded_agent.py"
+    spec = importlib.util.spec_from_file_location("skill_guarded_agent", example_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    import sys
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+
+    summary = mod.run_demo(repo_root / "skills", tmp_path)
+    assert summary["skill_count"] >= 7
+    assert "python-wheel-matrix-ci" in summary["skills_loaded"]
+
+    sh = summary["shadow"]
+    ac = summary["active"]
+    assert sh["proposals_applied"] == 0
+    assert sh["proposals_settled"] == 0
+    assert ac["proposals_applied"] == ac["proposals_settled"] > 0
+    assert ac["mean_success_rate"] > sh["mean_success_rate"]
+    assert ac["mean_reward"] > sh["mean_reward"]
+    assert ac["total_wasted_retries"] < sh["total_wasted_retries"]
+    assert ac["recovery_next_version"] == ac["proposals_applied"] + 1
