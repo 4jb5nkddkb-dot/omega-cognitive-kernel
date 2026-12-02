@@ -313,3 +313,73 @@ fn adaptive_state_machine_bounds_proposals_feedbacks_and_tombstones() {
     assert!(persisted.feedbacks.len() <= 8);
     assert!(persisted.expired_tombstones.len() <= 32);
 }
+
+#[test]
+fn adaptive_parameter_bounds_reject_out_of_range_and_export_prometheus() {
+    use omega_cognitive_kernel::adaptive::{
+        AdaptiveConfig, AdaptiveError, AdaptiveMode, AdaptiveSessionError, DurableAdaptiveSession,
+        ParameterBound, PolicySnapshot, ProposalRequest,
+    };
+    use omega_cognitive_kernel::persist::MemoryStateStore;
+    use std::collections::BTreeMap;
+
+    let baseline = PolicySnapshot::new(0, BTreeMap::from([("max_concurrency".to_string(), 4.0)]))
+        .expect("baseline");
+    let mut sess = DurableAdaptiveSession::open_active(
+        Box::new(MemoryStateStore::new()),
+        AdaptiveConfig::default(),
+        baseline,
+    )
+    .expect("open active");
+
+    sess.set_parameter_bounds(BTreeMap::from([(
+        "max_concurrency".to_string(),
+        ParameterBound::new(1.0, 8.0, Some(2.0)).expect("valid bound"),
+    )]))
+    .expect("set bounds");
+
+    let err = sess
+        .propose(ProposalRequest {
+            request_id: "b-req-1".to_string(),
+            proposal_id: "b-prop-1".to_string(),
+            request_digest: "b-d-1".to_string(),
+            requested_mode: AdaptiveMode::Active,
+            candidate_params: Some(BTreeMap::from([("max_concurrency".to_string(), 99.0)])),
+        })
+        .expect_err("must reject > max");
+    assert!(matches!(
+        err,
+        AdaptiveSessionError::Protocol(AdaptiveError::ParameterOutOfBounds)
+    ));
+
+    let err2 = sess
+        .propose(ProposalRequest {
+            request_id: "b-req-2".to_string(),
+            proposal_id: "b-prop-2".to_string(),
+            request_digest: "b-d-2".to_string(),
+            requested_mode: AdaptiveMode::Active,
+            candidate_params: Some(BTreeMap::from([("max_concurrency".to_string(), 1.0)])),
+        })
+        .expect_err("must reject excess step delta");
+    assert!(matches!(
+        err2,
+        AdaptiveSessionError::Protocol(AdaptiveError::ParameterOutOfBounds)
+    ));
+
+    let ok_resp = sess
+        .propose(ProposalRequest {
+            request_id: "b-req-3".to_string(),
+            proposal_id: "b-prop-3".to_string(),
+            request_digest: "b-d-3".to_string(),
+            requested_mode: AdaptiveMode::Active,
+            candidate_params: Some(BTreeMap::from([("max_concurrency".to_string(), 2.0)])),
+        })
+        .expect("in-bounds proposal succeeds");
+    assert!(ok_resp.candidate_snapshot.is_some());
+
+    let prom = sess.to_prometheus_text();
+    assert!(prom.contains("omega_adaptive_confirmed_version 0"));
+    assert!(prom.contains("omega_adaptive_active_permission_granted 1"));
+    assert!(prom.contains("omega_adaptive_reconciliation_required 0"));
+    assert!(prom.contains(r#"omega_adaptive_param{name="max_concurrency"} 4"#));
+}

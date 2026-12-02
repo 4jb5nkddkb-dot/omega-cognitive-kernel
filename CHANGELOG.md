@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+- Add kernel-enforced `ParameterBound` (`min`, `max`, optional `max_step_delta`) with `AdaptiveError::ParameterOutOfBounds` across `AdaptiveStateMachine`, `DurableAdaptiveSession`, and Python `AdaptiveSession`/`AdaptiveGuard` (`set_parameter_bounds` / `set_bounds`).
+- Add `to_prometheus_text()` Prometheus exposition export to `AdaptiveStateMachine`, `DurableAdaptiveSession`, and Python `AdaptiveSession`/`AdaptiveGuard`.
+
 ## [1.3.0] - 2026-12-01
 
 ### Added

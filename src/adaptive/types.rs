@@ -238,6 +238,52 @@ pub enum AdaptiveError {
     Expired,
     /// Referenced proposal or execution does not exist.
     UnknownProposal,
+    /// Candidate parameter violated a configured [`ParameterBound`] (`min`, `max`, or `max_step_delta`).
+    ParameterOutOfBounds,
+}
+
+/// Hard safety bounds enforced on a single adaptive parameter before proposal commit.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ParameterBound {
+    /// Minimum permitted finite parameter value (inclusive).
+    pub min: f64,
+    /// Maximum permitted finite parameter value (inclusive).
+    pub max: f64,
+    /// Optional maximum absolute change allowed from the currently confirmed value in one proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_step_delta: Option<f64>,
+}
+
+impl ParameterBound {
+    /// Constructs a validated finite [`ParameterBound`].
+    pub fn new(min: f64, max: f64, max_step_delta: Option<f64>) -> Result<Self, AdaptiveError> {
+        if !min.is_finite() || !max.is_finite() || min > max {
+            return Err(AdaptiveError::NonFiniteInput);
+        }
+        if let Some(delta) = max_step_delta {
+            if !delta.is_finite() || delta < 0.0 {
+                return Err(AdaptiveError::NonFiniteInput);
+            }
+        }
+        Ok(Self {
+            min,
+            max,
+            max_step_delta,
+        })
+    }
+
+    /// Returns `true` when `candidate` satisfies `[min, max]` and `max_step_delta` (if configured).
+    pub fn allows(&self, current: Option<f64>, candidate: f64) -> bool {
+        if !candidate.is_finite() || candidate < self.min || candidate > self.max {
+            return false;
+        }
+        if let (Some(max_delta), Some(cur)) = (self.max_step_delta, current) {
+            if (candidate - cur).abs() > max_delta + 1e-12 {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 impl fmt::Display for AdaptiveError {
@@ -253,6 +299,9 @@ impl fmt::Display for AdaptiveError {
             Self::NonFiniteInput => write!(f, "non-finite floating-point value rejected"),
             Self::Expired => write!(f, "expired request tombstone cannot be re-executed"),
             Self::UnknownProposal => write!(f, "unknown adaptive proposal or execution identifier"),
+            Self::ParameterOutOfBounds => {
+                write!(f, "candidate parameter violates configured safety bounds")
+            }
         }
     }
 }
@@ -331,4 +380,7 @@ pub struct AdaptivePersistedState {
     /// Expired request tombstones that must never be re-executed.
     #[serde(default)]
     pub expired_tombstones: BTreeSet<String>,
+    /// Optional per-parameter safety bounds enforced on proposals.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameter_bounds: BTreeMap<String, ParameterBound>,
 }

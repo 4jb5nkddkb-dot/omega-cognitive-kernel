@@ -32,6 +32,7 @@ pub use state::AdaptiveStateMachine;
 pub use types::{
     AdaptiveConfig, AdaptiveError, AdaptiveMode, AdaptivePersistedState, ExecutionReceipt,
     FeedbackOutcome, FeedbackReceipt, FeedbackRequest, JournalRecoveryAction, JournalRecoveryInput,
-    PersistedFeedbackRecord, PersistedProposalRecord, PersistedRequestRecord, PolicySnapshot,
-    ProposalDecision, ProposalRequest, ProposalResponse, ProposalState, RecoveryRecommendation,
+    ParameterBound, PersistedFeedbackRecord, PersistedProposalRecord, PersistedRequestRecord,
+    PolicySnapshot, ProposalDecision, ProposalRequest, ProposalResponse, ProposalState,
+    RecoveryRecommendation,
 };

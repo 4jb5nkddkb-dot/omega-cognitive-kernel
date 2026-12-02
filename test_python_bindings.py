@@ -854,3 +854,25 @@ def test_agent_tool_guard_sync_and_async_tightening():
     assert guard.params()["max_concurrency"] == 3.0
     assert guard.params()["retry_backoff_ms"] == 65.0
     assert guard.stats()["proposals_settled"] == 1
+
+
+def test_adaptive_guard_bounds_and_prometheus_export():
+    baseline = {"max_concurrency": 4.0, "retry_backoff_ms": 40.0}
+    with ok.AdaptiveGuard.active(baseline) as guard:
+        guard.set_bounds(
+            {
+                "max_concurrency": {"min": 1.0, "max": 8.0, "max_step_delta": 2.0},
+                "retry_backoff_ms": {"min": 20.0, "max": 200.0},
+            }
+        )
+        with pytest.raises(ValueError, match="ParameterOutOfBounds"):
+            guard.propose_and_apply({"max_concurrency": 50.0, "retry_backoff_ms": 40.0})
+        with pytest.raises(ValueError, match="ParameterOutOfBounds"):
+            guard.propose_and_apply({"max_concurrency": 1.0, "retry_backoff_ms": 40.0})
+
+        step = guard.propose_and_apply({"max_concurrency": 2.0, "retry_backoff_ms": 80.0})
+        assert step["applied"] is True
+        prom = guard.to_prometheus_text()
+        assert "omega_adaptive_confirmed_version 1" in prom
+        assert 'omega_adaptive_param{name="max_concurrency"} 2' in prom
+        assert "omega_adaptive_reconciliation_required 0" in prom
