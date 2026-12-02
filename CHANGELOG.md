@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Add zero-dependency MCP stdio guardrail server (`examples/python/mcp_guardrail_server.py`) exposing `AdaptiveGuard` as JSON-RPC 2.0 MCP tools, plus thread-safe & async `@guarded_tool` decorator (`examples/python/agent_tool_guard.py`) with pytest integration tests.
 - Add `omega-kernel adaptive-status [--json]` and `omega-kernel adaptive-recover [--params-json ...] [--json]` CLI subcommands to inspect persisted Adaptive Kernel Protocol v1 state and generate monotonic recovery snapshots from file or SQLite stores.
 - Add `examples/python/skill_guarded_agent.py` (with pytest coverage in `test_python_bindings.py`) bridging repository `skills/*/SKILL.md` workflows with `AdaptiveGuard` closed-loop control, durable mid-run restarts, and monotonic recovery advice.
 
