@@ -27,7 +27,7 @@ import omega_cognitive_kernel_python as ok
 
 SERVER_INFO = {
     "name": "omega-cognitive-kernel-guardrail",
-    "version": "1.2.0",
+    "version": "1.3.0",
 }
 
 PROTOCOL_VERSION = "2024-11-05"
