@@ -746,3 +746,111 @@ def test_skill_guarded_agent_closed_loop_example(tmp_path):
     assert ac["mean_reward"] > sh["mean_reward"]
     assert ac["total_wasted_retries"] < sh["total_wasted_retries"]
     assert ac["recovery_next_version"] == ac["proposals_applied"] + 1
+
+
+def test_mcp_guardrail_server_jsonrpc_lifecycle(tmp_path):
+    import importlib.util
+    import sys
+
+    repo_root = Path(__file__).resolve().parent
+    mod_path = repo_root / "examples" / "python" / "mcp_guardrail_server.py"
+    spec = importlib.util.spec_from_file_location("mcp_guardrail_server", mod_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+
+    server = mod.OmegaMcpServer(
+        baseline={"max_concurrency": 4.0, "retry_backoff_ms": 40.0},
+        mode="active",
+        state_path=str(tmp_path / "mcp_guard.json"),
+    )
+
+    init_resp = server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert init_resp["result"]["serverInfo"]["name"] == "omega-cognitive-kernel-guardrail"
+
+    list_resp = server.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    tool_names = {t["name"] for t in list_resp["result"]["tools"]}
+    assert {
+        "omega_guard_status",
+        "omega_guard_propose",
+        "omega_guard_record_outcome",
+        "omega_guard_recommend_recovery",
+    }.issubset(tool_names)
+
+    prop_resp = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "omega_guard_propose",
+                "arguments": {
+                    "candidate_params": {"max_concurrency": 2.0, "retry_backoff_ms": 65.0}
+                },
+            },
+        }
+    )
+    prop_payload = json.loads(prop_resp["result"]["content"][0]["text"])
+    assert prop_payload["applied"] is True
+    assert prop_payload["params"]["max_concurrency"] == 2.0
+
+    fb_resp = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "omega_guard_record_outcome",
+                "arguments": {"proposal_id": prop_payload["proposal_id"], "reward": 0.8},
+            },
+        }
+    )
+    fb_payload = json.loads(fb_resp["result"]["content"][0]["text"])
+    assert fb_payload["state"] == "settled"
+
+    rec_resp = server.handle_request(
+        {
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {"name": "omega_guard_recommend_recovery", "arguments": {}},
+        }
+    )
+    rec_payload = json.loads(rec_resp["result"]["content"][0]["text"])
+    assert rec_payload["next_candidate_version"] == 2
+    assert rec_payload["recovery_params"]["max_concurrency"] == 4.0
+
+
+def test_agent_tool_guard_sync_and_async_tightening():
+    import asyncio
+    import importlib.util
+    import sys
+
+    repo_root = Path(__file__).resolve().parent
+    mod_path = repo_root / "examples" / "python" / "agent_tool_guard.py"
+    spec = importlib.util.spec_from_file_location("agent_tool_guard", mod_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+
+    guard = mod.ThreadSafeAdaptiveGuard.active(
+        {"max_concurrency": 4.0, "retry_backoff_ms": 40.0}
+    )
+
+    @mod.guarded_tool(guard)
+    async def flaky_tool(should_fail: bool) -> str:
+        if should_fail:
+            raise RuntimeError("429")
+        return "ok"
+
+    async def run() -> str:
+        with pytest.raises(RuntimeError, match="429"):
+            await flaky_tool(True)
+        return await flaky_tool(False)
+
+    assert asyncio.run(run()) == "ok"
+    assert guard.params()["max_concurrency"] == 3.0
+    assert guard.params()["retry_backoff_ms"] == 65.0
+    assert guard.stats()["proposals_settled"] == 1
