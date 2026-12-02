@@ -1,6 +1,7 @@
 use omega_cognitive_kernel::adaptive::{
-    AdaptiveConfig, AdaptiveMode, AdaptiveSessionError, DurableAdaptiveSession, ExecutionReceipt,
-    FeedbackOutcome, FeedbackRequest, ParameterBound, PolicySnapshot, ProposalDecision, ProposalRequest,
+    AdaptiveConfig, AdaptiveError, AdaptiveGuard as CoreAdaptiveGuard, AdaptiveMode,
+    AdaptiveSessionError, DurableAdaptiveSession, ExecutionReceipt, FeedbackOutcome,
+    FeedbackRequest, ParameterBound, PolicySnapshot, ProposalRequest,
 };
 use omega_cognitive_kernel::persist::{FileStateStore, MemoryStateStore, StateStore};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -258,15 +259,6 @@ impl AdaptiveSession {
 }
 
 
-fn mode_label(mode: AdaptiveMode) -> &'static str {
-    match mode {
-        AdaptiveMode::Keep => "keep",
-        AdaptiveMode::Shadow => "shadow",
-        AdaptiveMode::Active => "active",
-        _ => "unknown",
-    }
-}
-
 fn json_value_to_py(py: Python<'_>, value: &serde_json::Value) -> PyResult<Py<PyAny>> {
     let raw = serde_json::to_string(value).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
     let json_mod = py.import("json")?;
@@ -274,216 +266,99 @@ fn json_value_to_py(py: Python<'_>, value: &serde_json::Value) -> PyResult<Py<Py
     Ok(parsed.unbind())
 }
 
-/// High-level, batteries-included Python guardrail wrapping `DurableAdaptiveSession`.
+fn map_guard_feedback_err(proposal_id: &str, err: AdaptiveSessionError) -> PyErr {
+    match err {
+        AdaptiveSessionError::Protocol(AdaptiveError::UnknownProposal) => PyValueError::new_err(
+            format!("proposal_id '{proposal_id}' has no applied execution in this guard"),
+        ),
+        other => map_session_err(other),
+    }
+}
+
+/// High-level, batteries-included Python guardrail wrapping `omega_cognitive_kernel::adaptive::AdaptiveGuard`.
 ///
 /// Eliminates manual `request_id`/`proposal_id`/`execution_id` bookkeeping and JSON parsing
 /// while preserving the full Adaptive Kernel Protocol v1 contract underneath.
 #[pyclass]
 pub struct AdaptiveGuard {
-    inner: DurableAdaptiveSession,
-    mode: AdaptiveMode,
-    baseline_params: BTreeMap<String, f64>,
-    current_params: BTreeMap<String, f64>,
-    next_seq: u64,
-    executions_by_proposal: BTreeMap<String, String>,
-    proposals_emitted: u64,
-    proposals_applied: u64,
-    proposals_settled: u64,
-}
-
-fn parse_guard_seq(id: &str) -> Option<u64> {
-    for prefix in ["guard-prop-", "guard-req-", "guard-exec-", "guard-fb-"] {
-        if let Some(rest) = id.strip_prefix(prefix) {
-            if let Ok(n) = rest.parse::<u64>() {
-                return Some(n);
-            }
-        }
-    }
-    None
-}
-
-impl AdaptiveGuard {
-    fn from_session(
-        inner: DurableAdaptiveSession,
-        mode: AdaptiveMode,
-        baseline_params: BTreeMap<String, f64>,
-    ) -> Self {
-        let persisted = inner.machine().export_state();
-        let mut max_seen = inner
-            .machine()
-            .revision()
-            .max(inner.confirmed_policy().version);
-        for id in persisted.proposals.keys() {
-            if let Some(n) = parse_guard_seq(id) {
-                max_seen = max_seen.max(n);
-            }
-        }
-        for id in persisted.requests.keys() {
-            if let Some(n) = parse_guard_seq(id) {
-                max_seen = max_seen.max(n);
-            }
-        }
-        for id in persisted.feedbacks.keys() {
-            if let Some(n) = parse_guard_seq(id) {
-                max_seen = max_seen.max(n);
-            }
-        }
-        for id in &persisted.expired_tombstones {
-            if let Some(n) = parse_guard_seq(id) {
-                max_seen = max_seen.max(n);
-            }
-        }
-        let current_params = inner.confirmed_policy().params.clone();
-        Self {
-            inner,
-            mode,
-            baseline_params,
-            current_params,
-            next_seq: max_seen.saturating_add(1),
-            executions_by_proposal: BTreeMap::new(),
-            proposals_emitted: 0,
-            proposals_applied: 0,
-            proposals_settled: 0,
-        }
-    }
+    inner: CoreAdaptiveGuard,
 }
 
 #[pymethods]
 impl AdaptiveGuard {
     /// Opens a `Keep`-only guard that freezes parameters at `baseline_params`.
     #[staticmethod]
-    #[pyo3(signature = (baseline_params, state_path=None))]
+    #[pyo3(signature = (baseline_params, state_path=None, bounds=None))]
     pub fn keep(
         baseline_params: BTreeMap<String, f64>,
         state_path: Option<PathBuf>,
+        bounds: Option<BTreeMap<String, BTreeMap<String, f64>>>,
     ) -> PyResult<Self> {
-        let policy = PolicySnapshot::new(0, baseline_params.clone())
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let inner = DurableAdaptiveSession::open_keep(make_store(state_path), policy)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(Self::from_session(inner, AdaptiveMode::Keep, baseline_params))
+        let parsed_bounds = bounds.map(parse_bounds_map).transpose()?;
+        let inner = CoreAdaptiveGuard::keep(make_store(state_path), baseline_params, parsed_bounds)
+            .map_err(map_session_err)?;
+        Ok(Self { inner })
     }
 
     /// Opens a safe `Shadow` guard: logs proposals without mutating `params()`.
     #[staticmethod]
-    #[pyo3(signature = (baseline_params, state_path=None))]
+    #[pyo3(signature = (baseline_params, state_path=None, bounds=None))]
     pub fn shadow(
         baseline_params: BTreeMap<String, f64>,
         state_path: Option<PathBuf>,
+        bounds: Option<BTreeMap<String, BTreeMap<String, f64>>>,
     ) -> PyResult<Self> {
-        let policy = PolicySnapshot::new(0, baseline_params.clone())
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let inner = DurableAdaptiveSession::open_shadow(
-            make_store(state_path),
-            AdaptiveConfig::default(),
-            policy,
-        )
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(Self::from_session(
-            inner,
-            AdaptiveMode::Shadow,
-            baseline_params,
-        ))
+        let parsed_bounds = bounds.map(parse_bounds_map).transpose()?;
+        let inner =
+            CoreAdaptiveGuard::shadow(make_store(state_path), baseline_params, parsed_bounds)
+                .map_err(map_session_err)?;
+        Ok(Self { inner })
     }
 
     /// Opens an explicit `Active` guard that applies and acknowledges bounded snapshots.
     #[staticmethod]
-    #[pyo3(signature = (baseline_params, state_path=None))]
+    #[pyo3(signature = (baseline_params, state_path=None, bounds=None))]
     pub fn active(
         baseline_params: BTreeMap<String, f64>,
         state_path: Option<PathBuf>,
+        bounds: Option<BTreeMap<String, BTreeMap<String, f64>>>,
     ) -> PyResult<Self> {
-        let policy = PolicySnapshot::new(0, baseline_params.clone())
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let inner = DurableAdaptiveSession::open_active(
-            make_store(state_path),
-            AdaptiveConfig::default(),
-            policy,
-        )
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(Self::from_session(
-            inner,
-            AdaptiveMode::Active,
-            baseline_params,
-        ))
+        let parsed_bounds = bounds.map(parse_bounds_map).transpose()?;
+        let inner =
+            CoreAdaptiveGuard::active(make_store(state_path), baseline_params, parsed_bounds)
+                .map_err(map_session_err)?;
+        Ok(Self { inner })
     }
 
     /// Returns a copy of the current host parameters (`baseline` in `keep`/`shadow`).
     pub fn params(&self) -> BTreeMap<String, f64> {
-        self.current_params.clone()
+        self.inner.params().clone()
+    }
+
+    /// Clamps `params` against configured `ParameterBound`s relative to `self.params()`.
+    pub fn clamp_params(&self, params: BTreeMap<String, f64>) -> PyResult<BTreeMap<String, f64>> {
+        self.inner.clamp_params(params).map_err(map_session_err)
     }
 
     /// Proposes a bounded parameter update; in `active` mode, applies and acknowledges it.
     ///
+    /// When `clamp=True`, `candidate_params` are clamped to configured bounds before submission.
     /// Returns a Python `dict` with `decision`, `proposal_id`, `applied`, `params`,
     /// `candidate_snapshot`, and `confirmed_policy`.
-    #[pyo3(signature = (candidate_params=None, request_digest=None))]
+    #[pyo3(signature = (candidate_params=None, request_digest=None, clamp=false))]
     pub fn propose_and_apply(
         &mut self,
         py: Python<'_>,
         candidate_params: Option<BTreeMap<String, f64>>,
         request_digest: Option<String>,
+        clamp: bool,
     ) -> PyResult<Py<PyAny>> {
-        let seq = self.next_seq;
-        self.next_seq = self.next_seq.saturating_add(1);
-
-        let request_id = format!("guard-req-{seq}");
-        let proposal_id = format!("guard-prop-{seq}");
-        let digest = request_digest.unwrap_or_else(|| format!("guard-digest-{seq}"));
-
-        let resp = self
+        let res = self
             .inner
-            .propose(ProposalRequest {
-                request_id,
-                proposal_id,
-                request_digest: digest,
-                requested_mode: self.mode,
-                candidate_params,
-            })
+            .propose_and_apply(candidate_params, request_digest, clamp)
             .map_err(map_session_err)?;
-
-        if matches!(
-            resp.decision,
-            ProposalDecision::ShadowProposal | ProposalDecision::ActiveProposal
-        ) {
-            self.proposals_emitted = self.proposals_emitted.saturating_add(1);
-        }
-
-        let mut applied = false;
-        let mut confirmed_policy_val = serde_json::Value::Null;
-
-        if self.mode == AdaptiveMode::Active && resp.decision == ProposalDecision::ActiveProposal {
-            if let (Some(pid), Some(snapshot)) =
-                (resp.proposal_id.as_ref(), resp.candidate_snapshot.as_ref())
-            {
-                let execution_id = format!("guard-exec-{seq}");
-                let next_params = snapshot.params.clone();
-                let confirmed = self
-                    .inner
-                    .acknowledge_applied(ExecutionReceipt {
-                        proposal_id: pid.clone(),
-                        execution_id: execution_id.clone(),
-                        applied_params: next_params.clone(),
-                    })
-                    .map_err(map_session_err)?;
-                self.current_params = next_params;
-                self.executions_by_proposal.insert(pid.clone(), execution_id);
-                self.proposals_applied = self.proposals_applied.saturating_add(1);
-                applied = true;
-                confirmed_policy_val = serde_json::to_value(&confirmed)
-                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-            }
-        }
-
-        let payload = serde_json::json!({
-            "decision": resp.decision,
-            "state": resp.state,
-            "proposal_id": resp.proposal_id,
-            "applied": applied,
-            "params": self.current_params,
-            "candidate_snapshot": resp.candidate_snapshot,
-            "confirmed_policy": confirmed_policy_val,
-        });
+        let payload =
+            serde_json::to_value(&res).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         json_value_to_py(py, &payload)
     }
 
@@ -497,33 +372,10 @@ impl AdaptiveGuard {
         error_delta: f64,
         risk_delta: f64,
     ) -> PyResult<Py<PyAny>> {
-        let execution_id = self
-            .executions_by_proposal
-            .get(&proposal_id)
-            .cloned()
-            .ok_or_else(|| {
-                PyValueError::new_err(format!(
-                    "proposal_id '{proposal_id}' has no applied execution in this guard"
-                ))
-            })?;
-        let seq = self.next_seq;
-        self.next_seq = self.next_seq.saturating_add(1);
-
         let receipt = self
             .inner
-            .feedback(FeedbackRequest {
-                feedback_id: format!("guard-fb-{seq}"),
-                proposal_id,
-                execution_id,
-                outcome: FeedbackOutcome::Completed {
-                    reward,
-                    error_delta,
-                    risk_delta,
-                },
-            })
-            .map_err(map_session_err)?;
-        self.executions_by_proposal.remove(&receipt.proposal_id);
-        self.proposals_settled = self.proposals_settled.saturating_add(1);
+            .record_outcome(&proposal_id, reward, error_delta, risk_delta)
+            .map_err(|e| map_guard_feedback_err(&proposal_id, e))?;
         let value =
             serde_json::to_value(&receipt).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         json_value_to_py(py, &value)
@@ -531,28 +383,10 @@ impl AdaptiveGuard {
 
     /// Reports an unknown external execution outcome, entering `ReconciliationRequired`.
     pub fn record_unknown(&mut self, py: Python<'_>, proposal_id: String) -> PyResult<Py<PyAny>> {
-        let execution_id = self
-            .executions_by_proposal
-            .get(&proposal_id)
-            .cloned()
-            .ok_or_else(|| {
-                PyValueError::new_err(format!(
-                    "proposal_id '{proposal_id}' has no applied execution in this guard"
-                ))
-            })?;
-        let seq = self.next_seq;
-        self.next_seq = self.next_seq.saturating_add(1);
-
         let receipt = self
             .inner
-            .feedback(FeedbackRequest {
-                feedback_id: format!("guard-fb-{seq}"),
-                proposal_id,
-                execution_id,
-                outcome: FeedbackOutcome::Unknown,
-            })
-            .map_err(map_session_err)?;
-        self.executions_by_proposal.remove(&receipt.proposal_id);
+            .record_unknown(&proposal_id)
+            .map_err(|e| map_guard_feedback_err(&proposal_id, e))?;
         let value =
             serde_json::to_value(&receipt).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         json_value_to_py(py, &value)
@@ -565,10 +399,9 @@ impl AdaptiveGuard {
         py: Python<'_>,
         recovery_params: Option<BTreeMap<String, f64>>,
     ) -> PyResult<Py<PyAny>> {
-        let target = recovery_params.unwrap_or_else(|| self.baseline_params.clone());
         let rec = self
             .inner
-            .recommend_recovery(target)
+            .recommend_recovery(recovery_params)
             .map_err(map_session_err)?;
         let value =
             serde_json::to_value(&rec).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
@@ -578,9 +411,7 @@ impl AdaptiveGuard {
     /// Configures hard safety bounds (`{"param": {"min": ..., "max": ..., "max_step_delta": ...}}`).
     pub fn set_bounds(&mut self, bounds: BTreeMap<String, BTreeMap<String, f64>>) -> PyResult<()> {
         let parsed = parse_bounds_map(bounds)?;
-        self.inner
-            .set_parameter_bounds(parsed)
-            .map_err(map_session_err)
+        self.inner.set_bounds(parsed).map_err(map_session_err)
     }
 
     /// Exports Adaptive Kernel Protocol v1 operational metrics in Prometheus text format.
@@ -590,16 +421,8 @@ impl AdaptiveGuard {
 
     /// Returns a summary dictionary of guard mode, counters, and current/baseline parameters.
     pub fn stats(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let payload = serde_json::json!({
-            "mode": mode_label(self.mode),
-            "active_permission_granted": self.inner.active_permission_granted(),
-            "schema_version": self.inner.schema_version(),
-            "proposals_emitted": self.proposals_emitted,
-            "proposals_applied": self.proposals_applied,
-            "proposals_settled": self.proposals_settled,
-            "current_params": self.current_params,
-            "baseline_params": self.baseline_params,
-        });
+        let payload = serde_json::to_value(self.inner.stats())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         json_value_to_py(py, &payload)
     }
 

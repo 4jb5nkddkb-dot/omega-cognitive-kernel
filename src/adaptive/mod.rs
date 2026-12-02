@@ -10,6 +10,10 @@
 pub mod contracts;
 /// Preregistered paired `Shadow` vs `Active` controlled evaluation harness.
 pub mod eval;
+/// High-level stateful guardrail wrapping [`DurableAdaptiveSession`].
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+pub mod guard;
 /// Durable `StateStore`-backed Phase 1 Keep/Shadow session.
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
@@ -26,6 +30,8 @@ pub use eval::{
     ADAPTIVE_EVAL_DISCOVERY_START_SEED, ADAPTIVE_EVAL_HORIZON, ADAPTIVE_EVAL_STABLE_SAFETY_FLOOR,
     ADAPTIVE_EVAL_VALIDATION_SEEDS, ADAPTIVE_EVAL_VALIDATION_START_SEED,
 };
+#[cfg(feature = "std")]
+pub use guard::{AdaptiveGuard, GuardProposalResult, GuardStats};
 #[cfg(feature = "std")]
 pub use session::{AdaptiveSessionError, DurableAdaptiveSession};
 pub use state::AdaptiveStateMachine;

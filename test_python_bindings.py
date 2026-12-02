@@ -917,3 +917,36 @@ def test_scoped_adaptive_guard_isolates_routes_and_aggregates_prometheus(tmp_pat
     assert 'omega_adaptive_confirmed_version{scope="github_api"} 0' in prom
     assert 'omega_adaptive_param{scope="openai",name="max_concurrency"} 2' in prom
     assert 'omega_adaptive_param{scope="github_api",name="max_concurrency"} 6' in prom
+
+
+def test_adaptive_guard_constructor_bounds_and_optional_clamp():
+    baseline = {"max_concurrency": 4.0, "retry_backoff_ms": 40.0}
+    bounds = {
+        "max_concurrency": {"min": 1.0, "max": 8.0, "max_step_delta": 2.0},
+        "retry_backoff_ms": {"min": 20.0, "max": 200.0},
+    }
+    with ok.AdaptiveGuard.active(baseline, bounds=bounds) as guard:
+        # Fail-closed by default when clamp=False
+        with pytest.raises(ValueError, match="ParameterOutOfBounds"):
+            guard.propose_and_apply({"max_concurrency": 99.0, "retry_backoff_ms": 40.0})
+
+        # Helper clamp_params previews the clamped dict
+        preview = guard.clamp_params({"max_concurrency": 99.0, "retry_backoff_ms": 500.0})
+        assert preview == {"max_concurrency": 6.0, "retry_backoff_ms": 200.0}
+
+        # clamp=True clamps step_delta and [min, max] before proposing and applying
+        step1 = guard.propose_and_apply(
+            {"max_concurrency": 99.0, "retry_backoff_ms": 500.0},
+            clamp=True,
+        )
+        assert step1["applied"] is True
+        assert step1["params"] == {"max_concurrency": 6.0, "retry_backoff_ms": 200.0}
+        guard.record_outcome(step1["proposal_id"], reward=0.8)
+
+        # Second clamped step reaches max=8.0
+        step2 = guard.propose_and_apply(
+            {"max_concurrency": 99.0, "retry_backoff_ms": 10.0},
+            clamp=True,
+        )
+        assert step2["applied"] is True
+        assert step2["params"] == {"max_concurrency": 8.0, "retry_backoff_ms": 20.0}
