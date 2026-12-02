@@ -17,7 +17,7 @@ use omega_cognitive_kernel::api::{
 };
 use omega_cognitive_kernel::audit::AuditLog;
 #[cfg(feature = "sqlite")]
-use omega_cognitive_kernel::persist::{KernelSnapshot, SqliteStateStore};
+use omega_cognitive_kernel::persist::{KernelSnapshot, SqliteStateStore, StateStore};
 use omega_cognitive_kernel::task::{
     run_bandit_task, run_closed_loop_comparison_benchmark, run_l1_l2_factorial_benchmark,
     run_l2_benchmark_scenario_with_gate, run_l2_gain_matrix, L2ExperimentSettings,
