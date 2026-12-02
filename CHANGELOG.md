@@ -5,6 +5,8 @@
 ### Added
 - Add kernel-enforced `ParameterBound` (`min`, `max`, optional `max_step_delta`) with `AdaptiveError::ParameterOutOfBounds` across `AdaptiveStateMachine`, `DurableAdaptiveSession`, and Python `AdaptiveSession`/`AdaptiveGuard` (`set_parameter_bounds` / `set_bounds`).
 - Add `to_prometheus_text()` Prometheus exposition export to `AdaptiveStateMachine`, `DurableAdaptiveSession`, and Python `AdaptiveSession`/`AdaptiveGuard`.
+- Add native Rust CLI subcommand `omega-kernel mcp-serve [--mode keep|shadow|active] [--baseline-json ...] [--bounds-json ...]` supporting both file and `sqlite://` stores with Prometheus metrics tool.
+- Add multi-route namespace manager `ScopedAdaptiveGuard` (`examples/python/scoped_adaptive_guard.py`) with per-scope bounds and aggregated `scope="..."` Prometheus exposition.
 
 ## [1.3.0] - 2026-12-01
 

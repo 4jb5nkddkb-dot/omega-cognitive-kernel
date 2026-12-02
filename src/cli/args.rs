@@ -301,4 +301,19 @@ pub(crate) enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Run a native JSON-RPC 2.0 MCP stdio guardrail server backed by file or SQLite persistence.
+    McpServe {
+        /// Guard mode: keep, shadow (default), or active.
+        #[arg(long, default_value = "shadow")]
+        mode: String,
+        /// Baseline policy parameters as a JSON object.
+        #[arg(
+            long,
+            default_value = r#"{"max_concurrency":4.0,"retry_backoff_ms":40.0}"#
+        )]
+        baseline_json: String,
+        /// Optional per-parameter safety bounds JSON object ({"param":{"min":...,"max":...,"max_step_delta":...}}).
+        #[arg(long)]
+        bounds_json: Option<String>,
+    },
 }
