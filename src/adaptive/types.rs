@@ -284,6 +284,23 @@ impl ParameterBound {
         }
         true
     }
+
+    /// Clamps a finite `candidate` into `[min, max]` and within `max_step_delta` of `current` (if configured).
+    ///
+    /// Returns [`AdaptiveError::NonFiniteInput`] if `candidate` (or `current`, when provided) is non-finite.
+    pub fn clamp(&self, current: Option<f64>, candidate: f64) -> Result<f64, AdaptiveError> {
+        if !candidate.is_finite() {
+            return Err(AdaptiveError::NonFiniteInput);
+        }
+        let mut clamped = candidate;
+        if let (Some(max_delta), Some(cur)) = (self.max_step_delta, current) {
+            if !cur.is_finite() {
+                return Err(AdaptiveError::NonFiniteInput);
+            }
+            clamped = clamped.clamp(cur - max_delta, cur + max_delta);
+        }
+        Ok(clamped.clamp(self.min, self.max))
+    }
 }
 
 impl fmt::Display for AdaptiveError {

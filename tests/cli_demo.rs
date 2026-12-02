@@ -518,3 +518,83 @@ fn native_mcp_serve_handles_jsonrpc_bounds_and_metrics_over_stdio() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn native_mcp_serve_supports_optional_clamp_on_propose() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "omega-cli-mcp-clamp-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp).expect("temp dir");
+    let state_path = tmp.join("mcp.json");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_omega-kernel"))
+        .args([
+            "--state",
+            state_path.to_str().expect("utf8 path"),
+            "mcp-serve",
+            "--mode",
+            "active",
+            "--baseline-json",
+            r#"{"max_concurrency":4.0,"retry_backoff_ms":40.0}"#,
+            "--bounds-json",
+            r#"{"max_concurrency":{"min":1.0,"max":8.0,"max_step_delta":2.0}}"#,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn omega-kernel mcp-serve");
+
+    {
+        let stdin = child.stdin.as_mut().expect("stdin");
+        let requests = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"omega_guard_propose","arguments":{"candidate_params":{"max_concurrency":99.0,"retry_backoff_ms":40.0},"clamp":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"omega_guard_record_outcome","arguments":{"proposal_id":"guard-prop-1","reward":0.8}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"omega_guard_propose","arguments":{"candidate_params":{"max_concurrency":99.0,"retry_backoff_ms":40.0},"clamp":true}}}"#,
+        ];
+        for line in requests {
+            writeln!(stdin, "{line}").expect("write jsonrpc");
+        }
+    }
+
+    let output = child.wait_with_output().expect("wait mcp-serve");
+    assert!(
+        output.status.success(),
+        "mcp-serve exited non-zero: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
+    let responses: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid jsonrpc response"))
+        .collect();
+    assert_eq!(responses.len(), 3);
+
+    // First call: 4.0 + max_step_delta(2.0) = 6.0
+    let p1: serde_json::Value = serde_json::from_str(
+        responses[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("p1 text"),
+    )
+    .expect("p1 json");
+    assert_eq!(p1["applied"], true);
+    assert_eq!(p1["params"]["max_concurrency"], 6.0);
+
+    // Third call (after settling proposal 1): 6.0 + max_step_delta(2.0) = 8.0 (capped at max=8.0)
+    let p2: serde_json::Value = serde_json::from_str(
+        responses[2]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("p2 text"),
+    )
+    .expect("p2 json");
+    assert_eq!(p2["applied"], true);
+    assert_eq!(p2["params"]["max_concurrency"], 8.0);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

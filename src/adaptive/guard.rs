@@ -1,0 +1,526 @@
+use std::boxed::Box;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::adaptive::session::{AdaptiveSessionError, DurableAdaptiveSession};
+use crate::adaptive::types::{
+    AdaptiveConfig, AdaptiveError, AdaptiveMode, ExecutionReceipt, FeedbackOutcome,
+    FeedbackReceipt, FeedbackRequest, ParameterBound, PolicySnapshot, ProposalDecision,
+    ProposalRequest, ProposalState, RecoveryRecommendation,
+};
+use crate::persist::StateStore;
+
+fn parse_guard_seq(id: &str) -> Option<u64> {
+    for prefix in [
+        "guard-prop-",
+        "guard-req-",
+        "guard-exec-",
+        "guard-fb-",
+        "mcp-prop-",
+        "mcp-req-",
+        "mcp-exec-",
+        "mcp-fb-",
+    ] {
+        if let Some(rest) = id.strip_prefix(prefix) {
+            if let Ok(n) = rest.parse::<u64>() {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+/// Result returned by [`AdaptiveGuard::propose_and_apply`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuardProposalResult {
+    /// Outcome decision (`keep`, `keep_pending`, `shadow_proposal`, `active_proposal`).
+    pub decision: ProposalDecision,
+    /// Lifecycle state of the proposal after commit.
+    pub state: ProposalState,
+    /// Proposal identifier associated with this call (if created).
+    pub proposal_id: Option<String>,
+    /// Whether the proposal was applied and acknowledged in `Active` mode.
+    pub applied: bool,
+    /// Current confirmed host parameters after this step.
+    pub params: BTreeMap<String, f64>,
+    /// Candidate policy snapshot when a shadow or active proposal was emitted.
+    pub candidate_snapshot: Option<PolicySnapshot>,
+    /// Newly confirmed policy snapshot when `applied == true`.
+    pub confirmed_policy: Option<PolicySnapshot>,
+}
+
+/// Summary statistics and state snapshot for [`AdaptiveGuard`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuardStats {
+    /// Active operating mode (`keep`, `shadow`, or `active`).
+    pub mode: AdaptiveMode,
+    /// Whether active adaptation permission is granted on the underlying session.
+    pub active_permission_granted: bool,
+    /// Persisted snapshot schema version.
+    pub schema_version: u32,
+    /// Monotonic state machine revision.
+    pub revision: u64,
+    /// Total proposals emitted during this guard instance's lifetime.
+    pub proposals_emitted: u64,
+    /// Total proposals applied and acknowledged during this guard instance's lifetime.
+    pub proposals_applied: u64,
+    /// Total proposals settled with outcome feedback during this guard instance's lifetime.
+    pub proposals_settled: u64,
+    /// Currently pending active proposal identifier, if any.
+    pub pending_active_proposal_id: Option<String>,
+    /// Whether reconciliation is required before issuing new active proposals.
+    pub reconciliation_required: bool,
+    /// Current confirmed parameters.
+    pub current_params: BTreeMap<String, f64>,
+    /// Baseline parameters supplied when opening the guard.
+    pub baseline_params: BTreeMap<String, f64>,
+}
+
+/// High-level, batteries-included guardrail wrapping [`DurableAdaptiveSession`].
+///
+/// Eliminates manual `request_id`/`proposal_id`/`execution_id` bookkeeping while
+/// preserving the full Adaptive Kernel Protocol v1 contract, optional
+/// [`ParameterBound`] enforcement or clamping, and cross-restart sequence continuity.
+pub struct AdaptiveGuard {
+    session: DurableAdaptiveSession,
+    mode: AdaptiveMode,
+    baseline_params: BTreeMap<String, f64>,
+    current_params: BTreeMap<String, f64>,
+    next_seq: u64,
+    executions_by_proposal: BTreeMap<String, String>,
+    proposals_emitted: u64,
+    proposals_applied: u64,
+    proposals_settled: u64,
+}
+
+impl AdaptiveGuard {
+    /// Opens an [`AdaptiveGuard`] in the requested `mode`, optionally configuring `bounds`.
+    pub fn open(
+        store: Box<dyn StateStore>,
+        mode: AdaptiveMode,
+        baseline_params: BTreeMap<String, f64>,
+        bounds: Option<BTreeMap<String, ParameterBound>>,
+    ) -> Result<Self, AdaptiveSessionError> {
+        let policy = PolicySnapshot::new(0, baseline_params.clone())?;
+        let mut session = match mode {
+            AdaptiveMode::Keep => DurableAdaptiveSession::open_keep(store, policy),
+            AdaptiveMode::Shadow => {
+                DurableAdaptiveSession::open_shadow(store, AdaptiveConfig::default(), policy)
+            }
+            AdaptiveMode::Active => {
+                DurableAdaptiveSession::open_active(store, AdaptiveConfig::default(), policy)
+            }
+        }
+        .map_err(|e| AdaptiveSessionError::Storage(e.to_string()))?;
+
+        if let Some(b) = bounds {
+            session.set_parameter_bounds(b)?;
+        }
+
+        Ok(Self::from_session(session, mode, baseline_params))
+    }
+
+    /// Opens a `Keep`-only guard that freezes parameters at `baseline_params`.
+    pub fn keep(
+        store: Box<dyn StateStore>,
+        baseline_params: BTreeMap<String, f64>,
+        bounds: Option<BTreeMap<String, ParameterBound>>,
+    ) -> Result<Self, AdaptiveSessionError> {
+        Self::open(store, AdaptiveMode::Keep, baseline_params, bounds)
+    }
+
+    /// Opens a safe `Shadow` guard: logs proposals without mutating `params()`.
+    pub fn shadow(
+        store: Box<dyn StateStore>,
+        baseline_params: BTreeMap<String, f64>,
+        bounds: Option<BTreeMap<String, ParameterBound>>,
+    ) -> Result<Self, AdaptiveSessionError> {
+        Self::open(store, AdaptiveMode::Shadow, baseline_params, bounds)
+    }
+
+    /// Opens an explicit `Active` guard that applies and acknowledges bounded snapshots.
+    pub fn active(
+        store: Box<dyn StateStore>,
+        baseline_params: BTreeMap<String, f64>,
+        bounds: Option<BTreeMap<String, ParameterBound>>,
+    ) -> Result<Self, AdaptiveSessionError> {
+        Self::open(store, AdaptiveMode::Active, baseline_params, bounds)
+    }
+
+    fn from_session(
+        session: DurableAdaptiveSession,
+        mode: AdaptiveMode,
+        baseline_params: BTreeMap<String, f64>,
+    ) -> Self {
+        let persisted = session.machine().export_state();
+        let mut max_seen = session
+            .machine()
+            .revision()
+            .max(session.confirmed_policy().version);
+        for id in persisted
+            .proposals
+            .keys()
+            .chain(persisted.requests.keys())
+            .chain(persisted.feedbacks.keys())
+            .chain(persisted.expired_tombstones.iter())
+        {
+            if let Some(n) = parse_guard_seq(id) {
+                max_seen = max_seen.max(n);
+            }
+        }
+        let current_params = session.confirmed_policy().params.clone();
+        Self {
+            session,
+            mode,
+            baseline_params,
+            current_params,
+            next_seq: max_seen.saturating_add(1),
+            executions_by_proposal: BTreeMap::new(),
+            proposals_emitted: 0,
+            proposals_applied: 0,
+            proposals_settled: 0,
+        }
+    }
+
+    /// Returns the operating mode of this guard.
+    pub fn mode(&self) -> AdaptiveMode {
+        self.mode
+    }
+
+    /// Returns the currently confirmed host parameters (`baseline` in `keep`/`shadow`).
+    pub fn params(&self) -> &BTreeMap<String, f64> {
+        &self.current_params
+    }
+
+    /// Returns the baseline parameters supplied when opening this guard.
+    pub fn baseline_params(&self) -> &BTreeMap<String, f64> {
+        &self.baseline_params
+    }
+
+    /// Returns a read-only reference to the underlying [`DurableAdaptiveSession`].
+    pub fn session(&self) -> &DurableAdaptiveSession {
+        &self.session
+    }
+
+    /// Configures and durably persists hard safety bounds (`min`, `max`, `max_step_delta`).
+    pub fn set_bounds(
+        &mut self,
+        bounds: BTreeMap<String, ParameterBound>,
+    ) -> Result<(), AdaptiveSessionError> {
+        self.session.set_parameter_bounds(bounds)
+    }
+
+    /// Returns the currently configured per-parameter safety bounds.
+    pub fn bounds(&self) -> &BTreeMap<String, ParameterBound> {
+        self.session.parameter_bounds()
+    }
+
+    /// Clamps `params` against configured [`ParameterBound`]s relative to `self.params()`.
+    pub fn clamp_params(
+        &self,
+        mut params: BTreeMap<String, f64>,
+    ) -> Result<BTreeMap<String, f64>, AdaptiveSessionError> {
+        let bounds = self.session.parameter_bounds();
+        for (name, val) in params.iter_mut() {
+            if let Some(bound) = bounds.get(name) {
+                let current = self.current_params.get(name).copied();
+                *val = bound.clamp(current, *val)?;
+            }
+        }
+        Ok(params)
+    }
+
+    /// Proposes a bounded parameter update; in `active` mode, applies and acknowledges it.
+    ///
+    /// When `clamp` is `true`, `candidate_params` are clamped via [`ParameterBound::clamp`]
+    /// against `self.params()` before proposal submission. When `clamp` is `false` (default),
+    /// out-of-bounds candidates fail closed with [`AdaptiveError::ParameterOutOfBounds`].
+    pub fn propose_and_apply(
+        &mut self,
+        candidate_params: Option<BTreeMap<String, f64>>,
+        request_digest: Option<String>,
+        clamp: bool,
+    ) -> Result<GuardProposalResult, AdaptiveSessionError> {
+        let prepared_params = match (candidate_params, clamp) {
+            (Some(params), true) => Some(self.clamp_params(params)?),
+            (other, _) => other,
+        };
+
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+
+        let request_id = format!("guard-req-{seq}");
+        let proposal_id = format!("guard-prop-{seq}");
+        let digest = request_digest.unwrap_or_else(|| format!("guard-digest-{seq}"));
+
+        let resp = self.session.propose(ProposalRequest {
+            request_id,
+            proposal_id,
+            request_digest: digest,
+            requested_mode: self.mode,
+            candidate_params: prepared_params,
+        })?;
+
+        if matches!(
+            resp.decision,
+            ProposalDecision::ShadowProposal | ProposalDecision::ActiveProposal
+        ) {
+            self.proposals_emitted = self.proposals_emitted.saturating_add(1);
+        }
+
+        let mut applied = false;
+        let mut confirmed_policy = None;
+
+        if self.mode == AdaptiveMode::Active && resp.decision == ProposalDecision::ActiveProposal {
+            if let (Some(pid), Some(snapshot)) =
+                (resp.proposal_id.as_ref(), resp.candidate_snapshot.as_ref())
+            {
+                let execution_id = format!("guard-exec-{seq}");
+                let next_params = snapshot.params.clone();
+                let confirmed = self.session.acknowledge_applied(ExecutionReceipt {
+                    proposal_id: pid.clone(),
+                    execution_id: execution_id.clone(),
+                    applied_params: next_params.clone(),
+                })?;
+                self.current_params = next_params;
+                self.executions_by_proposal
+                    .insert(pid.clone(), execution_id);
+                self.proposals_applied = self.proposals_applied.saturating_add(1);
+                applied = true;
+                confirmed_policy = Some(confirmed);
+            }
+        }
+
+        Ok(GuardProposalResult {
+            decision: resp.decision,
+            state: resp.state,
+            proposal_id: resp.proposal_id,
+            applied,
+            params: self.current_params.clone(),
+            candidate_snapshot: resp.candidate_snapshot,
+            confirmed_policy,
+        })
+    }
+
+    /// Records completed external outcome feedback for a previously applied proposal.
+    pub fn record_outcome(
+        &mut self,
+        proposal_id: &str,
+        reward: f64,
+        error_delta: f64,
+        risk_delta: f64,
+    ) -> Result<FeedbackReceipt, AdaptiveSessionError> {
+        let execution_id = self
+            .executions_by_proposal
+            .get(proposal_id)
+            .cloned()
+            .ok_or(AdaptiveSessionError::Protocol(
+                AdaptiveError::UnknownProposal,
+            ))?;
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+
+        let receipt = self.session.feedback(FeedbackRequest {
+            feedback_id: format!("guard-fb-{seq}"),
+            proposal_id: proposal_id.to_string(),
+            execution_id,
+            outcome: FeedbackOutcome::Completed {
+                reward,
+                error_delta,
+                risk_delta,
+            },
+        })?;
+        self.executions_by_proposal.remove(proposal_id);
+        self.proposals_settled = self.proposals_settled.saturating_add(1);
+        Ok(receipt)
+    }
+
+    /// Reports an unknown external execution outcome, entering `ReconciliationRequired`.
+    pub fn record_unknown(
+        &mut self,
+        proposal_id: &str,
+    ) -> Result<FeedbackReceipt, AdaptiveSessionError> {
+        let execution_id = self
+            .executions_by_proposal
+            .get(proposal_id)
+            .cloned()
+            .ok_or(AdaptiveSessionError::Protocol(
+                AdaptiveError::UnknownProposal,
+            ))?;
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+
+        let receipt = self.session.feedback(FeedbackRequest {
+            feedback_id: format!("guard-fb-{seq}"),
+            proposal_id: proposal_id.to_string(),
+            execution_id,
+            outcome: FeedbackOutcome::Unknown,
+        })?;
+        self.executions_by_proposal.remove(proposal_id);
+        Ok(receipt)
+    }
+
+    /// Produces a monotonic recovery recommendation (defaults to `baseline_params`).
+    pub fn recommend_recovery(
+        &self,
+        recovery_params: Option<BTreeMap<String, f64>>,
+    ) -> Result<RecoveryRecommendation, AdaptiveSessionError> {
+        let target = recovery_params.unwrap_or_else(|| self.baseline_params.clone());
+        self.session.recommend_recovery(target)
+    }
+
+    /// Exports Adaptive Kernel Protocol v1 operational metrics in Prometheus text format.
+    pub fn to_prometheus_text(&self) -> String {
+        self.session.to_prometheus_text()
+    }
+
+    /// Returns a summary snapshot of guard mode, counters, and current/baseline parameters.
+    pub fn stats(&self) -> GuardStats {
+        let machine = self.session.machine();
+        let persisted = machine.export_state();
+        GuardStats {
+            mode: self.mode,
+            active_permission_granted: self.session.active_permission_granted(),
+            schema_version: self.session.schema_version(),
+            revision: machine.revision(),
+            proposals_emitted: self.proposals_emitted,
+            proposals_applied: self.proposals_applied,
+            proposals_settled: self.proposals_settled,
+            pending_active_proposal_id: persisted.pending_active_proposal_id,
+            reconciliation_required: persisted.reconciliation_required,
+            current_params: self.current_params.clone(),
+            baseline_params: self.baseline_params.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::persist::MemoryStateStore;
+
+    #[test]
+    fn parameter_bound_clamp_enforces_range_and_step_delta() {
+        let bound = ParameterBound::new(1.0, 8.0, Some(2.0)).expect("valid bound");
+        assert_eq!(bound.clamp(Some(4.0), 99.0).unwrap(), 6.0);
+        assert_eq!(bound.clamp(Some(4.0), 0.5).unwrap(), 2.0);
+        assert_eq!(bound.clamp(Some(7.5), 10.0).unwrap(), 8.0);
+        assert_eq!(bound.clamp(Some(1.5), 0.0).unwrap(), 1.0);
+        assert_eq!(bound.clamp(None, 99.0).unwrap(), 8.0);
+        assert_eq!(bound.clamp(None, -5.0).unwrap(), 1.0);
+        assert_eq!(
+            bound.clamp(Some(4.0), f64::NAN),
+            Err(AdaptiveError::NonFiniteInput)
+        );
+    }
+
+    #[test]
+    fn adaptive_guard_constructs_with_bounds_and_supports_optional_clamp() {
+        let baseline = BTreeMap::from([
+            ("max_concurrency".to_string(), 4.0),
+            ("retry_backoff_ms".to_string(), 40.0),
+        ]);
+        let bounds = BTreeMap::from([(
+            "max_concurrency".to_string(),
+            ParameterBound::new(1.0, 8.0, Some(2.0)).expect("valid bound"),
+        )]);
+
+        let mut guard =
+            AdaptiveGuard::active(Box::new(MemoryStateStore::new()), baseline, Some(bounds))
+                .expect("open active guard with bounds");
+
+        // Fail-closed by default when clamp == false
+        let err = guard
+            .propose_and_apply(
+                Some(BTreeMap::from([
+                    ("max_concurrency".to_string(), 99.0),
+                    ("retry_backoff_ms".to_string(), 65.0),
+                ])),
+                None,
+                false,
+            )
+            .expect_err("out-of-bounds must fail closed");
+        assert_eq!(
+            err,
+            AdaptiveSessionError::Protocol(AdaptiveError::ParameterOutOfBounds)
+        );
+        assert_eq!(guard.params().get("max_concurrency"), Some(&4.0));
+
+        // Clamped when clamp == true: 99.0 -> 4.0 + 2.0 = 6.0
+        let res = guard
+            .propose_and_apply(
+                Some(BTreeMap::from([
+                    ("max_concurrency".to_string(), 99.0),
+                    ("retry_backoff_ms".to_string(), 65.0),
+                ])),
+                None,
+                true,
+            )
+            .expect("clamped proposal succeeds");
+        assert!(res.applied);
+        assert_eq!(res.params.get("max_concurrency"), Some(&6.0));
+        assert_eq!(res.params.get("retry_backoff_ms"), Some(&65.0));
+
+        let pid = res.proposal_id.expect("proposal id");
+        let fb = guard
+            .record_outcome(&pid, 0.85, 0.05, 0.0)
+            .expect("record outcome");
+        assert_eq!(fb.state, ProposalState::Settled);
+        assert_eq!(guard.stats().proposals_settled, 1);
+    }
+
+    #[test]
+    fn adaptive_guard_persists_sequence_across_restarts_and_mcp_prefix() {
+        let tmp = std::env::temp_dir().join(format!(
+            "omega-guard-restart-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp).expect("temp dir");
+        let path = tmp.join("guard.json");
+
+        let baseline = BTreeMap::from([("max_concurrency".to_string(), 4.0)]);
+        {
+            let mut g1 = AdaptiveGuard::active(
+                Box::new(crate::persist::FileStateStore::new(&path)),
+                baseline.clone(),
+                None,
+            )
+            .expect("g1");
+            let s1 = g1
+                .propose_and_apply(
+                    Some(BTreeMap::from([("max_concurrency".to_string(), 2.0)])),
+                    None,
+                    false,
+                )
+                .expect("s1");
+            assert!(s1.applied);
+            g1.record_outcome(s1.proposal_id.as_deref().unwrap(), 0.8, 0.0, 0.0)
+                .expect("fb1");
+        }
+
+        {
+            let mut g2 = AdaptiveGuard::active(
+                Box::new(crate::persist::FileStateStore::new(&path)),
+                baseline,
+                None,
+            )
+            .expect("g2");
+            assert_eq!(g2.params().get("max_concurrency"), Some(&2.0));
+            let s2 = g2
+                .propose_and_apply(
+                    Some(BTreeMap::from([("max_concurrency".to_string(), 3.0)])),
+                    None,
+                    false,
+                )
+                .expect("s2");
+            assert!(s2.applied);
+            assert_ne!(s2.proposal_id.as_deref(), Some("guard-prop-1"));
+        }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

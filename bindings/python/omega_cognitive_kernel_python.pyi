@@ -487,22 +487,27 @@ class AdaptiveGuard:
     def keep(
         baseline_params: dict[str, float],
         state_path: str | None = None,
+        bounds: dict[str, dict[str, float]] | None = None,
     ) -> AdaptiveGuard: ...
     @staticmethod
     def shadow(
         baseline_params: dict[str, float],
         state_path: str | None = None,
+        bounds: dict[str, dict[str, float]] | None = None,
     ) -> AdaptiveGuard: ...
     @staticmethod
     def active(
         baseline_params: dict[str, float],
         state_path: str | None = None,
+        bounds: dict[str, dict[str, float]] | None = None,
     ) -> AdaptiveGuard: ...
     def params(self) -> dict[str, float]: ...
+    def clamp_params(self, params: dict[str, float]) -> dict[str, float]: ...
     def propose_and_apply(
         self,
         candidate_params: dict[str, float] | None = None,
         request_digest: str | None = None,
+        clamp: bool = False,
     ) -> dict[str, Any]: ...
     def record_outcome(
         self,
