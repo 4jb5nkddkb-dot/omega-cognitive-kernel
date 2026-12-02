@@ -29,7 +29,7 @@ with ok.AdaptiveGuard.active({"max_concurrency": 4.0, "retry_backoff_ms": 40.0})
     recovery = guard.recommend_recovery()  # monotonic rollback advice to baseline
 ```
 
-Using Rust? Run `cargo add omega-cognitive-kernel` and see [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) or [`docs/INTEGRATING.md`](docs/INTEGRATING.md). For an end-to-end local HTTP 429 rate-limit guardrail comparison (`Shadow` vs `Active`), run [`examples/python/http_rate_limit_guard.py`](examples/python/http_rate_limit_guard.py) (see [`reports/http-rate-limit-guard-2026-12-01.md`](reports/http-rate-limit-guard-2026-12-01.md)).
+Using Rust? Run `cargo add omega-cognitive-kernel` and see [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) or [`docs/INTEGRATING.md`](docs/INTEGRATING.md). For an end-to-end local HTTP 429 rate-limit guardrail comparison (`Shadow` vs `Active`), run [`examples/python/http_rate_limit_guard.py`](examples/python/http_rate_limit_guard.py) (see [`reports/http-rate-limit-guard-2026-12-01.md`](reports/http-rate-limit-guard-2026-12-01.md)). To see repository `skills/*/SKILL.md` workflows governed end-to-end by `AdaptiveGuard` across a restart, run [`examples/python/skill_guarded_agent.py`](examples/python/skill_guarded_agent.py).
 
 ## Which API should I use?
 
