@@ -8,8 +8,8 @@ use cli::args::{Cli, Commands};
 #[cfg(feature = "sqlite")]
 use cli::helpers::sqlite_store_path;
 use cli::helpers::{
-    load_intervention, open_kernel, print_adaptive_eval_report, print_audit_summary,
-    resolve_effective_config, validate_store_option,
+    load_intervention, open_kernel, open_state_store, print_adaptive_eval_report,
+    print_audit_summary, resolve_effective_config, validate_store_option,
 };
 use omega_cognitive_kernel::api::{
     replay_trajectory_file, run_closed_loop_matrix_benchmark, ClosedLoopKernel, ClosedLoopSession,
@@ -668,6 +668,134 @@ fn main() -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 print_adaptive_eval_report(&report);
+            }
+        }
+        Commands::AdaptiveStatus { json } => {
+            let store = open_state_store(&cli)?;
+            let snapshot = store.load_snapshot()?;
+            let Some(snap) = snapshot else {
+                if *json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "has_snapshot": false,
+                            "has_adaptive_state": false,
+                        }))?
+                    );
+                } else {
+                    println!("No persisted snapshot found in the configured state store.");
+                }
+                return Ok(());
+            };
+            let Some(ref adaptive) = snap.adaptive_state else {
+                if *json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "has_snapshot": true,
+                            "schema_version": snap.version,
+                            "has_adaptive_state": false,
+                        }))?
+                    );
+                } else {
+                    println!(
+                        "Snapshot found (schema v{}), but no Adaptive Kernel Protocol v1 state is persisted.",
+                        snap.version
+                    );
+                }
+                return Ok(());
+            };
+            let summary = serde_json::json!({
+                "has_snapshot": true,
+                "schema_version": snap.version,
+                "has_adaptive_state": true,
+                "mode": adaptive.mode,
+                "active_permission_granted": adaptive.active_permission_granted,
+                "revision": adaptive.revision,
+                "confirmed_policy": adaptive.confirmed_policy,
+                "next_candidate_version": adaptive.next_candidate_version,
+                "pending_active_proposal_id": adaptive.pending_active_proposal_id,
+                "reconciliation_required": adaptive.reconciliation_required,
+                "counts": {
+                    "proposals": adaptive.proposals.len(),
+                    "requests": adaptive.requests.len(),
+                    "feedbacks": adaptive.feedbacks.len(),
+                    "expired_tombstones": adaptive.expired_tombstones.len(),
+                }
+            });
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                println!("Adaptive Kernel Protocol v1 (schema v{})", snap.version);
+                println!("  Mode:                  {:?}", adaptive.mode);
+                println!(
+                    "  Active permission:     {}",
+                    adaptive.active_permission_granted
+                );
+                println!("  Revision:              {}", adaptive.revision);
+                println!(
+                    "  Confirmed version:     v{}",
+                    adaptive.confirmed_policy.version
+                );
+                println!(
+                    "  Confirmed params:      {}",
+                    serde_json::to_string(&adaptive.confirmed_policy.params)?
+                );
+                println!(
+                    "  Pending active prop:   {}",
+                    adaptive
+                        .pending_active_proposal_id
+                        .as_deref()
+                        .unwrap_or("none")
+                );
+                println!(
+                    "  Reconciliation needed: {}",
+                    adaptive.reconciliation_required
+                );
+                println!(
+                    "  Retained records:      proposals={}, requests={}, feedbacks={}, tombstones={}",
+                    adaptive.proposals.len(),
+                    adaptive.requests.len(),
+                    adaptive.feedbacks.len(),
+                    adaptive.expired_tombstones.len()
+                );
+            }
+        }
+        Commands::AdaptiveRecover { params_json, json } => {
+            let store = open_state_store(&cli)?;
+            let snap = store.load_snapshot()?.ok_or_else(|| {
+                anyhow::anyhow!("no persisted snapshot found in the configured state store")
+            })?;
+            let adaptive = snap.adaptive_state.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "snapshot (schema v{}) contains no Adaptive Kernel Protocol v1 state",
+                    snap.version
+                )
+            })?;
+            let cfg = omega_cognitive_kernel::adaptive::AdaptiveConfig {
+                mode: adaptive.mode,
+                ..omega_cognitive_kernel::adaptive::AdaptiveConfig::default()
+            };
+            let machine =
+                omega_cognitive_kernel::adaptive::AdaptiveStateMachine::from_persisted_state(
+                    cfg, adaptive,
+                )?;
+            let target_params: std::collections::BTreeMap<String, f64> = match params_json {
+                Some(raw) => serde_json::from_str(raw)?,
+                None => machine.confirmed_policy().params.clone(),
+            };
+            let rec = machine.recommend_recovery(target_params)?;
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&rec)?);
+            } else {
+                println!(
+                    "Adaptive Recovery Recommendation (next version v{})",
+                    rec.next_candidate_version
+                );
+                println!(
+                    "  Recovery params: {}",
+                    serde_json::to_string(&rec.recovery_params)?
+                );
             }
         }
     }

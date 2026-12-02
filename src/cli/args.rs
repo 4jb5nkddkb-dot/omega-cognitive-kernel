@@ -286,4 +286,19 @@ pub(crate) enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect persisted Adaptive Kernel Protocol v1 state (confirmed policy, pending/reconciliation status).
+    AdaptiveStatus {
+        /// Emit machine-readable JSON instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Generate a monotonic versioned recovery snapshot from persisted Adaptive Kernel Protocol v1 state.
+    AdaptiveRecover {
+        /// Optional target baseline parameters as a JSON object (defaults to current confirmed params).
+        #[arg(long)]
+        params_json: Option<String>,
+        /// Emit machine-readable JSON instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+    },
 }

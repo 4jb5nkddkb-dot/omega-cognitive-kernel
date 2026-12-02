@@ -7,6 +7,7 @@ use omega_cognitive_kernel::config::{InterventionPolicy, KernelConfig};
 use omega_cognitive_kernel::config_toml;
 #[cfg(feature = "sqlite")]
 use omega_cognitive_kernel::persist::SqliteStateStore;
+use omega_cognitive_kernel::persist::{resolve_state_path, FileStateStore, StateStore};
 use std::path::PathBuf;
 
 pub(crate) fn state_path(cli: &Cli) -> Option<String> {
@@ -206,6 +207,26 @@ pub(crate) fn print_adaptive_eval_report(report: &AdaptiveV1EvalReport) {
             );
         }
     }
+}
+
+pub(crate) fn open_state_store(cli: &Cli) -> anyhow::Result<Box<dyn StateStore>> {
+    validate_store_option(cli)?;
+    if let Some(store_uri) = cli.store.as_deref() {
+        let path = sqlite_store_path(store_uri)?;
+        #[cfg(feature = "sqlite")]
+        {
+            return Ok(Box::new(SqliteStateStore::open(&path)?));
+        }
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = path;
+            anyhow::bail!(
+                "SQLite state store requested, but this binary was built without the `sqlite` feature; rebuild with `--features sqlite` or `--features sqlite-bundled`"
+            );
+        }
+    }
+    let resolved = resolve_state_path(state_path(cli).as_deref());
+    Ok(Box::new(FileStateStore::new(resolved)))
 }
 
 #[cfg(test)]
