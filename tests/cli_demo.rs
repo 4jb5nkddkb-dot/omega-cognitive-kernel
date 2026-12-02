@@ -427,3 +427,94 @@ fn adaptive_status_and_recover_cli_inspect_persisted_session() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn native_mcp_serve_handles_jsonrpc_bounds_and_metrics_over_stdio() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "omega-cli-mcp-serve-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp).expect("temp dir");
+    let state_path = tmp.join("mcp.json");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_omega-kernel"))
+        .args([
+            "--state",
+            state_path.to_str().expect("utf8 path"),
+            "mcp-serve",
+            "--mode",
+            "active",
+            "--baseline-json",
+            r#"{"max_concurrency":4.0,"retry_backoff_ms":40.0}"#,
+            "--bounds-json",
+            r#"{"max_concurrency":{"min":1.0,"max":8.0,"max_step_delta":2.0}}"#,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn omega-kernel mcp-serve");
+
+    {
+        let stdin = child.stdin.as_mut().expect("stdin");
+        let requests = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"omega_guard_propose","arguments":{"candidate_params":{"max_concurrency":99.0,"retry_backoff_ms":40.0}}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"omega_guard_propose","arguments":{"candidate_params":{"max_concurrency":2.0,"retry_backoff_ms":65.0}}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"omega_guard_metrics","arguments":{}}}"#,
+        ];
+        for line in requests {
+            writeln!(stdin, "{line}").expect("write jsonrpc");
+        }
+    }
+
+    let output = child.wait_with_output().expect("wait mcp-serve");
+    assert!(
+        output.status.success(),
+        "mcp-serve exited non-zero: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
+    let responses: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid jsonrpc response"))
+        .collect();
+    assert_eq!(responses.len(), 5);
+    assert_eq!(
+        responses[0]["result"]["serverInfo"]["name"],
+        "omega-cognitive-kernel"
+    );
+    assert_eq!(
+        responses[1]["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .len(),
+        5
+    );
+    // Out-of-bounds proposal rejected with JSON-RPC error
+    assert!(responses[2]["error"]["message"]
+        .as_str()
+        .expect("err msg")
+        .contains("safety bounds"));
+    // In-bounds proposal applied
+    let prop_text = responses[3]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("prop text");
+    let prop_val: serde_json::Value = serde_json::from_str(prop_text).expect("prop json");
+    assert_eq!(prop_val["applied"], true);
+    assert_eq!(prop_val["params"]["max_concurrency"], 2.0);
+    // Metrics response contains Prometheus exposition
+    let metrics_text = responses[4]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("metrics text");
+    assert!(metrics_text.contains("omega_adaptive_confirmed_version 1"));
+    assert!(metrics_text.contains(r#"omega_adaptive_param{name="max_concurrency"} 2"#));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

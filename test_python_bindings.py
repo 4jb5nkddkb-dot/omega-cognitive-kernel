@@ -876,3 +876,44 @@ def test_adaptive_guard_bounds_and_prometheus_export():
         assert "omega_adaptive_confirmed_version 1" in prom
         assert 'omega_adaptive_param{name="max_concurrency"} 2' in prom
         assert "omega_adaptive_reconciliation_required 0" in prom
+
+
+def test_scoped_adaptive_guard_isolates_routes_and_aggregates_prometheus(tmp_path):
+    import importlib.util
+    import sys
+
+    repo_root = Path(__file__).resolve().parent
+    mod_path = repo_root / "examples" / "python" / "scoped_adaptive_guard.py"
+    spec = importlib.util.spec_from_file_location("scoped_adaptive_guard", mod_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+
+    mgr = mod.ScopedAdaptiveGuard(tmp_path)
+    openai_guard = mgr.register(
+        "openai",
+        {"max_concurrency": 4.0},
+        mode="active",
+        bounds={"max_concurrency": {"min": 1.0, "max": 8.0, "max_step_delta": 2.0}},
+    )
+    github_guard = mgr.register(
+        "github_api",
+        {"max_concurrency": 6.0},
+        mode="shadow",
+    )
+
+    step = openai_guard.propose_and_apply({"max_concurrency": 2.0})
+    assert step["applied"] is True
+    openai_guard.record_outcome(step["proposal_id"], reward=0.8)
+
+    gh_step = github_guard.propose_and_apply({"max_concurrency": 3.0})
+    assert gh_step["applied"] is False
+    assert github_guard.params() == {"max_concurrency": 6.0}
+
+    assert mgr.scopes() == ["github_api", "openai"]
+    prom = mgr.to_prometheus_text()
+    assert 'omega_adaptive_confirmed_version{scope="openai"} 1' in prom
+    assert 'omega_adaptive_confirmed_version{scope="github_api"} 0' in prom
+    assert 'omega_adaptive_param{scope="openai",name="max_concurrency"} 2' in prom
+    assert 'omega_adaptive_param{scope="github_api",name="max_concurrency"} 6' in prom

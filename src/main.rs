@@ -798,6 +798,28 @@ fn main() -> anyhow::Result<()> {
                 );
             }
         }
+        Commands::McpServe {
+            mode,
+            baseline_json,
+            bounds_json,
+        } => {
+            let store = open_state_store(&cli)?;
+            let baseline: std::collections::BTreeMap<String, f64> =
+                serde_json::from_str(baseline_json)?;
+            let bounds: Option<
+                std::collections::BTreeMap<
+                    String,
+                    omega_cognitive_kernel::adaptive::ParameterBound,
+                >,
+            > = match bounds_json {
+                Some(raw) => Some(serde_json::from_str(raw)?),
+                None => None,
+            };
+            let mut server = cli::mcp::NativeMcpServer::open(store, mode, baseline, bounds)?;
+            let stdin = std::io::stdin();
+            let stdout = std::io::stdout();
+            server.serve_stdio(stdin.lock(), stdout.lock())?;
+        }
     }
     Ok(())
 }
