@@ -44,7 +44,7 @@ Using Rust? Run `cargo add omega-cognitive-kernel` and see [`examples/adaptive_v
 
 Adaptive systems often require retraining/fine-tuning or allow unrestricted code changes that are difficult to inspect and reverse. Omega takes a narrower approach: online adaptation is expressed as bounded `RuleEffect` data and validated `L2Policy` snapshots, persisted as cognitive state, and exposed through audit and replay surfaces.
 
-The current stable release is `v1.3.0`, published across GitHub Releases, crates.io, and PyPI. Check the linked package registries and Releases page for platform artifacts and checksums.
+The current stable release is `v1.4.0`, published across GitHub Releases, crates.io, and PyPI. Check the linked package registries and Releases page for platform artifacts and checksums.
 
 ## Core concepts
 
