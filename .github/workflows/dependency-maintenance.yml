@@ -1,0 +1,103 @@
+name: Scheduled Dependency Maintenance
+
+on:
+  schedule:
+    # Run weekly after the normal security audit, with a manual trigger for
+    # urgent yanked or vulnerable dependency refreshes.
+    - cron: '30 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: dependency-maintenance
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  refresh:
+    name: Refresh Rust dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build output
+        uses: Swatinem/rust-cache@v2
+
+      - name: Refresh root lockfile
+        run: cargo update --manifest-path Cargo.toml
+
+      - name: Refresh Python binding lockfile
+        run: cargo update --manifest-path bindings/python/Cargo.toml
+
+      - name: Refresh no_std probe lockfile
+        run: cargo update --manifest-path portable/no_std_probe/Cargo.toml
+
+      - name: Verify refreshed lockfiles build
+        run: |
+          cargo check --workspace --all-targets --locked
+          cargo check --manifest-path bindings/python/Cargo.toml --all-targets --locked
+          cargo check --manifest-path portable/no_std_probe/Cargo.toml --locked
+
+      - name: Check root dependency policies
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: ./Cargo.toml
+          arguments: --all-features --locked
+          command-arguments: -W unmaintained
+
+      - name: Check Python binding dependency policies
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: ./bindings/python/Cargo.toml
+          arguments: --all-features --locked
+          command-arguments: -W unmaintained
+
+      - name: Check for lockfile changes
+        id: changes
+        shell: bash
+        run: |
+          if git diff --quiet -- Cargo.lock bindings/python/Cargo.lock portable/no_std_probe/Cargo.lock; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No dependency updates are available."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff --stat -- Cargo.lock bindings/python/Cargo.lock portable/no_std_probe/Cargo.lock
+          fi
+
+      - name: Create or update dependency PR
+        if: steps.changes.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          base: main
+          branch: automation/dependency-maintenance
+          delete-branch: true
+          commit-message: 'chore(deps): refresh Rust lockfiles'
+          title: 'chore(deps): refresh Rust lockfiles'
+          body: |
+            This automated PR refreshes the repository Cargo lockfiles.
+
+            The scheduled maintenance job updates compatible dependencies,
+            including yanked releases, then runs locked Rust checks and the
+            repository cargo-deny advisory, ban, license, and source policies.
+
+            Please review the generated lockfile diff and CI results before merging.
+          add-paths: |
+            Cargo.lock
+            bindings/python/Cargo.lock
+            portable/no_std_probe/Cargo.lock
+          labels: |
+            dependencies
