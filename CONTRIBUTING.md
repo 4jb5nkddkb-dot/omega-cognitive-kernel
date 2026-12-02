@@ -22,6 +22,19 @@ rustup update stable
 rustup component add rustfmt clippy
 ```
 
+Enable the repository-managed pre-push hook so every non-deletion push checks
+the crate metadata, dependencies, package inclusion, and README against
+crates.io before Git contacts the remote:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+The hook is intentionally read-only. Use `git push --no-verify` only when the
+check is unavailable or a release-specific exception has been reviewed; for a
+temporary explicit bypass without disabling Git verification globally, set
+`OMEGA_SKIP_CRATES_RELEASE_CHECK=1` for that push.
+
 For Python binding work, create an isolated environment and install the local build/test tools:
 
 ```bash

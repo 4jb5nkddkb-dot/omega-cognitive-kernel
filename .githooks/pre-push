@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Run the crates.io release check before every non-deletion push.
+# Enable this repository-managed hook with:
+#   git config core.hooksPath .githooks
+
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT"
+
+# A pre-push hook receives one line per ref on stdin:
+# <local ref> <local oid> <remote ref> <remote oid>
+# Do not run validation for delete-only pushes.
+should_check=false
+while read -r _local_ref local_oid _remote_ref _remote_oid; do
+  if [[ "$local_oid" != "0000000000000000000000000000000000000000" ]]; then
+    should_check=true
+  fi
+done
+
+if [[ "$should_check" != true ]]; then
+  exit 0
+fi
+
+if [[ "${OMEGA_SKIP_CRATES_RELEASE_CHECK:-}" == "1" ]]; then
+  echo "warning: skipping crates.io release check because OMEGA_SKIP_CRATES_RELEASE_CHECK=1" >&2
+  exit 0
+fi
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "error: python3 is required for scripts/check-crates-release.py" >&2
+  exit 1
+fi
+
+version="$(python3 - <<'PY'
+from pathlib import Path
+import tomllib
+
+with (Path("Cargo.toml")).open("rb") as handle:
+    print(tomllib.load(handle)["package"]["version"])
+PY
+)"
+
+echo "Running crates.io release check for omega-cognitive-kernel ${version}..." >&2
+python3 scripts/check-crates-release.py --version "$version"
