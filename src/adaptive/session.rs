@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 use crate::adaptive::state::AdaptiveStateMachine;
 use crate::adaptive::types::{
     AdaptiveConfig, AdaptiveError, AdaptiveMode, ExecutionReceipt, FeedbackReceipt,
-    FeedbackRequest, PolicySnapshot, ProposalRequest, ProposalResponse, RecoveryRecommendation,
+    FeedbackRequest, ParameterBound, PolicySnapshot, ProposalRequest, ProposalResponse,
+    RecoveryRecommendation,
 };
 use crate::error::{OmegaError, Result};
 use crate::persist::{KernelSnapshot, StateStore, CURRENT_SCHEMA_VERSION};
@@ -188,6 +189,26 @@ impl DurableAdaptiveSession {
         recovery_params: BTreeMap<String, f64>,
     ) -> core::result::Result<RecoveryRecommendation, AdaptiveSessionError> {
         Ok(self.machine.recommend_recovery(recovery_params)?)
+    }
+
+    /// Configures and durably persists per-parameter safety bounds (`min`, `max`, `max_step_delta`).
+    pub fn set_parameter_bounds(
+        &mut self,
+        bounds: BTreeMap<String, ParameterBound>,
+    ) -> core::result::Result<(), AdaptiveSessionError> {
+        let mut next = self.machine.clone();
+        next.set_parameter_bounds(bounds)?;
+        self.commit_machine(next)
+    }
+
+    /// Returns the currently configured per-parameter safety bounds.
+    pub fn parameter_bounds(&self) -> &BTreeMap<String, ParameterBound> {
+        self.machine.parameter_bounds()
+    }
+
+    /// Renders Adaptive Kernel Protocol v1 operational metrics in Prometheus text exposition format.
+    pub fn to_prometheus_text(&self) -> String {
+        self.machine.to_prometheus_text()
     }
 
     fn commit_machine(

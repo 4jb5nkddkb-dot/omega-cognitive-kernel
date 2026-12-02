@@ -4,8 +4,9 @@ use alloc::string::String;
 use crate::adaptive::types::{
     AdaptiveConfig, AdaptiveError, AdaptiveMode, AdaptivePersistedState, ExecutionReceipt,
     FeedbackOutcome, FeedbackReceipt, FeedbackRequest, JournalRecoveryAction, JournalRecoveryInput,
-    PersistedFeedbackRecord, PersistedProposalRecord, PersistedRequestRecord, PolicySnapshot,
-    ProposalDecision, ProposalRequest, ProposalResponse, ProposalState, RecoveryRecommendation,
+    ParameterBound, PersistedFeedbackRecord, PersistedProposalRecord, PersistedRequestRecord,
+    PolicySnapshot, ProposalDecision, ProposalRequest, ProposalResponse, ProposalState,
+    RecoveryRecommendation,
 };
 
 #[derive(Debug, Clone)]
@@ -51,6 +52,7 @@ pub struct AdaptiveStateMachine {
     requests: BTreeMap<String, StoredRequest>,
     feedbacks: BTreeMap<String, StoredFeedback>,
     expired_tombstones: BTreeSet<String>,
+    parameter_bounds: BTreeMap<String, ParameterBound>,
 }
 
 impl AdaptiveStateMachine {
@@ -78,6 +80,7 @@ impl AdaptiveStateMachine {
             requests: BTreeMap::new(),
             feedbacks: BTreeMap::new(),
             expired_tombstones: BTreeSet::new(),
+            parameter_bounds: BTreeMap::new(),
         })
     }
 
@@ -166,6 +169,7 @@ impl AdaptiveStateMachine {
                 })
                 .collect(),
             expired_tombstones: self.expired_tombstones.clone(),
+            parameter_bounds: self.parameter_bounds.clone(),
         }
     }
 
@@ -241,6 +245,7 @@ impl AdaptiveStateMachine {
                 })
                 .collect(),
             expired_tombstones: state.expired_tombstones,
+            parameter_bounds: state.parameter_bounds,
         })
     }
 
@@ -320,6 +325,14 @@ impl AdaptiveStateMachine {
         if let Some(params) = &req.candidate_params {
             if params.values().any(|v| !v.is_finite()) {
                 return Err(AdaptiveError::NonFiniteInput);
+            }
+            for (name, &val) in params {
+                if let Some(bound) = self.parameter_bounds.get(name) {
+                    let cur = self.confirmed_policy.params.get(name).copied();
+                    if !bound.allows(cur, val) {
+                        return Err(AdaptiveError::ParameterOutOfBounds);
+                    }
+                }
             }
         }
 
@@ -536,6 +549,116 @@ impl AdaptiveStateMachine {
             recovery_params,
             next_candidate_version: self.next_candidate_version,
         })
+    }
+
+    /// Sets hard safety bounds (`min`, `max`, optional `max_step_delta`) enforced on future proposals.
+    pub fn set_parameter_bounds(
+        &mut self,
+        bounds: BTreeMap<String, ParameterBound>,
+    ) -> Result<(), AdaptiveError> {
+        for bound in bounds.values() {
+            ParameterBound::new(bound.min, bound.max, bound.max_step_delta)?;
+        }
+        self.parameter_bounds = bounds;
+        Ok(())
+    }
+
+    /// Returns the currently configured per-parameter safety bounds.
+    pub fn parameter_bounds(&self) -> &BTreeMap<String, ParameterBound> {
+        &self.parameter_bounds
+    }
+
+    /// Renders Adaptive Kernel Protocol v1 operational metrics in Prometheus text exposition format.
+    pub fn to_prometheus_text(&self) -> String {
+        use core::fmt::Write;
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "# HELP omega_adaptive_confirmed_version Confirmed adaptive policy snapshot version"
+        );
+        let _ = writeln!(out, "# TYPE omega_adaptive_confirmed_version gauge");
+        let _ = writeln!(
+            out,
+            "omega_adaptive_confirmed_version {}",
+            self.confirmed_policy.version
+        );
+        let _ = writeln!(
+            out,
+            "# HELP omega_adaptive_revision Monotonic adaptive state machine revision"
+        );
+        let _ = writeln!(out, "# TYPE omega_adaptive_revision counter");
+        let _ = writeln!(out, "omega_adaptive_revision {}", self.revision);
+        let _ = writeln!(
+            out,
+            "# HELP omega_adaptive_active_permission_granted Whether active adaptation permission is granted (1=yes, 0=no)"
+        );
+        let _ = writeln!(out, "# TYPE omega_adaptive_active_permission_granted gauge");
+        let _ = writeln!(
+            out,
+            "omega_adaptive_active_permission_granted {}",
+            if self.active_permission_granted { 1 } else { 0 }
+        );
+        let _ = writeln!(
+            out,
+            "# HELP omega_adaptive_reconciliation_required Whether manual reconciliation is required before new active proposals (1=yes, 0=no)"
+        );
+        let _ = writeln!(out, "# TYPE omega_adaptive_reconciliation_required gauge");
+        let _ = writeln!(
+            out,
+            "omega_adaptive_reconciliation_required {}",
+            if self.reconciliation_required { 1 } else { 0 }
+        );
+        let _ = writeln!(
+            out,
+            "# HELP omega_adaptive_learning_updates_total Total settled learning feedback updates"
+        );
+        let _ = writeln!(out, "# TYPE omega_adaptive_learning_updates_total counter");
+        let _ = writeln!(
+            out,
+            "omega_adaptive_learning_updates_total {}",
+            self.learning_updates
+        );
+        let _ = writeln!(
+            out,
+            "# HELP omega_adaptive_retained_records Number of retained adaptive protocol records by kind"
+        );
+        let _ = writeln!(out, "# TYPE omega_adaptive_retained_records gauge");
+        let _ = writeln!(
+            out,
+            "omega_adaptive_retained_records{{kind=\"proposals\"}} {}",
+            self.proposals.len()
+        );
+        let _ = writeln!(
+            out,
+            "omega_adaptive_retained_records{{kind=\"requests\"}} {}",
+            self.requests.len()
+        );
+        let _ = writeln!(
+            out,
+            "omega_adaptive_retained_records{{kind=\"feedbacks\"}} {}",
+            self.feedbacks.len()
+        );
+        let _ = writeln!(
+            out,
+            "omega_adaptive_retained_records{{kind=\"expired_tombstones\"}} {}",
+            self.expired_tombstones.len()
+        );
+        if !self.confirmed_policy.params.is_empty() {
+            let _ = writeln!(
+                out,
+                "# HELP omega_adaptive_param Current confirmed adaptive policy parameter value"
+            );
+            let _ = writeln!(out, "# TYPE omega_adaptive_param gauge");
+            for (name, &val) in &self.confirmed_policy.params {
+                let escaped = name
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', "\\n");
+                let finite = if val.is_finite() { val } else { 0.0 };
+                let _ = writeln!(out, "omega_adaptive_param{{name=\"{escaped}\"}} {finite}");
+            }
+        }
+        out
     }
 
     fn prune_proposals_to_limit(&mut self) {

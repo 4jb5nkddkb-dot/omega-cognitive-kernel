@@ -1,6 +1,6 @@
 use omega_cognitive_kernel::adaptive::{
     AdaptiveConfig, AdaptiveMode, AdaptiveSessionError, DurableAdaptiveSession, ExecutionReceipt,
-    FeedbackOutcome, FeedbackRequest, PolicySnapshot, ProposalDecision, ProposalRequest,
+    FeedbackOutcome, FeedbackRequest, ParameterBound, PolicySnapshot, ProposalDecision, ProposalRequest,
 };
 use omega_cognitive_kernel::persist::{FileStateStore, MemoryStateStore, StateStore};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -14,6 +14,26 @@ fn map_session_err(err: AdaptiveSessionError) -> PyErr {
         AdaptiveSessionError::Storage(msg) => PyRuntimeError::new_err(msg),
         other => PyRuntimeError::new_err(other.to_string()),
     }
+}
+
+
+fn parse_bounds_map(
+    raw: BTreeMap<String, BTreeMap<String, f64>>,
+) -> PyResult<BTreeMap<String, ParameterBound>> {
+    let mut out = BTreeMap::new();
+    for (name, spec) in raw {
+        let min = spec.get("min").copied().ok_or_else(|| {
+            PyValueError::new_err(format!("bound for '{name}' is missing required key 'min'"))
+        })?;
+        let max = spec.get("max").copied().ok_or_else(|| {
+            PyValueError::new_err(format!("bound for '{name}' is missing required key 'max'"))
+        })?;
+        let max_step_delta = spec.get("max_step_delta").copied();
+        let bound = ParameterBound::new(min, max, max_step_delta)
+            .map_err(|e| PyValueError::new_err(format!("{e:?}: {e}")))?;
+        out.insert(name, bound);
+    }
+    Ok(out)
 }
 
 fn parse_mode(mode: &str) -> PyResult<AdaptiveMode> {
@@ -202,6 +222,22 @@ impl AdaptiveSession {
     /// Returns the active persisted snapshot schema version (currently `7`).
     pub fn schema_version(&self) -> u32 {
         self.inner.schema_version()
+    }
+
+    /// Sets hard safety bounds (`{"param": {"min": ..., "max": ..., "max_step_delta": ...}}`).
+    pub fn set_parameter_bounds(
+        &mut self,
+        bounds: BTreeMap<String, BTreeMap<String, f64>>,
+    ) -> PyResult<()> {
+        let parsed = parse_bounds_map(bounds)?;
+        self.inner
+            .set_parameter_bounds(parsed)
+            .map_err(map_session_err)
+    }
+
+    /// Exports Adaptive Kernel Protocol v1 operational metrics in Prometheus text format.
+    pub fn to_prometheus_text(&self) -> String {
+        self.inner.to_prometheus_text()
     }
 
     /// Context manager entry returning self.
@@ -537,6 +573,19 @@ impl AdaptiveGuard {
         let value =
             serde_json::to_value(&rec).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         json_value_to_py(py, &value)
+    }
+
+    /// Configures hard safety bounds (`{"param": {"min": ..., "max": ..., "max_step_delta": ...}}`).
+    pub fn set_bounds(&mut self, bounds: BTreeMap<String, BTreeMap<String, f64>>) -> PyResult<()> {
+        let parsed = parse_bounds_map(bounds)?;
+        self.inner
+            .set_parameter_bounds(parsed)
+            .map_err(map_session_err)
+    }
+
+    /// Exports Adaptive Kernel Protocol v1 operational metrics in Prometheus text format.
+    pub fn to_prometheus_text(&self) -> String {
+        self.inner.to_prometheus_text()
     }
 
     /// Returns a summary dictionary of guard mode, counters, and current/baseline parameters.
