@@ -337,3 +337,93 @@ fn cli_adaptive_eval_json_succeeds() {
     assert_eq!(report["protocol"], "adaptive-v1-phase3-gateway-eval");
     assert_eq!(report["overall_passed"], true);
 }
+
+#[test]
+fn adaptive_status_and_recover_cli_inspect_persisted_session() {
+    use omega_cognitive_kernel::adaptive::{
+        AdaptiveConfig, AdaptiveMode, DurableAdaptiveSession, ExecutionReceipt, PolicySnapshot,
+        ProposalRequest,
+    };
+    use omega_cognitive_kernel::persist::FileStateStore;
+    use std::collections::BTreeMap;
+
+    let tmp = std::env::temp_dir().join(format!(
+        "omega-cli-adaptive-ops-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp).expect("temp dir");
+    let state_path = tmp.join("adaptive.json");
+
+    let baseline = BTreeMap::from([("max_concurrency".to_string(), 4.0)]);
+    let candidate = BTreeMap::from([("max_concurrency".to_string(), 2.0)]);
+    let mut sess = DurableAdaptiveSession::open_active(
+        Box::new(FileStateStore::new(state_path.clone())),
+        AdaptiveConfig::default(),
+        PolicySnapshot::new(0, baseline).expect("baseline"),
+    )
+    .expect("open active");
+    let resp = sess
+        .propose(ProposalRequest {
+            request_id: "cli-req-1".to_string(),
+            proposal_id: "cli-prop-1".to_string(),
+            request_digest: "cli-digest-1".to_string(),
+            requested_mode: AdaptiveMode::Active,
+            candidate_params: Some(candidate.clone()),
+        })
+        .expect("propose");
+    sess.acknowledge_applied(ExecutionReceipt {
+        proposal_id: resp.proposal_id.expect("proposal_id"),
+        execution_id: "cli-exec-1".to_string(),
+        applied_params: candidate,
+    })
+    .expect("ack");
+
+    let status_out = std::process::Command::new(env!("CARGO_BIN_EXE_omega-kernel"))
+        .args([
+            "--state",
+            state_path.to_str().expect("utf8 path"),
+            "adaptive-status",
+            "--json",
+        ])
+        .output()
+        .expect("run adaptive-status");
+    assert!(
+        status_out.status.success(),
+        "adaptive-status failed: {}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status_out.stdout).expect("valid status json");
+    assert_eq!(status_json["has_adaptive_state"], true);
+    assert_eq!(status_json["confirmed_policy"]["version"], 1);
+    assert_eq!(
+        status_json["confirmed_policy"]["params"]["max_concurrency"],
+        2.0
+    );
+
+    let recover_out = std::process::Command::new(env!("CARGO_BIN_EXE_omega-kernel"))
+        .args([
+            "--state",
+            state_path.to_str().expect("utf8 path"),
+            "adaptive-recover",
+            "--params-json",
+            r#"{"max_concurrency":4.0}"#,
+            "--json",
+        ])
+        .output()
+        .expect("run adaptive-recover");
+    assert!(
+        recover_out.status.success(),
+        "adaptive-recover failed: {}",
+        String::from_utf8_lossy(&recover_out.stderr)
+    );
+    let rec_json: serde_json::Value =
+        serde_json::from_slice(&recover_out.stdout).expect("valid recover json");
+    assert_eq!(rec_json["next_candidate_version"], 2);
+    assert_eq!(rec_json["recovery_params"]["max_concurrency"], 4.0);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
