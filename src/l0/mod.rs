@@ -1,6 +1,8 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+/// Deterministic error attribution (`Sensor`/`Model`/`Input`) and `Shan`/`NotShan` streak tracker.
+pub mod attribution;
 pub mod bandit_decision;
 /// Decision-maker traits and policies for selecting actions.
 pub mod decision;
@@ -27,6 +29,10 @@ pub use observer::{
 #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
 pub use executor::{AsyncExecutor, AsyncExecutorAdapter, AsyncLoggingExecutor};
 
+pub use attribution::{
+    AttributionSnapshot, AttributionTracker, AttributionTrackerConfig, ErrorAttribution,
+    HealthRegime,
+};
 pub use gate::{L0GateConfig, L0GateDecision};
 pub use hybrid_predictor::{HybridWorldModel, HybridWorldPredictor, TinyAttentionPredictor};
 
