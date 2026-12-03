@@ -802,8 +802,8 @@ fn main() -> anyhow::Result<()> {
             mode,
             baseline_json,
             bounds_json,
+            state_dir,
         } => {
-            let store = open_state_store(&cli)?;
             let baseline: std::collections::BTreeMap<String, f64> =
                 serde_json::from_str(baseline_json)?;
             let bounds: Option<
@@ -815,7 +815,18 @@ fn main() -> anyhow::Result<()> {
                 Some(raw) => Some(serde_json::from_str(raw)?),
                 None => None,
             };
-            let mut server = cli::mcp::NativeMcpServer::open(store, mode, baseline, bounds)?;
+            let mut server = match state_dir {
+                Some(dir) => cli::mcp::NativeMcpServer::open_scoped(
+                    Some(dir.clone()),
+                    mode,
+                    baseline,
+                    bounds,
+                )?,
+                None => {
+                    let store = open_state_store(&cli)?;
+                    cli::mcp::NativeMcpServer::open(store, mode, baseline, bounds)?
+                }
+            };
             let stdin = std::io::stdin();
             let stdout = std::io::stdout();
             server.serve_stdio(stdin.lock(), stdout.lock())?;

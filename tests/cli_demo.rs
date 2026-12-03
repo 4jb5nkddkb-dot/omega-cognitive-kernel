@@ -495,7 +495,7 @@ fn native_mcp_serve_handles_jsonrpc_bounds_and_metrics_over_stdio() {
             .as_array()
             .expect("tools")
             .len(),
-        5
+        7
     );
     // Out-of-bounds proposal rejected with JSON-RPC error
     assert!(responses[2]["error"]["message"]
@@ -595,6 +595,103 @@ fn native_mcp_serve_supports_optional_clamp_on_propose() {
     .expect("p2 json");
     assert_eq!(p2["applied"], true);
     assert_eq!(p2["params"]["max_concurrency"], 8.0);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn native_mcp_serve_supports_multi_route_scoped_state_dir() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "omega-cli-mcp-scoped-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp).expect("temp dir");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_omega-kernel"))
+        .args([
+            "mcp-serve",
+            "--state-dir",
+            tmp.to_str().expect("utf8 path"),
+            "--mode",
+            "shadow",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawn omega-kernel mcp-serve --state-dir");
+
+    {
+        let stdin = child.stdin.as_mut().expect("stdin");
+        let requests = [
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"omega_guard_register_scope","arguments":{"scope":"openai","mode":"active","baseline_params":{"max_concurrency":4.0},"bounds":{"max_concurrency":{"min":1.0,"max":8.0,"max_step_delta":2.0}}}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"omega_guard_register_scope","arguments":{"scope":"github_api","mode":"shadow","baseline_params":{"max_concurrency":6.0}}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"omega_guard_propose","arguments":{"scope":"openai","candidate_params":{"max_concurrency":99.0},"clamp":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"omega_guard_record_outcome","arguments":{"scope":"openai","proposal_id":"guard-prop-1","reward":0.9}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"omega_guard_propose","arguments":{"scope":"github_api","candidate_params":{"max_concurrency":2.0}}}}"#,
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"omega_guard_scopes","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"omega_guard_metrics","arguments":{}}}"#,
+        ];
+        for line in requests {
+            writeln!(stdin, "{line}").expect("write jsonrpc");
+        }
+    }
+
+    let output = child.wait_with_output().expect("wait mcp-serve");
+    assert!(
+        output.status.success(),
+        "mcp-serve --state-dir failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("utf8 stdout");
+    let lines: Vec<serde_json::Value> = stdout
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("jsonrpc response"))
+        .collect();
+    assert_eq!(lines.len(), 7);
+
+    let prop_text = lines[2]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("propose text");
+    let prop_json: serde_json::Value = serde_json::from_str(prop_text).expect("propose json");
+    assert_eq!(prop_json["applied"], true);
+    assert_eq!(prop_json["params"]["max_concurrency"], 6.0);
+
+    let gh_text = lines[4]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("gh propose text");
+    let gh_json: serde_json::Value = serde_json::from_str(gh_text).expect("gh propose json");
+    assert_eq!(gh_json["applied"], false);
+    assert_eq!(gh_json["params"]["max_concurrency"], 6.0);
+
+    let scopes_text = lines[5]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("scopes text");
+    let scopes_json: serde_json::Value = serde_json::from_str(scopes_text).expect("scopes json");
+    assert_eq!(
+        scopes_json["scopes"],
+        serde_json::json!(["github_api", "openai"])
+    );
+
+    let metrics_text = lines[6]["result"]["content"][0]["text"]
+        .as_str()
+        .expect("metrics text");
+    assert!(
+        metrics_text.contains(r#"omega_adaptive_param{scope="openai",name="max_concurrency"} 6"#)
+    );
+    assert!(metrics_text
+        .contains(r#"omega_adaptive_param{scope="github_api",name="max_concurrency"} 6"#));
+    assert_eq!(
+        metrics_text
+            .matches("# TYPE omega_adaptive_confirmed_version gauge")
+            .count(),
+        1
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
