@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-03
+
+### Added
+- Sink `ScopedAdaptiveGuard` into Rust core (`src/adaptive/scoped.rs`) with `BTreeMap`-ordered per-scope isolation, safe scope filename sanitization (`safe_scope_filename`) with fail-closed filename collision detection, and deduplicated `scope="..."` Prometheus exposition (`aggregate_prometheus_text`), and re-export `AdaptiveGuard`, `ScopedAdaptiveGuard`, `GuardProposalResult`, and `GuardStats` at the crate root (`omega_cognitive_kernel::*`) (`#262`).
+- Expose native thread-safe `omega_cognitive_kernel_python.ScopedAdaptiveGuard` in PyO3 bindings (with `Arc<Mutex<CoreAdaptiveGuard>>`-backed `AdaptiveGuard` handles and PEP 561 `.pyi` stubs verified for Python syntax compilation) (`#262`).
+- Add optional `--state-dir <DIR>` multi-route mode to native `omega-kernel mcp-serve` backed by `ScopedAdaptiveGuard`, adding `omega_guard_register_scope`, `omega_guard_scopes`, optional `scope` parameters across all guard tools, and aggregated `scope="..."` Prometheus metrics while preserving full single-guard backward compatibility (`#264`).
+- Add repository `skills/code-review/` two-stage review playbook and wire Pre-PR self-review into `AGENTS.md` and `.github/pull_request_template.md` (`#263`).
+
+### Changed
+- Refactor `examples/python/scoped_adaptive_guard.py` and `examples/python/agent_tool_guard.py` to delegate directly to Rust-core-backed `ok.ScopedAdaptiveGuard` and natively thread-safe `ok.AdaptiveGuard` while preserving backward-compatible aliases (`#262`, `#264`).
+- Harden manylinux wheel CI with retry/backoff around `maturin` Docker image pulls (`#261`).
+
 ## [1.4.0] - 2026-12-02
 
 ### Added
