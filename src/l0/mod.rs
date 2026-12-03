@@ -6,6 +6,8 @@ pub mod bandit_decision;
 pub mod decision;
 /// Action-execution traits and synchronous or asynchronous adapters.
 pub mod executor;
+/// Two-stage stop-loss error and uncertainty gate (`Apply` / `Hold` / `Escalate`).
+pub mod gate;
 /// Predictors that combine model-based and lightweight learned dynamics.
 pub mod hybrid_predictor;
 /// Observation traits and adapters for files, directories, and HTTP sources.
@@ -25,6 +27,7 @@ pub use observer::{
 #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
 pub use executor::{AsyncExecutor, AsyncExecutorAdapter, AsyncLoggingExecutor};
 
+pub use gate::{L0GateConfig, L0GateDecision};
 pub use hybrid_predictor::{HybridWorldModel, HybridWorldPredictor, TinyAttentionPredictor};
 
 use crate::error::Result;
@@ -168,7 +171,32 @@ where
         intent: &Intent,
         constraints: &BTreeMap<String, f64>,
     ) -> Result<Trajectory> {
-        self.step_internal(intent, constraints, || Ok(()), || Ok(()), true)
+        self.step_internal(intent, constraints, || Ok(()), || Ok(()), true, None)
+    }
+
+    /// Performs one L0 step guarded by a two-stage [`L0GateConfig`] (`Apply` / `Hold` / `Escalate`).
+    ///
+    /// - **Pre-execute gate:** If prediction uncertainty breaches `max_apply_uncertainty` or
+    ///   `escalate_uncertainty` (or is non-finite), execution hooks, `executor.execute`, and
+    ///   `Learner::update` are all skipped.
+    /// - **Post-execute gate:** If computed `prediction_errors` breach `max_apply_error` or
+    ///   `escalate_error`, `Learner::update` is skipped so anomalous spikes do not pollute
+    ///   case memory or strategy weights.
+    pub fn step_with_gate(
+        &mut self,
+        intent: &Intent,
+        constraints: &BTreeMap<String, f64>,
+        gate: &L0GateConfig,
+        post_observe: bool,
+    ) -> Result<Trajectory> {
+        self.step_internal(
+            intent,
+            constraints,
+            || Ok(()),
+            || Ok(()),
+            post_observe,
+            Some(gate),
+        )
     }
 
     pub(crate) fn step_with_executor_hooks<Before, After>(
@@ -188,6 +216,7 @@ where
             before_executor,
             after_executor_success,
             false,
+            None,
         )
     }
 
@@ -198,6 +227,7 @@ where
         mut before_executor: Before,
         mut after_executor_success: After,
         post_observe: bool,
+        gate: Option<&L0GateConfig>,
     ) -> Result<Trajectory>
     where
         Before: FnMut() -> Result<()>,
@@ -209,16 +239,43 @@ where
         let actions = self
             .decision
             .decide(intent, &predictions, constraints, &mem_ctx)?;
-        before_executor()?;
-        let outcomes = self.executor.execute(&actions)?;
-        after_executor_success()?;
-        let post_observations = if post_observe {
-            self.observer.observe()?
+
+        let pre_decision = gate
+            .map(|cfg| cfg.evaluate_pre_execute(&predictions))
+            .unwrap_or(L0GateDecision::Apply);
+
+        let (outcomes, post_observations) = if pre_decision == L0GateDecision::Apply {
+            before_executor()?;
+            let out = self.executor.execute(&actions)?;
+            after_executor_success()?;
+            let post_obs = if post_observe {
+                self.observer.observe()?
+            } else {
+                Vec::new()
+            };
+            (out, post_obs)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
+
         let (errors, residual_summary) =
             self.compute_errors(&predictions, &actions, &outcomes, &post_observations);
+
+        let (final_decision, gate_stage) = if pre_decision != L0GateDecision::Apply {
+            (pre_decision, Some("pre_execute"))
+        } else if let Some(cfg) = gate {
+            let post_dec = cfg.evaluate_post_execute(&errors);
+            let stage = if post_dec != L0GateDecision::Apply {
+                Some("post_execute")
+            } else {
+                None
+            };
+            (post_dec, stage)
+        } else {
+            (L0GateDecision::Apply, None)
+        };
+
+        let learner_updated = final_decision == L0GateDecision::Apply;
 
         let mut meta = BTreeMap::new();
         meta.insert(
@@ -241,6 +298,16 @@ where
             );
             meta.insert("residual_source".into(), serde_json::json!(source));
         }
+        if gate.is_some() {
+            meta.insert(
+                "gate_decision".into(),
+                serde_json::json!(final_decision.as_str()),
+            );
+            meta.insert("learner_updated".into(), serde_json::json!(learner_updated));
+            if let Some(stage) = gate_stage {
+                meta.insert("gate_stage".into(), serde_json::json!(stage));
+            }
+        }
 
         let traj = Trajectory {
             observations,
@@ -251,8 +318,12 @@ where
             meta,
         };
 
-        // Learning path owned by Learner (update + idle strategy decay).
-        self.learner.update(&mut self.memory, &traj)?;
+        if learner_updated {
+            // Learning path owned by Learner (update + idle strategy decay).
+            self.learner.update(&mut self.memory, &traj)?;
+        } else if gate.is_some_and(|cfg| cfg.decay_on_hold) {
+            self.learner.decay_only(&mut self.memory);
+        }
         Ok(traj)
     }
 
@@ -540,5 +611,137 @@ mod tests {
         // 0.40 + (-0.02 for exploit) = 0.38
         assert!((traj.prediction_errors[0] - 0.38).abs() < 1e-9);
         assert!(!traj.meta.contains_key("residual_source"));
+    }
+
+    struct CountingExecutor {
+        calls: usize,
+        outcome: serde_json::Value,
+    }
+
+    impl Executor for CountingExecutor {
+        fn execute(&mut self, _actions: &[Action]) -> Result<Vec<serde_json::Value>> {
+            self.calls += 1;
+            Ok(vec![self.outcome.clone()])
+        }
+    }
+
+    #[test]
+    fn pre_execute_gate_holds_and_escalates_without_running_executor_or_learner() {
+        let mut l0 = L0WorldLayer {
+            observer: SequenceObserver {
+                readings: vec![serde_json::json!({"latency": 1.0})],
+                cursor: 0,
+            },
+            predictor: FixedPredictor {
+                expected: serde_json::json!({"latency": 1.0}),
+                uncertainty: 0.75,
+            },
+            decision: StaticDecision,
+            executor: CountingExecutor {
+                calls: 0,
+                outcome: serde_json::json!({"latency": 1.0}),
+            },
+            memory: MemoryFacade::new(),
+            learner: Learner::default(),
+        };
+        let intent = Intent {
+            goal: "guard high uncertainty".into(),
+            priority: 1.0,
+            bias_from_memory: BTreeMap::new(),
+        };
+        let gate = L0GateConfig {
+            max_apply_uncertainty: Some(0.50),
+            escalate_uncertainty: Some(0.90),
+            ..L0GateConfig::default()
+        };
+
+        let mut before_called = false;
+        let mut after_called = false;
+        let traj = l0
+            .step_internal(
+                &intent,
+                &BTreeMap::new(),
+                || {
+                    before_called = true;
+                    Ok(())
+                },
+                || {
+                    after_called = true;
+                    Ok(())
+                },
+                false,
+                Some(&gate),
+            )
+            .expect("gated hold step");
+
+        assert_eq!(l0.executor.calls, 0);
+        assert!(!before_called);
+        assert!(!after_called);
+        assert!(traj.outcomes.is_empty());
+        assert_eq!(traj.meta["gate_decision"], serde_json::json!("hold"));
+        assert_eq!(traj.meta["gate_stage"], serde_json::json!("pre_execute"));
+        assert_eq!(traj.meta["learner_updated"], serde_json::json!(false));
+        assert_eq!(l0.memory.cas.total_steps, 0);
+
+        // Escalate on non-finite uncertainty
+        l0.predictor.uncertainty = f64::NAN;
+        let esc = l0
+            .step_with_gate(&intent, &BTreeMap::new(), &gate, false)
+            .expect("escalate step");
+        assert_eq!(l0.executor.calls, 0);
+        assert_eq!(esc.meta["gate_decision"], serde_json::json!("escalate"));
+        assert_eq!(l0.memory.cas.total_steps, 0);
+    }
+
+    #[test]
+    fn post_execute_gate_skips_learner_when_real_residual_exceeds_threshold() {
+        let mut l0 = L0WorldLayer {
+            observer: SequenceObserver {
+                readings: vec![serde_json::json!({"latency": 1.0})],
+                cursor: 0,
+            },
+            predictor: FixedPredictor {
+                expected: serde_json::json!({"latency": 1.0}),
+                uncertainty: 0.10,
+            },
+            decision: StaticDecision,
+            executor: CountingExecutor {
+                calls: 0,
+                outcome: serde_json::json!({"latency": 15.0}), // high real residual
+            },
+            memory: MemoryFacade::new(),
+            learner: Learner::default(),
+        };
+        let intent = Intent {
+            goal: "stop-loss on error spike".into(),
+            priority: 1.0,
+            bias_from_memory: BTreeMap::new(),
+        };
+        let gate = L0GateConfig {
+            max_apply_uncertainty: Some(0.50),
+            max_apply_error: Some(0.40),
+            escalate_error: Some(0.95),
+            ..L0GateConfig::default()
+        };
+
+        let traj = l0
+            .step_with_gate(&intent, &BTreeMap::new(), &gate, false)
+            .expect("post-execute hold");
+
+        assert_eq!(l0.executor.calls, 1);
+        assert_eq!(traj.meta["gate_decision"], serde_json::json!("hold"));
+        assert_eq!(traj.meta["gate_stage"], serde_json::json!("post_execute"));
+        assert_eq!(traj.meta["learner_updated"], serde_json::json!(false));
+        assert_eq!(l0.memory.cas.total_steps, 0);
+
+        // When outcome matches prediction, Apply executes AND updates learner
+        l0.executor.outcome = serde_json::json!({"latency": 1.0});
+        let ok_traj = l0
+            .step_with_gate(&intent, &BTreeMap::new(), &gate, false)
+            .expect("apply step");
+        assert_eq!(l0.executor.calls, 2);
+        assert_eq!(ok_traj.meta["gate_decision"], serde_json::json!("apply"));
+        assert_eq!(ok_traj.meta["learner_updated"], serde_json::json!(true));
+        assert_eq!(l0.memory.cas.total_steps, 1);
     }
 }
