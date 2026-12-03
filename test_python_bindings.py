@@ -990,3 +990,12 @@ def test_native_scoped_adaptive_guard_lifecycle_and_restart(tmp_path):
     reloaded = ok.ScopedAdaptiveGuard(tmp_path)
     reloaded.register("openai", {"max_concurrency": 4.0}, mode="active")
     assert reloaded.params("openai") == {"max_concurrency": 6.0}
+
+    # Distinct scopes sanitizing to the same filename must fail closed in file-backed mode
+    reloaded.register("api/v1", {"max_concurrency": 4.0}, mode="shadow")
+    with pytest.raises(ValueError, match="collides"):
+        reloaded.register("api:v1", {"max_concurrency": 4.0}, mode="shadow")
+
+    # PEP 561 .pyi type stub must be syntactically valid Python
+    stub_path = Path(__file__).resolve().parent / "bindings" / "python" / "omega_cognitive_kernel_python.pyi"
+    compile(stub_path.read_text(encoding="utf-8"), str(stub_path), "exec")

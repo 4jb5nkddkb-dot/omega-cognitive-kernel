@@ -1,8 +1,7 @@
-from os import PathLike
-from typing import Any
 from __future__ import annotations
 
-from typing import TypeAlias
+from os import PathLike
+from typing import Any, TypeAlias
 
 
 class Kernel:

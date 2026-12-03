@@ -511,6 +511,22 @@ impl ScopedAdaptiveGuard {
             safe_scope_filename(&scope).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let parsed_mode = parse_mode(mode)?;
         let parsed_bounds = bounds.map(parse_bounds_map).transpose()?;
+        let mut map = self
+            .guards
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("scoped guard registry lock poisoned"))?;
+        if self.state_dir.is_some() {
+            for existing_scope in map.keys() {
+                if existing_scope != &scope
+                    && safe_scope_filename(existing_scope).ok().as_deref()
+                        == Some(filename.as_str())
+                {
+                    return Err(PyValueError::new_err(format!(
+                        "scope '{scope}' collides with existing scope '{existing_scope}' on state file '{filename}'"
+                    )));
+                }
+            }
+        }
         let store: Box<dyn StateStore> = match self.state_dir {
             Some(ref dir) => Box::new(FileStateStore::new(dir.join(filename))),
             None => Box::new(MemoryStateStore::new()),
@@ -518,10 +534,6 @@ impl ScopedAdaptiveGuard {
         let core = CoreAdaptiveGuard::open(store, parsed_mode, baseline, parsed_bounds)
             .map_err(map_session_err)?;
         let handle = Arc::new(Mutex::new(core));
-        let mut map = self
-            .guards
-            .lock()
-            .map_err(|_| PyRuntimeError::new_err("scoped guard registry lock poisoned"))?;
         map.insert(scope, Arc::clone(&handle));
         Ok(AdaptiveGuard { inner: handle })
     }
@@ -688,7 +700,7 @@ impl ScopedAdaptiveGuard {
         Ok(aggregate_prometheus_text(
             rendered
                 .iter()
-                .map(|(scope, text)| (scope.as_str(), text.clone())),
+                .map(|(scope, text)| (scope.as_str(), text.as_str())),
         ))
     }
 

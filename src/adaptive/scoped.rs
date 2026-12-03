@@ -50,15 +50,15 @@ fn escape_prom_label(value: &str) -> String {
 
 /// Aggregates Prometheus text exposition across multiple scopes, deduplicating
 /// `# HELP` / `# TYPE` header lines and injecting `scope="<escaped>"` on each sample.
-pub fn aggregate_prometheus_text<'a>(
-    entries: impl IntoIterator<Item = (&'a str, String)>,
+pub fn aggregate_prometheus_text<'a, S: AsRef<str>>(
+    entries: impl IntoIterator<Item = (&'a str, S)>,
 ) -> String {
     let mut emitted_headers = BTreeSet::new();
     let mut lines = Vec::new();
 
     for (scope, prom_text) in entries {
         let escaped_scope = escape_prom_label(scope);
-        for raw_line in prom_text.lines() {
+        for raw_line in prom_text.as_ref().lines() {
             if raw_line.is_empty() {
                 continue;
             }
@@ -135,6 +135,18 @@ impl ScopedAdaptiveGuard {
     ) -> Result<&mut AdaptiveGuard, AdaptiveSessionError> {
         let scope = scope.into();
         let filename = safe_scope_filename(&scope)?;
+        if self.state_dir.is_some() {
+            for existing_scope in self.guards.keys() {
+                if existing_scope != &scope
+                    && safe_scope_filename(existing_scope).ok().as_deref()
+                        == Some(filename.as_str())
+                {
+                    return Err(AdaptiveSessionError::Storage(format!(
+                        "scope '{scope}' collides with existing scope '{existing_scope}' on state file '{filename}'"
+                    )));
+                }
+            }
+        }
         let store: Box<dyn StateStore> = match self.state_dir {
             Some(ref dir) => Box::new(FileStateStore::new(dir.join(filename))),
             None => Box::new(MemoryStateStore::new()),
@@ -386,6 +398,40 @@ mod tests {
         assert!(mgr2
             .propose_and_apply("missing", None, None, false)
             .is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scoped_guard_rejects_sanitized_filename_collision_in_file_mode() {
+        let dir = std::env::temp_dir().join(format!(
+            "omega_scoped_collision_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        let mut mgr = ScopedAdaptiveGuard::new(Some(dir.clone())).expect("create scoped guard");
+        mgr.register(
+            "api/v1",
+            BTreeMap::from([("max_concurrency".to_string(), 4.0)]),
+            AdaptiveMode::Shadow,
+            None,
+        )
+        .expect("register api/v1");
+
+        let err = mgr
+            .register(
+                "api:v1",
+                BTreeMap::from([("max_concurrency".to_string(), 4.0)]),
+                AdaptiveMode::Shadow,
+                None,
+            )
+            .err()
+            .expect("distinct scope sanitizing to same filename must fail closed");
+        assert!(err.to_string().contains("collides"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
