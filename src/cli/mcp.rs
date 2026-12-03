@@ -1,8 +1,11 @@
-use omega_cognitive_kernel::adaptive::{AdaptiveGuard, AdaptiveMode, ParameterBound};
+use omega_cognitive_kernel::adaptive::{
+    AdaptiveGuard, AdaptiveMode, ParameterBound, ScopedAdaptiveGuard,
+};
 use omega_cognitive_kernel::persist::StateStore;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -18,9 +21,49 @@ fn parse_mode(mode: &str) -> anyhow::Result<AdaptiveMode> {
 fn tool_definitions() -> Value {
     json!([
         {
-            "name": "omega_guard_status",
-            "description": "Return current Adaptive Kernel Protocol v1 mode, confirmed policy, reconciliation status, and record counts.",
+            "name": "omega_guard_register_scope",
+            "description": "Register or reload an isolated AdaptiveGuard scope when running mcp-serve with --state-dir.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["keep", "shadow", "active"] },
+                    "baseline_params": {
+                        "type": "object",
+                        "additionalProperties": { "type": "number" }
+                    },
+                    "bounds": {
+                        "type": "object",
+                        "additionalProperties": {
+                            "type": "object",
+                            "properties": {
+                                "min": { "type": "number" },
+                                "max": { "type": "number" },
+                                "max_step_delta": { "type": "number" }
+                            },
+                            "required": ["min", "max"]
+                        }
+                    }
+                },
+                "required": ["scope"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "omega_guard_scopes",
+            "description": "List all registered AdaptiveGuard scopes in sorted order.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        },
+        {
+            "name": "omega_guard_status",
+            "description": "Return current Adaptive Kernel Protocol v1 mode, confirmed policy, reconciliation status, and record counts (optionally for a specific scope).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
         },
         {
             "name": "omega_guard_propose",
@@ -28,6 +71,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "scope": { "type": "string" },
                     "candidate_params": {
                         "type": "object",
                         "additionalProperties": { "type": "number" }
@@ -45,6 +89,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "scope": { "type": "string" },
                     "proposal_id": { "type": "string" },
                     "reward": { "type": "number" },
                     "error_delta": { "type": "number", "default": 0.0 },
@@ -61,6 +106,7 @@ fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "scope": { "type": "string" },
                     "recovery_params": {
                         "type": "object",
                         "additionalProperties": { "type": "number" }
@@ -71,14 +117,49 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "omega_guard_metrics",
-            "description": "Export Adaptive Kernel Protocol v1 operational metrics in Prometheus exposition text format.",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+            "description": "Export Adaptive Kernel Protocol v1 operational metrics in Prometheus exposition text format (aggregated with scope labels in --state-dir mode).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
         }
     ])
 }
 
+fn format_guard_status(guard: &AdaptiveGuard) -> anyhow::Result<String> {
+    let st = guard.session().machine().export_state();
+    Ok(serde_json::to_string(&json!({
+        "mode": st.mode,
+        "active_permission_granted": st.active_permission_granted,
+        "schema_version": guard.session().schema_version(),
+        "revision": st.revision,
+        "confirmed_policy": st.confirmed_policy,
+        "pending_active_proposal_id": st.pending_active_proposal_id,
+        "reconciliation_required": st.reconciliation_required,
+        "counts": {
+            "proposals": st.proposals.len(),
+            "requests": st.requests.len(),
+            "feedbacks": st.feedbacks.len(),
+            "expired_tombstones": st.expired_tombstones.len(),
+        }
+    }))?)
+}
+
+enum McpBackend {
+    Single(Box<AdaptiveGuard>),
+    Scoped {
+        manager: ScopedAdaptiveGuard,
+        default_mode: AdaptiveMode,
+        default_baseline: BTreeMap<String, f64>,
+        default_bounds: Option<BTreeMap<String, ParameterBound>>,
+    },
+}
+
 pub(crate) struct NativeMcpServer {
-    guard: AdaptiveGuard,
+    backend: McpBackend,
 }
 
 impl NativeMcpServer {
@@ -90,7 +171,88 @@ impl NativeMcpServer {
     ) -> anyhow::Result<Self> {
         let mode = parse_mode(mode_str)?;
         let guard = AdaptiveGuard::open(store, mode, baseline, bounds)?;
-        Ok(Self { guard })
+        Ok(Self {
+            backend: McpBackend::Single(Box::new(guard)),
+        })
+    }
+
+    pub(crate) fn open_scoped(
+        state_dir: Option<PathBuf>,
+        mode_str: &str,
+        baseline: BTreeMap<String, f64>,
+        bounds: Option<BTreeMap<String, ParameterBound>>,
+    ) -> anyhow::Result<Self> {
+        let default_mode = parse_mode(mode_str)?;
+        let manager = ScopedAdaptiveGuard::new(state_dir)?;
+        Ok(Self {
+            backend: McpBackend::Scoped {
+                manager,
+                default_mode,
+                default_baseline: baseline,
+                default_bounds: bounds,
+            },
+        })
+    }
+
+    fn resolve_guard(&self, scope: Option<&str>) -> anyhow::Result<&AdaptiveGuard> {
+        match &self.backend {
+            McpBackend::Single(guard) => {
+                if let Some(name) = scope {
+                    anyhow::bail!(
+                        "scope '{name}' requested in single-guard mode; start mcp-serve with --state-dir for multi-route scopes"
+                    );
+                }
+                Ok(guard)
+            }
+            McpBackend::Scoped { manager, .. } => {
+                let target = scope.unwrap_or("default");
+                manager.guard(target).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "unregistered guard scope '{target}'; call omega_guard_register_scope first"
+                    )
+                })
+            }
+        }
+    }
+
+    fn resolve_guard_mut(
+        &mut self,
+        scope: Option<&str>,
+        auto_register_default: bool,
+    ) -> anyhow::Result<&mut AdaptiveGuard> {
+        match &mut self.backend {
+            McpBackend::Single(guard) => {
+                if let Some(name) = scope {
+                    anyhow::bail!(
+                        "scope '{name}' requested in single-guard mode; start mcp-serve with --state-dir for multi-route scopes"
+                    );
+                }
+                Ok(guard)
+            }
+            McpBackend::Scoped {
+                manager,
+                default_mode,
+                default_baseline,
+                default_bounds,
+            } => {
+                let target = scope.unwrap_or("default");
+                if auto_register_default && scope.is_none() && manager.guard(target).is_none() {
+                    return manager
+                        .register(
+                            target,
+                            default_baseline.clone(),
+                            *default_mode,
+                            default_bounds.clone(),
+                        )
+                        .map_err(anyhow::Error::from);
+                }
+                manager.guard_mut(target).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "unregistered guard scope '{target}'; call omega_guard_register_scope first"
+                    )
+                })
+            }
+        }
     }
 
     pub(crate) fn handle_request(&mut self, req: &Value) -> Option<Value> {
@@ -142,25 +304,60 @@ impl NativeMcpServer {
     }
 
     fn call_tool(&mut self, name: &str, args: &Value) -> anyhow::Result<Value> {
+        let scope = args.get("scope").and_then(Value::as_str);
         let text = match name {
-            "omega_guard_status" => {
-                let st = self.guard.session().machine().export_state();
-                serde_json::to_string(&json!({
-                    "mode": st.mode,
-                    "active_permission_granted": st.active_permission_granted,
-                    "schema_version": self.guard.session().schema_version(),
-                    "revision": st.revision,
-                    "confirmed_policy": st.confirmed_policy,
-                    "pending_active_proposal_id": st.pending_active_proposal_id,
-                    "reconciliation_required": st.reconciliation_required,
-                    "counts": {
-                        "proposals": st.proposals.len(),
-                        "requests": st.requests.len(),
-                        "feedbacks": st.feedbacks.len(),
-                        "expired_tombstones": st.expired_tombstones.len(),
+            "omega_guard_register_scope" => {
+                let target = scope.ok_or_else(|| anyhow::anyhow!("missing scope"))?;
+                match &mut self.backend {
+                    McpBackend::Single(_) => {
+                        anyhow::bail!(
+                            "omega_guard_register_scope requires starting mcp-serve with --state-dir"
+                        );
                     }
-                }))?
+                    McpBackend::Scoped {
+                        manager,
+                        default_mode,
+                        default_baseline,
+                        default_bounds,
+                    } => {
+                        let mode = match args.get("mode").and_then(Value::as_str) {
+                            Some(raw) => parse_mode(raw)?,
+                            None => *default_mode,
+                        };
+                        let baseline: BTreeMap<String, f64> = match args.get("baseline_params") {
+                            Some(v) if !v.is_null() => serde_json::from_value(v.clone())?,
+                            _ => default_baseline.clone(),
+                        };
+                        let bounds: Option<BTreeMap<String, ParameterBound>> =
+                            match args.get("bounds") {
+                                Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone())?),
+                                _ => default_bounds.clone(),
+                            };
+                        let guard = manager.register(target, baseline, mode, bounds)?;
+                        serde_json::to_string(&json!({
+                            "scope": target,
+                            "stats": guard.stats(),
+                        }))?
+                    }
+                }
             }
+            "omega_guard_scopes" => {
+                let scopes = match &self.backend {
+                    McpBackend::Single(_) => vec!["default".to_string()],
+                    McpBackend::Scoped { manager, .. } => manager.scopes(),
+                };
+                serde_json::to_string(&json!({ "scopes": scopes }))?
+            }
+            "omega_guard_status" => match (&self.backend, scope) {
+                (McpBackend::Scoped { manager, .. }, None) => serde_json::to_string(&json!({
+                    "scopes": manager.scopes(),
+                    "guards": manager.all_stats(),
+                }))?,
+                _ => {
+                    let guard = self.resolve_guard(scope)?;
+                    format_guard_status(guard)?
+                }
+            },
             "omega_guard_propose" => {
                 let candidate: BTreeMap<String, f64> = serde_json::from_value(
                     args.get("candidate_params")
@@ -172,9 +369,8 @@ impl NativeMcpServer {
                     .and_then(Value::as_str)
                     .map(String::from);
                 let clamp = args.get("clamp").and_then(Value::as_bool).unwrap_or(false);
-                let res = self
-                    .guard
-                    .propose_and_apply(Some(candidate), digest, clamp)?;
+                let guard = self.resolve_guard_mut(scope, true)?;
+                let res = guard.propose_and_apply(Some(candidate), digest, clamp)?;
                 serde_json::to_string(&res)?
             }
             "omega_guard_record_outcome" => {
@@ -186,8 +382,9 @@ impl NativeMcpServer {
                     .get("unknown")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
+                let guard = self.resolve_guard_mut(scope, false)?;
                 let receipt = if unknown {
-                    self.guard.record_unknown(pid)?
+                    guard.record_unknown(pid)?
                 } else {
                     let reward = args
                         .get("reward")
@@ -201,8 +398,7 @@ impl NativeMcpServer {
                         .get("risk_delta")
                         .and_then(Value::as_f64)
                         .unwrap_or(0.0);
-                    self.guard
-                        .record_outcome(pid, reward, error_delta, risk_delta)?
+                    guard.record_outcome(pid, reward, error_delta, risk_delta)?
                 };
                 serde_json::to_string(&receipt)?
             }
@@ -211,10 +407,17 @@ impl NativeMcpServer {
                     Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone())?),
                     _ => None,
                 };
-                let rec = self.guard.recommend_recovery(target)?;
+                let guard = self.resolve_guard(scope)?;
+                let rec = guard.recommend_recovery(target)?;
                 serde_json::to_string(&rec)?
             }
-            "omega_guard_metrics" => self.guard.to_prometheus_text(),
+            "omega_guard_metrics" => match (&self.backend, scope) {
+                (McpBackend::Scoped { manager, .. }, None) => manager.to_prometheus_text(),
+                _ => {
+                    let guard = self.resolve_guard(scope)?;
+                    guard.to_prometheus_text()
+                }
+            },
             other => anyhow::bail!("Unknown tool: {other}"),
         };
 

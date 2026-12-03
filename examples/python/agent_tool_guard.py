@@ -1,11 +1,11 @@
 """Drop-in thread-safe & asyncio-friendly `@guarded_tool` decorator for Python agents.
 
-Wraps any synchronous or async Python tool function with a thread-safe
-`omega_cognitive_kernel_python.AdaptiveGuard`, automatically:
-  - Enforcing bounded concurrency (`threading.Semaphore` / `asyncio.Semaphore`)
+Wraps any synchronous or async Python tool function with a natively thread-safe
+`omega_cognitive_kernel_python.AdaptiveGuard` (or a scope handle returned by
+`ScopedAdaptiveGuard.register(...)`), automatically:
   - Tracking failures and proposing bounded tightening (`max_concurrency` down,
     `retry_backoff_ms` up) on errors
-  - Settling positive/negative outcomes via `record_outcome`
+  - Settling negative outcomes via `record_outcome`
 
 Usage:
     python3 examples/python/agent_tool_guard.py
@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
-import threading
 import time
 from typing import Any, Callable, TypeVar
 
@@ -24,61 +23,13 @@ import omega_cognitive_kernel_python as ok
 
 F = TypeVar("F", bound=Callable[..., Any])
 
-
-class ThreadSafeAdaptiveGuard:
-    """Thread-safe wrapper around `AdaptiveGuard` for concurrent & async Python apps."""
-
-    def __init__(self, guard: ok.AdaptiveGuard) -> None:
-        self._guard = guard
-        self._lock = threading.RLock()
-
-    @classmethod
-    def shadow(
-        cls, baseline: dict[str, float], state_path: str | None = None
-    ) -> ThreadSafeAdaptiveGuard:
-        return cls(ok.AdaptiveGuard.shadow(baseline, state_path=state_path))
-
-    @classmethod
-    def active(
-        cls, baseline: dict[str, float], state_path: str | None = None
-    ) -> ThreadSafeAdaptiveGuard:
-        return cls(ok.AdaptiveGuard.active(baseline, state_path=state_path))
-
-    def params(self) -> dict[str, float]:
-        with self._lock:
-            return self._guard.params()
-
-    def propose_and_apply(
-        self, candidate: dict[str, float], request_digest: str | None = None
-    ) -> dict[str, Any]:
-        with self._lock:
-            return self._guard.propose_and_apply(candidate, request_digest=request_digest)
-
-    def record_outcome(
-        self,
-        proposal_id: str,
-        reward: float,
-        error_delta: float = 0.0,
-        risk_delta: float = 0.0,
-    ) -> dict[str, Any]:
-        with self._lock:
-            return self._guard.record_outcome(
-                proposal_id, reward=reward, error_delta=error_delta, risk_delta=risk_delta
-            )
-
-    def recommend_recovery(
-        self, recovery_params: dict[str, float] | None = None
-    ) -> dict[str, Any]:
-        with self._lock:
-            return self._guard.recommend_recovery(recovery_params)
-
-    def stats(self) -> dict[str, Any]:
-        with self._lock:
-            return self._guard.stats()
+# `ok.AdaptiveGuard` is natively thread-safe in Rust (`Arc<Mutex<...>>`);
+# kept as a backward-compatible alias for callers importing `ThreadSafeAdaptiveGuard`.
+ThreadSafeAdaptiveGuard = ok.AdaptiveGuard
 
 
 def guarded_tool(
-    guard: ThreadSafeAdaptiveGuard,
+    guard: ok.AdaptiveGuard,
     *,
     min_concurrency: float = 1.0,
     max_backoff_ms: float = 200.0,
@@ -126,7 +77,7 @@ def guarded_tool(
 
 
 def main() -> None:
-    guard = ThreadSafeAdaptiveGuard.active({"max_concurrency": 4.0, "retry_backoff_ms": 40.0})
+    guard = ok.AdaptiveGuard.active({"max_concurrency": 4.0, "retry_backoff_ms": 40.0})
     calls = {"n": 0}
 
     @guarded_tool(guard)

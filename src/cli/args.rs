@@ -315,5 +315,8 @@ pub(crate) enum Commands {
         /// Optional per-parameter safety bounds JSON object ({"param":{"min":...,"max":...,"max_step_delta":...}}).
         #[arg(long)]
         bounds_json: Option<String>,
+        /// Optional directory for multi-route ScopedAdaptiveGuard persistence (one `<scope>.json` per scope).
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
     },
 }
