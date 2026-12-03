@@ -6,6 +6,8 @@
 //! defaults to [`AdaptiveMode::Keep`], and preserves all legacy `Kernel` and
 //! `ClosedLoopSession` APIs unchanged.
 
+/// Decoupled `no_std` + `alloc` bridge from L0 trajectories and attribution to [`AdaptiveStateMachine`].
+pub mod bridge;
 /// Stable `no_std` + `alloc` signal, experience, and domain contracts.
 pub mod contracts;
 /// Preregistered paired `Shadow` vs `Active` controlled evaluation harness.
@@ -27,6 +29,7 @@ pub mod state;
 /// Protocol contract types, requests, receipts, and error definitions.
 pub mod types;
 
+pub use bridge::{BridgeStepOutcome, L0AdaptiveBridge};
 pub use contracts::{Bridge, Experience, Memory, Signal, SignalHandler, Training};
 pub use eval::{
     run_adaptive_v1_preregistered_eval, AdaptiveEvalScenario, AdaptiveScenarioEvalResult,
