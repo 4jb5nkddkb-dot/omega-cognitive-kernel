@@ -1,13 +1,15 @@
+use omega_cognitive_kernel::adaptive::scoped::{aggregate_prometheus_text, safe_scope_filename};
 use omega_cognitive_kernel::adaptive::{
     AdaptiveConfig, AdaptiveError, AdaptiveGuard as CoreAdaptiveGuard, AdaptiveMode,
     AdaptiveSessionError, DurableAdaptiveSession, ExecutionReceipt, FeedbackOutcome,
     FeedbackRequest, ParameterBound, PolicySnapshot, ProposalRequest,
 };
 use omega_cognitive_kernel::persist::{FileStateStore, MemoryStateStore, StateStore};
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 fn map_session_err(err: AdaptiveSessionError) -> PyErr {
     match err {
@@ -275,13 +277,22 @@ fn map_guard_feedback_err(proposal_id: &str, err: AdaptiveSessionError) -> PyErr
     }
 }
 
-/// High-level, batteries-included Python guardrail wrapping `omega_cognitive_kernel::adaptive::AdaptiveGuard`.
+fn lock_guard<'a>(
+    guard: &'a Mutex<CoreAdaptiveGuard>,
+) -> PyResult<MutexGuard<'a, CoreAdaptiveGuard>> {
+    guard
+        .lock()
+        .map_err(|_| PyRuntimeError::new_err("adaptive guard lock poisoned"))
+}
+
+/// High-level, batteries-included, thread-safe Python guardrail wrapping
+/// `omega_cognitive_kernel::adaptive::AdaptiveGuard`.
 ///
 /// Eliminates manual `request_id`/`proposal_id`/`execution_id` bookkeeping and JSON parsing
 /// while preserving the full Adaptive Kernel Protocol v1 contract underneath.
 #[pyclass]
 pub struct AdaptiveGuard {
-    inner: CoreAdaptiveGuard,
+    inner: Arc<Mutex<CoreAdaptiveGuard>>,
 }
 
 #[pymethods]
@@ -297,7 +308,9 @@ impl AdaptiveGuard {
         let parsed_bounds = bounds.map(parse_bounds_map).transpose()?;
         let inner = CoreAdaptiveGuard::keep(make_store(state_path), baseline_params, parsed_bounds)
             .map_err(map_session_err)?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner: Arc::new(Mutex::new(inner)),
+        })
     }
 
     /// Opens a safe `Shadow` guard: logs proposals without mutating `params()`.
@@ -312,7 +325,9 @@ impl AdaptiveGuard {
         let inner =
             CoreAdaptiveGuard::shadow(make_store(state_path), baseline_params, parsed_bounds)
                 .map_err(map_session_err)?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner: Arc::new(Mutex::new(inner)),
+        })
     }
 
     /// Opens an explicit `Active` guard that applies and acknowledges bounded snapshots.
@@ -327,17 +342,21 @@ impl AdaptiveGuard {
         let inner =
             CoreAdaptiveGuard::active(make_store(state_path), baseline_params, parsed_bounds)
                 .map_err(map_session_err)?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner: Arc::new(Mutex::new(inner)),
+        })
     }
 
     /// Returns a copy of the current host parameters (`baseline` in `keep`/`shadow`).
-    pub fn params(&self) -> BTreeMap<String, f64> {
-        self.inner.params().clone()
+    pub fn params(&self) -> PyResult<BTreeMap<String, f64>> {
+        Ok(lock_guard(&self.inner)?.params().clone())
     }
 
     /// Clamps `params` against configured `ParameterBound`s relative to `self.params()`.
     pub fn clamp_params(&self, params: BTreeMap<String, f64>) -> PyResult<BTreeMap<String, f64>> {
-        self.inner.clamp_params(params).map_err(map_session_err)
+        lock_guard(&self.inner)?
+            .clamp_params(params)
+            .map_err(map_session_err)
     }
 
     /// Proposes a bounded parameter update; in `active` mode, applies and acknowledges it.
@@ -347,14 +366,13 @@ impl AdaptiveGuard {
     /// `candidate_snapshot`, and `confirmed_policy`.
     #[pyo3(signature = (candidate_params=None, request_digest=None, clamp=false))]
     pub fn propose_and_apply(
-        &mut self,
+        &self,
         py: Python<'_>,
         candidate_params: Option<BTreeMap<String, f64>>,
         request_digest: Option<String>,
         clamp: bool,
     ) -> PyResult<Py<PyAny>> {
-        let res = self
-            .inner
+        let res = lock_guard(&self.inner)?
             .propose_and_apply(candidate_params, request_digest, clamp)
             .map_err(map_session_err)?;
         let payload =
@@ -365,15 +383,14 @@ impl AdaptiveGuard {
     /// Records completed external outcome feedback for a previously applied proposal.
     #[pyo3(signature = (proposal_id, reward, error_delta=0.0, risk_delta=0.0))]
     pub fn record_outcome(
-        &mut self,
+        &self,
         py: Python<'_>,
         proposal_id: String,
         reward: f64,
         error_delta: f64,
         risk_delta: f64,
     ) -> PyResult<Py<PyAny>> {
-        let receipt = self
-            .inner
+        let receipt = lock_guard(&self.inner)?
             .record_outcome(&proposal_id, reward, error_delta, risk_delta)
             .map_err(|e| map_guard_feedback_err(&proposal_id, e))?;
         let value =
@@ -382,9 +399,8 @@ impl AdaptiveGuard {
     }
 
     /// Reports an unknown external execution outcome, entering `ReconciliationRequired`.
-    pub fn record_unknown(&mut self, py: Python<'_>, proposal_id: String) -> PyResult<Py<PyAny>> {
-        let receipt = self
-            .inner
+    pub fn record_unknown(&self, py: Python<'_>, proposal_id: String) -> PyResult<Py<PyAny>> {
+        let receipt = lock_guard(&self.inner)?
             .record_unknown(&proposal_id)
             .map_err(|e| map_guard_feedback_err(&proposal_id, e))?;
         let value =
@@ -399,8 +415,7 @@ impl AdaptiveGuard {
         py: Python<'_>,
         recovery_params: Option<BTreeMap<String, f64>>,
     ) -> PyResult<Py<PyAny>> {
-        let rec = self
-            .inner
+        let rec = lock_guard(&self.inner)?
             .recommend_recovery(recovery_params)
             .map_err(map_session_err)?;
         let value =
@@ -409,19 +424,21 @@ impl AdaptiveGuard {
     }
 
     /// Configures hard safety bounds (`{"param": {"min": ..., "max": ..., "max_step_delta": ...}}`).
-    pub fn set_bounds(&mut self, bounds: BTreeMap<String, BTreeMap<String, f64>>) -> PyResult<()> {
+    pub fn set_bounds(&self, bounds: BTreeMap<String, BTreeMap<String, f64>>) -> PyResult<()> {
         let parsed = parse_bounds_map(bounds)?;
-        self.inner.set_bounds(parsed).map_err(map_session_err)
+        lock_guard(&self.inner)?
+            .set_bounds(parsed)
+            .map_err(map_session_err)
     }
 
     /// Exports Adaptive Kernel Protocol v1 operational metrics in Prometheus text format.
-    pub fn to_prometheus_text(&self) -> String {
-        self.inner.to_prometheus_text()
+    pub fn to_prometheus_text(&self) -> PyResult<String> {
+        Ok(lock_guard(&self.inner)?.to_prometheus_text())
     }
 
     /// Returns a summary dictionary of guard mode, counters, and current/baseline parameters.
     pub fn stats(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let payload = serde_json::to_value(self.inner.stats())
+        let payload = serde_json::to_value(lock_guard(&self.inner)?.stats())
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         json_value_to_py(py, &payload)
     }
@@ -434,7 +451,268 @@ impl AdaptiveGuard {
     /// Context manager exit; does not suppress exceptions.
     #[pyo3(signature = (_exc_type=None, _exc_val=None, _exc_tb=None))]
     pub fn __exit__(
-        &mut self,
+        &self,
+        _exc_type: Option<Bound<'_, PyAny>>,
+        _exc_val: Option<Bound<'_, PyAny>>,
+        _exc_tb: Option<Bound<'_, PyAny>>,
+    ) -> bool {
+        false
+    }
+}
+
+/// Thread-safe multi-route namespace manager isolating one `AdaptiveGuard` per scope.
+///
+/// Backed by Rust core `omega_cognitive_kernel::adaptive::scoped` filename sanitization,
+/// per-scope `AdaptiveGuard` state machines, and aggregated Prometheus exposition.
+#[pyclass]
+pub struct ScopedAdaptiveGuard {
+    state_dir: Option<PathBuf>,
+    guards: Mutex<BTreeMap<String, Arc<Mutex<CoreAdaptiveGuard>>>>,
+}
+
+impl ScopedAdaptiveGuard {
+    fn get_scope_handle(&self, scope: &str) -> PyResult<Arc<Mutex<CoreAdaptiveGuard>>> {
+        let map = self
+            .guards
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("scoped guard registry lock poisoned"))?;
+        map.get(scope)
+            .cloned()
+            .ok_or_else(|| PyKeyError::new_err(format!("unregistered guard scope: '{scope}'")))
+    }
+}
+
+#[pymethods]
+impl ScopedAdaptiveGuard {
+    /// Creates a `ScopedAdaptiveGuard`, optionally persisting each scope in `state_dir`.
+    #[new]
+    #[pyo3(signature = (state_dir=None))]
+    pub fn new(state_dir: Option<PathBuf>) -> PyResult<Self> {
+        if let Some(ref dir) = state_dir {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| PyRuntimeError::new_err(format!("failed to create state_dir: {e}")))?;
+        }
+        Ok(Self {
+            state_dir,
+            guards: Mutex::new(BTreeMap::new()),
+        })
+    }
+
+    /// Creates or reloads an isolated `AdaptiveGuard` for `scope` and returns a live handle.
+    #[pyo3(signature = (scope, baseline, mode="shadow", bounds=None))]
+    pub fn register(
+        &self,
+        scope: String,
+        baseline: BTreeMap<String, f64>,
+        mode: &str,
+        bounds: Option<BTreeMap<String, BTreeMap<String, f64>>>,
+    ) -> PyResult<AdaptiveGuard> {
+        let filename =
+            safe_scope_filename(&scope).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let parsed_mode = parse_mode(mode)?;
+        let parsed_bounds = bounds.map(parse_bounds_map).transpose()?;
+        let mut map = self
+            .guards
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("scoped guard registry lock poisoned"))?;
+        if self.state_dir.is_some() {
+            for existing_scope in map.keys() {
+                if existing_scope != &scope
+                    && safe_scope_filename(existing_scope).ok().as_deref()
+                        == Some(filename.as_str())
+                {
+                    return Err(PyValueError::new_err(format!(
+                        "scope '{scope}' collides with existing scope '{existing_scope}' on state file '{filename}'"
+                    )));
+                }
+            }
+        }
+        let store: Box<dyn StateStore> = match self.state_dir {
+            Some(ref dir) => Box::new(FileStateStore::new(dir.join(filename))),
+            None => Box::new(MemoryStateStore::new()),
+        };
+        let core = CoreAdaptiveGuard::open(store, parsed_mode, baseline, parsed_bounds)
+            .map_err(map_session_err)?;
+        let handle = Arc::new(Mutex::new(core));
+        map.insert(scope, Arc::clone(&handle));
+        Ok(AdaptiveGuard { inner: handle })
+    }
+
+    /// Returns the live `AdaptiveGuard` handle registered under `scope` (raises `KeyError` if missing).
+    pub fn guard(&self, scope: &str) -> PyResult<AdaptiveGuard> {
+        let handle = self.get_scope_handle(scope)?;
+        Ok(AdaptiveGuard { inner: handle })
+    }
+
+    /// Removes `scope` from the manager, returning `True` if it was registered.
+    pub fn remove(&self, scope: &str) -> PyResult<bool> {
+        let mut map = self
+            .guards
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("scoped guard registry lock poisoned"))?;
+        Ok(map.remove(scope).is_some())
+    }
+
+    /// Returns all registered scope names in sorted order.
+    pub fn scopes(&self) -> PyResult<Vec<String>> {
+        let map = self
+            .guards
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("scoped guard registry lock poisoned"))?;
+        Ok(map.keys().cloned().collect())
+    }
+
+    /// Returns the current confirmed parameters for `scope`.
+    pub fn params(&self, scope: &str) -> PyResult<BTreeMap<String, f64>> {
+        let handle = self.get_scope_handle(scope)?;
+        let result = lock_guard(&handle)?.params().clone();
+        Ok(result)
+    }
+
+    /// Configures hard safety bounds for `scope`.
+    pub fn set_bounds(
+        &self,
+        scope: &str,
+        bounds: BTreeMap<String, BTreeMap<String, f64>>,
+    ) -> PyResult<()> {
+        let parsed = parse_bounds_map(bounds)?;
+        let handle = self.get_scope_handle(scope)?;
+        let mut guard = lock_guard(&handle)?;
+        guard.set_bounds(parsed).map_err(map_session_err)
+    }
+
+    /// Proposes (and in `active` mode applies) a parameter update for `scope`.
+    #[pyo3(signature = (scope, candidate_params=None, request_digest=None, clamp=false))]
+    pub fn propose_and_apply(
+        &self,
+        py: Python<'_>,
+        scope: &str,
+        candidate_params: Option<BTreeMap<String, f64>>,
+        request_digest: Option<String>,
+        clamp: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let handle = self.get_scope_handle(scope)?;
+        let res = lock_guard(&handle)?
+            .propose_and_apply(candidate_params, request_digest, clamp)
+            .map_err(map_session_err)?;
+        let payload =
+            serde_json::to_value(&res).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        json_value_to_py(py, &payload)
+    }
+
+    /// Records completed outcome feedback for a previously applied proposal in `scope`.
+    #[pyo3(signature = (scope, proposal_id, reward, error_delta=0.0, risk_delta=0.0))]
+    pub fn record_outcome(
+        &self,
+        py: Python<'_>,
+        scope: &str,
+        proposal_id: String,
+        reward: f64,
+        error_delta: f64,
+        risk_delta: f64,
+    ) -> PyResult<Py<PyAny>> {
+        let handle = self.get_scope_handle(scope)?;
+        let receipt = lock_guard(&handle)?
+            .record_outcome(&proposal_id, reward, error_delta, risk_delta)
+            .map_err(|e| map_guard_feedback_err(&proposal_id, e))?;
+        let value =
+            serde_json::to_value(&receipt).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Reports an unknown external execution outcome for `proposal_id` in `scope`.
+    pub fn record_unknown(
+        &self,
+        py: Python<'_>,
+        scope: &str,
+        proposal_id: String,
+    ) -> PyResult<Py<PyAny>> {
+        let handle = self.get_scope_handle(scope)?;
+        let receipt = lock_guard(&handle)?
+            .record_unknown(&proposal_id)
+            .map_err(|e| map_guard_feedback_err(&proposal_id, e))?;
+        let value =
+            serde_json::to_value(&receipt).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Produces a monotonic recovery recommendation for `scope`.
+    #[pyo3(signature = (scope, recovery_params=None))]
+    pub fn recommend_recovery(
+        &self,
+        py: Python<'_>,
+        scope: &str,
+        recovery_params: Option<BTreeMap<String, f64>>,
+    ) -> PyResult<Py<PyAny>> {
+        let handle = self.get_scope_handle(scope)?;
+        let rec = lock_guard(&handle)?
+            .recommend_recovery(recovery_params)
+            .map_err(map_session_err)?;
+        let value =
+            serde_json::to_value(&rec).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Returns the summary stats dictionary for `scope`.
+    pub fn stats(&self, py: Python<'_>, scope: &str) -> PyResult<Py<PyAny>> {
+        let handle = self.get_scope_handle(scope)?;
+        let payload = serde_json::to_value(lock_guard(&handle)?.stats())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        json_value_to_py(py, &payload)
+    }
+
+    /// Returns a mapping of every registered scope to its summary stats dictionary.
+    pub fn all_stats(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let entries: Vec<(String, Arc<Mutex<CoreAdaptiveGuard>>)> = {
+            let map = self
+                .guards
+                .lock()
+                .map_err(|_| PyRuntimeError::new_err("scoped guard registry lock poisoned"))?;
+            map.iter()
+                .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                .collect()
+        };
+        let mut stats_map = serde_json::Map::new();
+        for (scope, handle) in entries {
+            let stats_val = serde_json::to_value(lock_guard(&handle)?.stats())
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+            stats_map.insert(scope, stats_val);
+        }
+        json_value_to_py(py, &serde_json::Value::Object(stats_map))
+    }
+
+    /// Aggregates Prometheus exposition across all scopes with `scope="..."` labels.
+    pub fn to_prometheus_text(&self) -> PyResult<String> {
+        let entries: Vec<(String, Arc<Mutex<CoreAdaptiveGuard>>)> = {
+            let map = self
+                .guards
+                .lock()
+                .map_err(|_| PyRuntimeError::new_err("scoped guard registry lock poisoned"))?;
+            map.iter()
+                .map(|(k, v)| (k.clone(), Arc::clone(v)))
+                .collect()
+        };
+        let mut rendered = Vec::with_capacity(entries.len());
+        for (scope, handle) in entries {
+            let text = lock_guard(&handle)?.to_prometheus_text();
+            rendered.push((scope, text));
+        }
+        Ok(aggregate_prometheus_text(
+            rendered
+                .iter()
+                .map(|(scope, text)| (scope.as_str(), text.as_str())),
+        ))
+    }
+
+    /// Context manager entry returning self.
+    pub fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    /// Context manager exit; does not suppress exceptions.
+    #[pyo3(signature = (_exc_type=None, _exc_val=None, _exc_tb=None))]
+    pub fn __exit__(
+        &self,
         _exc_type: Option<Bound<'_, PyAny>>,
         _exc_val: Option<Bound<'_, PyAny>>,
         _exc_tb: Option<Bound<'_, PyAny>>,
