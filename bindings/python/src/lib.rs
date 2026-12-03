@@ -7,7 +7,7 @@ mod error;
 mod kernel;
 mod types;
 
-use adaptive::{AdaptiveGuard, AdaptiveSession};
+use adaptive::{AdaptiveGuard, AdaptiveSession, ScopedAdaptiveGuard};
 use audit::AuditLog;
 use checkpoint::CheckpointStore;
 use kernel::{ClosedLoopSession, Kernel};
@@ -20,6 +20,7 @@ fn omega_cognitive_kernel_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ClosedLoopSession>()?;
     m.add_class::<AdaptiveSession>()?;
     m.add_class::<AdaptiveGuard>()?;
+    m.add_class::<ScopedAdaptiveGuard>()?;
     m.add_class::<KernelMetricsSnapshot>()?;
     m.add_class::<AuditLog>()?;
     m.add_class::<CheckpointStore>()?;

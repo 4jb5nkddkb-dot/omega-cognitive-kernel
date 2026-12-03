@@ -950,3 +950,43 @@ def test_adaptive_guard_constructor_bounds_and_optional_clamp():
         )
         assert step2["applied"] is True
         assert step2["params"] == {"max_concurrency": 8.0, "retry_backoff_ms": 20.0}
+
+
+def test_native_scoped_adaptive_guard_lifecycle_and_restart(tmp_path):
+    with ok.ScopedAdaptiveGuard(tmp_path) as mgr:
+        with pytest.raises(ValueError, match="scope name must not be empty"):
+            mgr.register("   ", {"max_concurrency": 4.0})
+        with pytest.raises(KeyError, match="unregistered guard scope"):
+            mgr.guard("missing")
+
+        openai = mgr.register(
+            "openai",
+            {"max_concurrency": 4.0},
+            mode="active",
+            bounds={"max_concurrency": {"min": 1.0, "max": 8.0, "max_step_delta": 2.0}},
+        )
+        mgr.register("github_api", {"max_concurrency": 6.0}, mode="shadow")
+
+        # Direct call via manager delegates to the same shared Rust guard
+        step = mgr.propose_and_apply("openai", {"max_concurrency": 99.0}, clamp=True)
+        assert step["applied"] is True
+        assert step["params"]["max_concurrency"] == 6.0
+        assert openai.params()["max_concurrency"] == 6.0
+        mgr.record_outcome("openai", step["proposal_id"], reward=0.9)
+
+        stats = mgr.all_stats()
+        assert set(stats.keys()) == {"github_api", "openai"}
+        assert stats["openai"]["proposals_settled"] == 1
+
+        prom = mgr.to_prometheus_text()
+        assert 'omega_adaptive_param{scope="openai",name="max_concurrency"} 6' in prom
+        assert 'omega_adaptive_param{scope="github_api",name="max_concurrency"} 6' in prom
+        assert prom.count("# TYPE omega_adaptive_confirmed_version gauge") == 1
+
+        assert mgr.remove("github_api") is True
+        assert mgr.scopes() == ["openai"]
+
+    # Reopening from the same state_dir preserves persisted scope state
+    reloaded = ok.ScopedAdaptiveGuard(tmp_path)
+    reloaded.register("openai", {"max_concurrency": 4.0}, mode="active")
+    assert reloaded.params("openai") == {"max_concurrency": 6.0}

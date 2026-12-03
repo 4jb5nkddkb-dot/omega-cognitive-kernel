@@ -37,7 +37,8 @@ For an end-to-end live local HTTP `429` comparison (`Shadow` vs `Active`), see [
 
 | Class | When to use |
 | :--- | :--- |
-| **`AdaptiveGuard`** | Default choice for external apps: auto-managed IDs, native `dict` returns, `keep`/`shadow`/`active` modes. |
+| **`AdaptiveGuard`** | Default choice for external apps: thread-safe, auto-managed IDs, native `dict` returns, `keep`/`shadow`/`active` modes, optional `ParameterBound` clamping. |
+| **`ScopedAdaptiveGuard`** | Multi-route / multi-upstream namespace manager isolating one `AdaptiveGuard` per scope with aggregated `scope="..."` Prometheus metrics. |
 | **`AdaptiveSession`** | Low-level Adaptive Kernel Protocol v1 host integration with caller-controlled idempotency keys and JSON receipts. |
 | **`ClosedLoopSession`** | Preset-driven external telemetry loop with `PolicySchema` bounds and checkpoint rollback. |
 | **`Kernel`** | Full simulated L0/L1/L2 kernel loop, checkpoints, trajectory replay, and Prometheus metrics. |
@@ -121,6 +122,7 @@ You can also pass the optional `policy_schema_json` parameter to `ClosedLoopSess
 - Observability: `KernelMetricsSnapshot` is a read-only snapshot of current counts, scalar gauges, and L2 gate state; `replay_trajectory`, `AuditLog.beside_state`, `read_all`, `tail`, `poll_after`, and `summarize`.
 - `CheckpointStore`: read persisted checkpoint metadata and snapshots.
 - `ClosedLoopSession`: closed-loop control session supporting all 7 `(L0, L1, L2)` presets (`deterministic`, `hot_patcher`, `meta_guard`, `fast_adapt`, `steady_prior`, `control_plane`, `full_kernel`), with `from_preset`, `switches_json`, `step_internal_json`, and `step_external_json`.
+- `AdaptiveGuard` & `ScopedAdaptiveGuard`: Rust-core-backed thread-safe guardrails for single-route and multi-route adaptive control (`keep`/`shadow`/`active`, `set_bounds`, `clamp_params`, `propose_and_apply`, `record_outcome`, `record_unknown`, `recommend_recovery`, `stats`/`all_stats`, and `to_prometheus_text`).
 
 The Python wrapper currently exposes the built-in simulated observer/executor, not custom Python observer or executor callbacks.
 

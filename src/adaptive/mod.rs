@@ -14,6 +14,10 @@ pub mod eval;
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod guard;
+/// Multi-route / multi-upstream namespace manager isolating one [`AdaptiveGuard`] per scope.
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+pub mod scoped;
 /// Durable `StateStore`-backed Phase 1 Keep/Shadow session.
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
@@ -32,6 +36,8 @@ pub use eval::{
 };
 #[cfg(feature = "std")]
 pub use guard::{AdaptiveGuard, GuardProposalResult, GuardStats};
+#[cfg(feature = "std")]
+pub use scoped::ScopedAdaptiveGuard;
 #[cfg(feature = "std")]
 pub use session::{AdaptiveSessionError, DurableAdaptiveSession};
 pub use state::AdaptiveStateMachine;
