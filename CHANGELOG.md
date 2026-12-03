@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-03
+
+### Added
+- Add `no_std`-compatible `PredictionResidual` (`rmse`, `mae`, `matched_dims`, `normalized()`) and `compute_prediction_residual` in `src/l0/mod.rs`, fusing real prediction-vs-observation/outcome residuals into `L0WorldLayer::compute_errors` (with smooth uncertainty fallback and opt-in `step_with_post_observe`) (`#266`).
+- Add `no_std`-compatible two-stage stop-loss gate `L0GateDecision` (`Apply` / `Hold` / `Escalate`) and `L0GateConfig` (`src/l0/gate.rs`) plus `L0WorldLayer::step_with_gate`, skipping executor/journal hooks on pre-execute `Hold`/`Escalate` and skipping `Learner::update` on post-execute error spikes (`#267`).
+- Add pure `no_std` error attribution (`ErrorAttribution::{None, Sensor, Model, Input}`), `Shan`/`NotShan` hysteresis streak tracker (`AttributionTracker` in `src/l0/attribution.rs`), and decoupled `L0AdaptiveBridge` (`src/adaptive/bridge.rs`) connecting L0 trajectories to `AdaptiveStateMachine` while preserving Adaptive Kernel Protocol v1 invariants (`#268`).
+
+### Changed
+- Optimize `.github/workflows/test-python-native-wheels.yml` by splitting Windows and macOS jobs, testing boundary CPython versions (`3.10`, `3.15`) on PRs while keeping the full `3.10–3.15` matrix on `main` pushes and PyPI releases, and adding path filters (`979c353`).
+
 ## [1.5.0] - 2026-12-03
 
 ### Added
