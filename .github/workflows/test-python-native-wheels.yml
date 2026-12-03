@@ -3,8 +3,26 @@ name: Python Native Wheel Tests
 on:
   push:
     branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/**'
+      - 'bindings/python/**'
+      - 'pyproject.toml'
+      - 'test_python_bindings.py'
+      - 'scripts/check-python-wheel-tags.py'
+      - '.github/workflows/test-python-native-wheels.yml'
   pull_request:
     branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/**'
+      - 'bindings/python/**'
+      - 'pyproject.toml'
+      - 'test_python_bindings.py'
+      - 'scripts/check-python-wheel-tags.py'
+      - '.github/workflows/test-python-native-wheels.yml'
   workflow_dispatch:
 
 permissions:
@@ -15,40 +33,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test-native-wheels:
-    name: ${{ matrix.os }} / CPython ${{ matrix.python-version }}
-    runs-on: ${{ matrix.os }}
+  test-windows-wheels:
+    name: windows-latest / CPython ${{ matrix.python-version }}
+    runs-on: windows-latest
     timeout-minutes: 35
     strategy:
       fail-fast: false
       max-parallel: 2
       matrix:
-        os: [windows-latest, macos-latest]
-        python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+        python-version: ${{ github.event_name == 'pull_request' && fromJson('["3.10","3.15"]') || fromJson('["3.10","3.11","3.12","3.13","3.14","3.15"]') }}
     steps:
       - uses: actions/checkout@v7
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Rust targets for macOS universal2
-        if: matrix.os == 'macos-latest'
-        run: rustup target add --toolchain stable x86_64-apple-darwin aarch64-apple-darwin
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
-
-      - name: Install test tooling
-        run: python -m pip install maturin==1.9.4 pytest
-
-      - name: Build Windows x86_64 wheel
-        if: matrix.os == 'windows-latest'
-        working-directory: bindings/python
+      - run: python -m pip install maturin==1.9.4 pytest
+      - working-directory: bindings/python
         shell: bash
         env:
           PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
@@ -56,10 +58,33 @@ jobs:
           maturin build --release --locked
           --interpreter "$(python -c 'import sys; print(sys.executable)')"
           --out wheelhouse
+      - run: >-
+          python scripts/check-python-wheel-tags.py
+          --python-version "${{ matrix.python-version }}"
+          bindings/python/wheelhouse
+      - shell: bash
+        run: python -m pip install bindings/python/wheelhouse/omega_cognitive_kernel-*.whl
+      - run: python -m pytest
 
-      - name: Build macOS universal2 wheel
-        if: matrix.os == 'macos-latest'
-        working-directory: bindings/python
+  test-macos-wheels:
+    name: macos-latest / CPython ${{ matrix.python-version }}
+    runs-on: macos-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        python-version: ${{ github.event_name == 'pull_request' && fromJson('["3.10","3.15"]') || fromJson('["3.10","3.11","3.12","3.13","3.14","3.15"]') }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup target add --toolchain stable x86_64-apple-darwin aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install maturin==1.9.4 pytest
+      - working-directory: bindings/python
         shell: bash
         env:
           PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
@@ -67,16 +92,10 @@ jobs:
           maturin build --release --locked
           --interpreter "$(python -c 'import sys; print(sys.executable)')"
           --target universal2-apple-darwin --out wheelhouse
-
-      - name: Verify wheel Python and ABI tags
-        run: >-
+      - run: >-
           python scripts/check-python-wheel-tags.py
           --python-version "${{ matrix.python-version }}"
           bindings/python/wheelhouse
-
-      - name: Install the wheel
-        shell: bash
+      - shell: bash
         run: python -m pip install bindings/python/wheelhouse/omega_cognitive_kernel-*.whl
-
-      - name: Test the installed extension
-        run: python -m pytest
+      - run: python -m pytest
