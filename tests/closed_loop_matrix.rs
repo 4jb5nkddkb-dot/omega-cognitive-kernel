@@ -458,7 +458,10 @@ fn external_loop_handles_out_of_order_and_duplicate_step_bursts() {
                 Err(omega_cognitive_kernel::OmegaError::ExecutionBlocked(_))
             ));
         } else if step_id == max_seen {
-            assert_eq!(result.expect("identical retry"), last_directive.clone().unwrap());
+            assert_eq!(
+                result.expect("identical retry"),
+                last_directive.clone().unwrap()
+            );
         } else {
             last_directive = Some(result.expect("new telemetry step"));
             max_seen = step_id;

@@ -54,8 +54,10 @@ pub(super) fn recover(
     if records.is_empty() {
         return Ok((None, false));
     }
-    
-    let responded_idx = records.iter().rposition(|r| r.status == ExternalCommitStatus::Responded);
+
+    let responded_idx = records
+        .iter()
+        .rposition(|r| r.status == ExternalCommitStatus::Responded);
     let Some(responded_idx) = responded_idx else {
         let last = &records[records.len() - 1];
         if last.status == ExternalCommitStatus::Prepared {
@@ -70,10 +72,10 @@ pub(super) fn recover(
             "external journal has no responded record with directive",
         )));
     };
-    
+
     let responded = &records[responded_idx];
     let prepared = &records[0];
-    
+
     if responded.request_digest != request_digest {
         return Err(OmegaError::ExecutionBlocked(format!(
             "external step ID {step_id} is bound to different telemetry in its durable journal"
@@ -84,9 +86,11 @@ pub(super) fn recover(
             "external step ID {step_id} was recovered under different control settings"
         )));
     }
-    
+
     let replay = responded.replay.clone().ok_or_else(|| {
-        OmegaError::Persist(String::from("external journal response is missing its directive"))
+        OmegaError::Persist(String::from(
+            "external journal response is missing its directive",
+        ))
     })?;
     if replay.request_digest != responded.request_digest
         || replay.context_digest != responded.context_digest
@@ -101,14 +105,16 @@ pub(super) fn recover(
             "external journal response has a mismatched step ID",
         )));
     }
-    
+
     let current = FileStateStore::new(state_path).load_snapshot()?;
     let current_digest = current.as_ref().map(snapshot_digest).transpose()?;
-    
+
     let last_record = &records[records.len() - 1];
-    let has_snapshot_committed = records.iter().any(|r| r.status == ExternalCommitStatus::SnapshotCommitted);
+    let has_snapshot_committed = records
+        .iter()
+        .any(|r| r.status == ExternalCommitStatus::SnapshotCommitted);
     let is_fully_committed = last_record.status == ExternalCommitStatus::Committed;
-    
+
     if !has_snapshot_committed
         && (current.is_none() && !prepared.previous_snapshot_exists
             || current_digest == prepared.previous_snapshot_digest)
@@ -120,7 +126,7 @@ pub(super) fn recover(
             ),
         });
     }
-    
+
     if current_digest != responded.snapshot_digest {
         if is_fully_committed {
             return Ok((Some(replay), false));
@@ -132,7 +138,7 @@ pub(super) fn recover(
             ),
         });
     }
-    
+
     let needs_finish = !is_fully_committed;
     Ok((Some(replay), needs_finish))
 }
@@ -347,15 +353,16 @@ fn read(state_path: &Path, step_id: u64) -> Result<Vec<ExternalCommitRecord>> {
     for pair in records.windows(2) {
         let valid = matches!(
             (pair[0].status, pair[1].status),
-            (ExternalCommitStatus::Prepared, ExternalCommitStatus::Responded)
-                | (
-                    ExternalCommitStatus::Responded,
-                    ExternalCommitStatus::SnapshotCommitted
-                )
-                | (
-                    ExternalCommitStatus::SnapshotCommitted,
-                    ExternalCommitStatus::Committed
-                )
+            (
+                ExternalCommitStatus::Prepared,
+                ExternalCommitStatus::Responded
+            ) | (
+                ExternalCommitStatus::Responded,
+                ExternalCommitStatus::SnapshotCommitted
+            ) | (
+                ExternalCommitStatus::SnapshotCommitted,
+                ExternalCommitStatus::Committed
+            )
         );
         if !valid {
             return Err(OmegaError::Persist(String::from(
@@ -373,4 +380,3 @@ fn read(state_path: &Path, step_id: u64) -> Result<Vec<ExternalCommitRecord>> {
     }
     Ok(records)
 }
-

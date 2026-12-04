@@ -37,8 +37,12 @@ pub use eval::{
     ADAPTIVE_EVAL_DISCOVERY_START_SEED, ADAPTIVE_EVAL_HORIZON, ADAPTIVE_EVAL_STABLE_SAFETY_FLOOR,
     ADAPTIVE_EVAL_VALIDATION_SEEDS, ADAPTIVE_EVAL_VALIDATION_START_SEED,
 };
+#[cfg(all(feature = "std", feature = "notify", feature = "toml"))]
+pub use guard::ConfigWatcherHandle;
 #[cfg(feature = "std")]
-pub use guard::{AdaptiveGuard, GuardProposalResult, GuardStats, AdaptiveGuardConfig, ParameterBoundConfig, ConfigWatcherHandle};
+pub use guard::{
+    AdaptiveGuard, AdaptiveGuardConfig, GuardProposalResult, GuardStats, ParameterBoundConfig,
+};
 #[cfg(feature = "std")]
 pub use scoped::ScopedAdaptiveGuard;
 #[cfg(feature = "std")]
