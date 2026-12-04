@@ -9,6 +9,15 @@ Instead of retraining models, hardcoding static limits, or writing ad-hoc `if 42
 - **Multi-route isolation & SQLite WAL (`ScopedAdaptiveGuard` + `omega-kernel mcp-serve`):** Govern independent upstream routes (`openai`, `github_api`, etc.) in one process or single-binary MCP server with aggregated `scope="..."` Prometheus metrics.
 - **Zero GPU, `no_std` + WASM + Python 3.10–3.15:** Microsecond Rust core with thread-safe PyO3 bindings, PEP 561 stubs, and full audit replay.
 
+---
+
+## 🔗 在线体验
+**零安装、零配置、即开即玩**  
+👉 **[https://omega-cognitive-kernel.pages.dev/](https://omega-cognitive-kernel.pages.dev/)**  
+（自适应限流/重试/熔断实时动画，输入信号↔输出动作同屏因果）
+
+---
+
 ## 60-Second Quickstart
 
 ### Python (`pip install omega-cognitive-kernel`)
