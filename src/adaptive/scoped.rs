@@ -463,10 +463,8 @@ mod tests {
     fn scoped_guard_creates_private_state_directory() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!(
-            "omega-scoped-private-state-{}",
-            crate::new_uuid()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("omega-scoped-private-state-{}", crate::new_uuid()));
         ScopedAdaptiveGuard::new(Some(dir.clone())).expect("create private state dir");
         assert_eq!(
             std::fs::metadata(&dir)
