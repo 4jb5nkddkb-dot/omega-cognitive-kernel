@@ -4,20 +4,27 @@
   "tags": ["omega", "guardrails", "adaptive"],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "5s",
   "time": { "from": "now-15m", "to": "now" },
   "panels": [
     {
       "id": 1,
       "type": "timeseries",
-      "title": "Confirmed Policy Parameters by Scope (max_concurrency / retry_backoff_ms)",
-      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 0 },
+      "title": "Max Concurrency by Scope (Active vs Shadow)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "custom": { "lineWidth": 2, "fillOpacity": 12 }
+        },
+        "overrides": []
+      },
       "targets": [
         {
-          "expr": "omega_adaptive_param",
-          "legendFormat": "{{scope}} / {{name}}",
+          "expr": "omega_adaptive_param{name=\"max_concurrency\"}",
+          "legendFormat": "{{scope}} / max_concurrency",
           "refId": "A"
         }
       ]
@@ -25,13 +32,35 @@
     {
       "id": 2,
       "type": "timeseries",
-      "title": "Policy Version & State Machine Revision",
-      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 0 },
+      "title": "Retry Backoff (ms) by Scope (Active vs Shadow)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0,
+          "custom": { "lineWidth": 2, "fillOpacity": 12 }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "expr": "omega_adaptive_param{name=\"retry_backoff_ms\"}",
+          "legendFormat": "{{scope}} / retry_backoff_ms",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Policy Version & Revision",
+      "gridPos": { "h": 7, "w": 6, "x": 0, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
           "expr": "omega_adaptive_confirmed_version",
-          "legendFormat": "{{scope}} confirmed_version",
+          "legendFormat": "{{scope}} version",
           "refId": "A"
         },
         {
@@ -42,10 +71,10 @@
       ]
     },
     {
-      "id": 3,
+      "id": 4,
       "type": "timeseries",
-      "title": "Settled Learning Updates (rate / total)",
-      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 9 },
+      "title": "Settled Learning Updates",
+      "gridPos": { "h": 7, "w": 6, "x": 6, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
@@ -56,10 +85,10 @@
       ]
     },
     {
-      "id": 4,
+      "id": 5,
       "type": "stat",
-      "title": "Active Permission & Reconciliation Status",
-      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 9 },
+      "title": "Active Permission & Reconciliation",
+      "gridPos": { "h": 7, "w": 6, "x": 12, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {
@@ -69,16 +98,16 @@
         },
         {
           "expr": "omega_adaptive_reconciliation_required",
-          "legendFormat": "{{scope}} reconciliation_req",
+          "legendFormat": "{{scope}} reconcile",
           "refId": "B"
         }
       ]
     },
     {
-      "id": 5,
+      "id": 6,
       "type": "timeseries",
-      "title": "Retained Protocol Records by Kind",
-      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 9 },
+      "title": "Retained Protocol Records",
+      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "targets": [
         {

@@ -581,7 +581,10 @@ mod tests {
         )
         .expect("reopen active guard");
         assert_eq!(
-            reopened.recommend_recovery(None).expect("recovery").recovery_params,
+            reopened
+                .recommend_recovery(None)
+                .expect("recovery")
+                .recovery_params,
             baseline
         );
         let error = reopened
