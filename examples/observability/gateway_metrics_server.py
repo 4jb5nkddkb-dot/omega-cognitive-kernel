@@ -1,23 +1,28 @@
-"""Live Prometheus metrics demo server backed by ScopedAdaptiveGuard + AttributionTracker.
+"""Live Prometheus + optional OpenTelemetry OTLP/gRPC metrics demo server.
 
-Runs a background traffic simulator cycling through healthy traffic, sensor noise bursts
-(ignored by AttributionTracker), and upstream overload waves (bounded tightening on
-`openai`, shadow-only logging on `github_api`), exposing `/metrics` for Prometheus/Grafana.
+Backed by ScopedAdaptiveGuard + AttributionTracker. Runs a background traffic
+simulator cycling through healthy traffic, sensor noise bursts (ignored by
+AttributionTracker), and upstream overload waves (bounded tightening on
+`openai`, shadow-only logging on `github_api`), exposing `/metrics` for
+Prometheus/Grafana and optionally pushing canonical `omega_adaptive_*` metrics
+over OTLP/gRPC to an OpenTelemetry Collector (Datadog/Elastic/Grafana Cloud).
 
 Usage:
     python3 examples/observability/gateway_metrics_server.py --port 9108
+    python3 examples/observability/gateway_metrics_server.py --otlp-endpoint http://127.0.0.1:4317
     python3 examples/observability/gateway_metrics_server.py --smoke-test
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import omega_cognitive_kernel_python as ok
-from prometheus_client import Gauge, generate_latest, CONTENT_TYPE_LATEST
+from prometheus_client import CONTENT_TYPE_LATEST, Gauge, generate_latest
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -40,11 +45,70 @@ INPUT_CONFIDENCE = Gauge(
 )
 
 
-class LiveGatewayDemo:
-    """Thread-safe multi-route demo controller exposing Prometheus exposition text."""
+class OtlpMetricsBridge:
+    """Optional OpenTelemetry OTLP/gRPC metrics exporter reusing M1-1 metric names.
 
-    def __init__(self, state_dir: str | None = None) -> None:
+    Requires `opentelemetry-sdk` and `opentelemetry-exporter-otlp-proto-grpc`
+    when `--otlp-endpoint` or `OTEL_EXPORTER_OTLP_ENDPOINT` is provided.
+    """
+
+    def __init__(self, endpoint: str, service_name: str = "omega-gateway-demo") -> None:
+        from opentelemetry.exporter.otlp.proto.grpc.metric_exporter import OTLPMetricExporter
+        from opentelemetry.sdk.metrics import MeterProvider
+        from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+        from opentelemetry.sdk.resources import Resource
+
+        exporter = OTLPMetricExporter(endpoint=endpoint, insecure=endpoint.startswith("http://"))
+        reader = PeriodicExportingMetricReader(exporter, export_interval_millis=5000)
+        self._provider = MeterProvider(
+            resource=Resource.create({"service.name": service_name}),
+            metric_readers=[reader],
+        )
+        meter = self._provider.get_meter("omega_cognitive_kernel")
+        self._param_gauge = meter.create_gauge(
+            "omega_adaptive_param",
+            description="Current confirmed adaptive policy parameter value",
+        )
+        self._revision_gauge = meter.create_gauge(
+            "omega_adaptive_revision",
+            description="Monotonic adaptive state machine revision",
+        )
+        self._learning_gauge = meter.create_gauge(
+            "omega_adaptive_learning_updates_total",
+            description="Total settled learning feedback updates",
+        )
+        self._error_gauge = meter.create_gauge(
+            "omega_gateway_error_rate",
+            description="Simulated upstream error rate per scope (0-1)",
+        )
+
+    def record_tick(
+        self,
+        scope: str,
+        params: dict[str, float],
+        stats: dict[str, object],
+        error_rate: float,
+    ) -> None:
+        for name, val in params.items():
+            self._param_gauge.set(float(val), {"scope": scope, "name": name})
+        self._revision_gauge.set(int(stats.get("revision", 0)), {"scope": scope})
+        self._learning_gauge.set(int(stats.get("proposals_settled", 0)), {"scope": scope})
+        self._error_gauge.set(float(error_rate), {"scope": scope})
+
+    def shutdown(self) -> None:
+        self._provider.shutdown()
+
+
+class LiveGatewayDemo:
+    """Thread-safe multi-route demo controller exposing Prometheus and OTLP metrics."""
+
+    def __init__(
+        self,
+        state_dir: str | None = None,
+        otlp_bridge: OtlpMetricsBridge | None = None,
+    ) -> None:
         self.scoped = ok.ScopedAdaptiveGuard(state_dir)
+        self.otlp_bridge = otlp_bridge
         self.scoped.register(
             "openai",
             {"max_concurrency": 8.0, "retry_backoff_ms": 40.0},
@@ -117,12 +181,43 @@ class LiveGatewayDemo:
                     if step["applied"] and step["proposal_id"] is not None:
                         self.scoped.record_outcome(route, step["proposal_id"], reward=0.85, error_delta=-0.1)
 
+            if self.otlp_bridge is not None:
+                self.otlp_bridge.record_tick(
+                    route,
+                    self.scoped.params(route),
+                    self.scoped.stats(route),
+                    error,
+                )
+
     def render_metrics(self) -> str:
         return self.scoped.to_prometheus_text()
 
 
-def run_server(port: int, interval_secs: float, state_dir: str | None) -> None:
-    demo = LiveGatewayDemo(state_dir=state_dir)
+def maybe_build_otlp_bridge(endpoint: str | None, service_name: str) -> OtlpMetricsBridge | None:
+    if not endpoint:
+        return None
+    try:
+        bridge = OtlpMetricsBridge(endpoint=endpoint, service_name=service_name)
+        print(f"OTLP/gRPC metrics export enabled -> {endpoint} (service={service_name})", flush=True)
+        return bridge
+    except ImportError as exc:
+        print(
+            f"OTLP export skipped ({exc}). Install optional deps: "
+            "pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-grpc",
+            flush=True,
+        )
+        return None
+
+
+def run_server(
+    port: int,
+    interval_secs: float,
+    state_dir: str | None,
+    otlp_endpoint: str | None = None,
+    service_name: str = "omega-gateway-demo",
+) -> None:
+    otlp_bridge = maybe_build_otlp_bridge(otlp_endpoint, service_name)
+    demo = LiveGatewayDemo(state_dir=state_dir, otlp_bridge=otlp_bridge)
     demo.step_once()
 
     def loop() -> None:
@@ -157,28 +252,42 @@ def run_server(port: int, interval_secs: float, state_dir: str | None) -> None:
 
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     print(f"Omega Prometheus demo listening on http://0.0.0.0:{port}/metrics", flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        if otlp_bridge is not None:
+            otlp_bridge.shutdown()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Omega ScopedAdaptiveGuard Prometheus demo server")
+    parser = argparse.ArgumentParser(description="Omega ScopedAdaptiveGuard Prometheus + OTLP demo server")
     parser.add_argument("--port", type=int, default=9108)
     parser.add_argument("--interval", type=float, default=2.0)
     parser.add_argument("--state-dir", type=str, default=None)
-    parser.add_argument("--smoke-test", action="store_true", help="Run 24 ticks and print metrics once")
+    parser.add_argument(
+        "--otlp-endpoint",
+        type=str,
+        default=os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT"),
+        help="Optional OTLP/gRPC collector endpoint (e.g. http://127.0.0.1:4317)",
+    )
+    parser.add_argument("--service-name", type=str, default="omega-gateway-demo")
+    parser.add_argument("--smoke-test", action="store_true", help="Run 16 ticks and print metrics once")
     args = parser.parse_args()
 
     if args.smoke_test:
-        demo = LiveGatewayDemo(state_dir=args.state_dir)
+        otlp_bridge = maybe_build_otlp_bridge(args.otlp_endpoint, args.service_name)
+        demo = LiveGatewayDemo(state_dir=args.state_dir, otlp_bridge=otlp_bridge)
         for _ in range(16):
             demo.step_once()
         metrics = demo.render_metrics()
         assert 'scope="openai"' in metrics
         assert 'scope="github_api"' in metrics
         print(metrics)
+        if otlp_bridge is not None:
+            otlp_bridge.shutdown()
         return
 
-    run_server(args.port, args.interval, args.state_dir)
+    run_server(args.port, args.interval, args.state_dir, args.otlp_endpoint, args.service_name)
 
 
 if __name__ == "__main__":

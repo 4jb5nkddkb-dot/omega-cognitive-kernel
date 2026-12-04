@@ -56,6 +56,15 @@ ureq = ["dep:ureq", "dep:url"]
 reqwest = ["dep:reqwest", "dep:url"]
 gui = ["dep:eframe", "dep:egui", "dep:rfd", "toml"]
 async = ["dep:tokio", "dep:futures", "reqwest"]
+# Optional OpenTelemetry OTLP/gRPC exporter (reuses M1-1 omega_adaptive_* metric names).
+otel = [
+    "std",
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-otlp",
+    "dep:tonic",
+    "dep:tokio",
+]
 # Enable wasm32-unknown-unknown support (requires getrandom with js feature)
 wasm = ["getrandom/js"]
 # docs.rs feature to enable #[cfg_attr(docsrs, doc(cfg(...)))] rendering
@@ -86,6 +95,10 @@ chacha20poly1305 = { version = "0.11", default-features = false, features = ["al
 url = { version = "2.5", optional = true }
 getrandom = { version = "0.2", optional = true }
 notify = { version = "6", optional = true, features = ["mio"] }
+opentelemetry = { version = "0.33", default-features = false, features = ["metrics", "trace"], optional = true }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["metrics", "trace", "rt-tokio"], optional = true }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "metrics", "trace"], optional = true }
+tonic = { version = "0.14", default-features = false, features = ["transport"], optional = true }
 # Use the advisory-fixed rusqlite line and link system SQLite, not bundled SQLite.
 rusqlite = { version = "0.43", default-features = false, optional = true }
 
