@@ -1,11 +1,13 @@
 services:
   gateway:
-    image: python:3.11-slim
+    image: python:3.11
     working_dir: /app
     volumes:
       - ./gateway_metrics_server.py:/app/gateway_metrics_server.py:ro
     command: >
-      sh -c "pip install --no-cache-dir omega-cognitive-kernel>=1.7.0 &&
+      sh -c "apt-get update -qq && apt-get install -y -qq build-essential >/dev/null &&
+             pip install --no-cache-dir prometheus-client &&
+             pip install --no-cache-dir omega-cognitive-kernel>=1.7.0 &&
              python3 /app/gateway_metrics_server.py --port 9108 --interval 2.0"
     ports:
       - "9108:9108"

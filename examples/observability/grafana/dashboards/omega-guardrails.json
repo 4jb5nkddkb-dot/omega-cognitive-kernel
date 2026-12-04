@@ -4,92 +4,141 @@
   "tags": ["omega", "guardrails", "adaptive"],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "refresh": "5s",
   "time": { "from": "now-15m", "to": "now" },
   "panels": [
     {
       "id": 1,
       "type": "timeseries",
-      "title": "Max Concurrency by Scope (Active vs Shadow)",
-      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "title": "Max Concurrency & Retry Backoff (Dual Y-Axis)",
+      "gridPos": { "h": 10, "w": 12, "x": 0, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
         "defaults": {
-          "min": 0,
-          "custom": { "lineWidth": 2, "fillOpacity": 12 }
+          "custom": { "lineWidth": 2, "fillOpacity": 10, "drawStyle": "line", "spanNulls": true },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }] }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "max_concurrency" },
+            "properties": [
+              { "id": "unit", "value": "short" },
+              { "id": "custom.axisPlacement", "value": "left" },
+              { "id": "displayName", "value": "Max Concurrency" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "retry_backoff_ms" },
+            "properties": [
+              { "id": "unit", "value": "ms" },
+              { "id": "custom.axisPlacement", "value": "right" },
+              { "id": "displayName", "value": "Retry Backoff (ms)" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "github_api" },
+            "properties": [{ "id": "custom.lineStyle", "value": "dash" }]
+          }
+        ]
       },
       "targets": [
         {
           "expr": "omega_adaptive_param{name=\"max_concurrency\"}",
-          "legendFormat": "{{scope}} / max_concurrency",
+          "legendFormat": "{{scope}} - max_concurrency",
           "refId": "A"
+        },
+        {
+          "expr": "omega_adaptive_param{name=\"retry_backoff_ms\"}",
+          "legendFormat": "{{scope}} - retry_backoff_ms",
+          "refId": "B"
         }
       ]
     },
     {
       "id": 2,
       "type": "timeseries",
-      "title": "Retry Backoff (ms) by Scope (Active vs Shadow)",
+      "title": "Policy Version & State Machine Revision (Dual Y-Axis)",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
         "defaults": {
-          "unit": "ms",
-          "min": 0,
-          "custom": { "lineWidth": 2, "fillOpacity": 12 }
+          "custom": { "lineWidth": 2, "fillOpacity": 10, "drawStyle": "line" }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "version" },
+            "properties": [
+              { "id": "unit", "value": "short" },
+              { "id": "custom.axisPlacement", "value": "left" },
+              { "id": "displayName", "value": "Confirmed Version" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "revision" },
+            "properties": [
+              { "id": "unit", "value": "short" },
+              { "id": "custom.axisPlacement", "value": "right" },
+              { "id": "displayName", "value": "State Machine Revision" }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "github_api" },
+            "properties": [{ "id": "custom.lineStyle", "value": "dash" }]
+          }
+        ]
       },
       "targets": [
         {
-          "expr": "omega_adaptive_param{name=\"retry_backoff_ms\"}",
-          "legendFormat": "{{scope}} / retry_backoff_ms",
+          "expr": "omega_adaptive_confirmed_version",
+          "legendFormat": "{{scope}} - version",
           "refId": "A"
+        },
+        {
+          "expr": "omega_adaptive_revision",
+          "legendFormat": "{{scope}} - revision",
+          "refId": "B"
         }
       ]
     },
     {
       "id": 3,
       "type": "timeseries",
-      "title": "Policy Version & Revision",
-      "gridPos": { "h": 7, "w": 6, "x": 0, "y": 8 },
+      "title": "Settled Learning Updates (Rate / Total)",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 10 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": { "lineWidth": 2, "fillOpacity": 15, "drawStyle": "bars" }
+        }
+      },
       "targets": [
         {
-          "expr": "omega_adaptive_confirmed_version",
-          "legendFormat": "{{scope}} version",
+          "expr": "rate(omega_adaptive_learning_updates_total[30s])",
+          "legendFormat": "{{scope}} rate/sec",
           "refId": "A"
         },
         {
-          "expr": "omega_adaptive_revision",
-          "legendFormat": "{{scope}} revision",
+          "expr": "omega_adaptive_learning_updates_total",
+          "legendFormat": "{{scope}} total",
           "refId": "B"
         }
       ]
     },
     {
       "id": 4,
-      "type": "timeseries",
-      "title": "Settled Learning Updates",
-      "gridPos": { "h": 7, "w": 6, "x": 6, "y": 8 },
-      "datasource": { "type": "prometheus", "uid": "prometheus" },
-      "targets": [
-        {
-          "expr": "omega_adaptive_learning_updates_total",
-          "legendFormat": "{{scope}} settled",
-          "refId": "A"
-        }
-      ]
-    },
-    {
-      "id": 5,
       "type": "stat",
-      "title": "Active Permission & Reconciliation",
-      "gridPos": { "h": 7, "w": 6, "x": 12, "y": 8 },
+      "title": "Active Permission & Reconciliation Status",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 10 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "color": { "mode": "thresholds" },
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "green", "value": 1 }] },
+          "mappings": [{ "type": "value", "options": { "0": { "text": "Inactive", "color": "red" }, "1": { "text": "Active", "color": "green" } } }]
+        }
+      },
       "targets": [
         {
           "expr": "omega_adaptive_active_permission_granted",
@@ -104,16 +153,146 @@
       ]
     },
     {
-      "id": 6,
+      "id": 5,
       "type": "timeseries",
-      "title": "Retained Protocol Records",
-      "gridPos": { "h": 7, "w": 6, "x": 18, "y": 8 },
+      "title": "Retained Protocol Records by Kind",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 10 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": { "lineWidth": 2, "fillOpacity": 20, "drawStyle": "area" }
+        }
+      },
       "targets": [
         {
           "expr": "omega_adaptive_retained_records",
           "legendFormat": "{{scope}} / {{kind}}",
           "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Parameter Bounds Utilization (min/max/step)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 10 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "lineWidth": 1, "fillOpacity": 5, "drawStyle": "line" }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "max_concurrency" },
+            "properties": [{ "id": "custom.axisPlacement", "value": "left" }, { "id": "unit", "value": "short" }]
+          },
+          {
+            "matcher": { "id": "byName", "options": "retry_backoff_ms" },
+            "properties": [{ "id": "custom.axisPlacement", "value": "right" }, { "id": "unit", "value": "ms" }]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "expr": "omega_adaptive_param{name=\"max_concurrency\"}",
+          "legendFormat": "{{scope}} - max_concurrency (current)",
+          "refId": "A"
+        },
+        {
+          "expr": "omega_adaptive_param{name=\"retry_backoff_ms\"}",
+          "legendFormat": "{{scope}} - retry_backoff_ms (current)",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Input Signals vs Output Actions (Causal Correlation)",
+      "gridPos": { "h": 10, "w": 24, "x": 0, "y": 18 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": {
+          "custom": { "lineWidth": 2, "fillOpacity": 10, "drawStyle": "line", "spanNulls": true }
+        },
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "error_rate" },
+            "properties": [
+              { "id": "unit", "value": "percentunit" },
+              { "id": "custom.axisPlacement", "value": "left" },
+              { "id": "displayName", "value": "Error Rate (0-1)" },
+              { "id": "color", "value": {"mode": "fixed", "fixedColor": "red"} }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "p99_latency" },
+            "properties": [
+              { "id": "unit", "value": "s" },
+              { "id": "custom.axisPlacement", "value": "left" },
+              { "id": "displayName", "value": "P99 Latency (s)" },
+              { "id": "color", "value": {"mode": "fixed", "fixedColor": "orange"} }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "confidence" },
+            "properties": [
+              { "id": "unit", "value": "percentunit" },
+              { "id": "custom.axisPlacement", "value": "left" },
+              { "id": "displayName", "value": "Sensor Confidence (0-1)" },
+              { "id": "color", "value": {"mode": "fixed", "fixedColor": "blue"} }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "max_concurrency" },
+            "properties": [
+              { "id": "unit", "value": "short" },
+              { "id": "custom.axisPlacement", "value": "right" },
+              { "id": "displayName", "value": "Max Concurrency (action)" },
+              { "id": "color", "value": {"mode": "fixed", "fixedColor": "green"} }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "retry_backoff_ms" },
+            "properties": [
+              { "id": "unit", "value": "ms" },
+              { "id": "custom.axisPlacement", "value": "right" },
+              { "id": "displayName", "value": "Retry Backoff (action)" },
+              { "id": "color", "value": {"mode": "fixed", "fixedColor": "purple"} }
+            ]
+          },
+          {
+            "matcher": { "id": "byName", "options": "github_api" },
+            "properties": [{ "id": "custom.lineStyle", "value": "dash" }]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "expr": "omega_gateway_error_rate",
+          "legendFormat": "{{scope}} - error_rate (input)",
+          "refId": "A"
+        },
+        {
+          "expr": "omega_gateway_p99_latency_seconds",
+          "legendFormat": "{{scope}} - p99_latency (input)",
+          "refId": "B"
+        },
+        {
+          "expr": "omega_gateway_sensor_confidence",
+          "legendFormat": "{{scope}} - confidence (input)",
+          "refId": "C"
+        },
+        {
+          "expr": "omega_adaptive_param{name=\"max_concurrency\"}",
+          "legendFormat": "{{scope}} - max_concurrency (output)",
+          "refId": "D"
+        },
+        {
+          "expr": "omega_adaptive_param{name=\"retry_backoff_ms\"}",
+          "legendFormat": "{{scope}} - retry_backoff_ms (output)",
+          "refId": "E"
         }
       ]
     }
