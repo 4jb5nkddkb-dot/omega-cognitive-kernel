@@ -193,14 +193,36 @@ impl NativeMcpServer {
         })
     }
 
-    pub(crate) fn open_scoped(
+    pub(crate) fn open_scoped_with_backend(
         state_dir: Option<PathBuf>,
+        backend: &str,
         mode_str: &str,
         baseline: BTreeMap<String, f64>,
         bounds: Option<BTreeMap<String, ParameterBound>>,
     ) -> anyhow::Result<Self> {
         let default_mode = parse_mode(mode_str)?;
-        let manager = ScopedAdaptiveGuard::new(state_dir)?;
+        let manager = match backend.to_ascii_lowercase().as_str() {
+            "json" => ScopedAdaptiveGuard::new(state_dir)?,
+            "sqlite" => {
+                #[cfg(feature = "sqlite")]
+                {
+                    let dir = state_dir.ok_or_else(|| {
+                        anyhow::anyhow!("--state-dir-backend sqlite requires --state-dir <DIR>")
+                    })?;
+                    ScopedAdaptiveGuard::with_sqlite_dir(dir)?
+                }
+                #[cfg(not(feature = "sqlite"))]
+                {
+                    let _ = state_dir;
+                    anyhow::bail!(
+                        "SQLite scoped backend requires building with `--features sqlite` or `--features sqlite-bundled`"
+                    );
+                }
+            }
+            other => anyhow::bail!(
+                "unsupported --state-dir-backend {other:?}; expected 'json' or 'sqlite'"
+            ),
+        };
         Ok(Self {
             backend: McpBackend::Scoped {
                 manager,
