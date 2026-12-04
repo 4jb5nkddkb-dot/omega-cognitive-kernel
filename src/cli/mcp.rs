@@ -1,6 +1,7 @@
 use omega_cognitive_kernel::adaptive::{
     AdaptiveGuard, AdaptiveMode, ParameterBound, ScopedAdaptiveGuard,
 };
+use omega_cognitive_kernel::l0::AttributionTracker;
 use omega_cognitive_kernel::persist::StateStore;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -125,6 +126,20 @@ fn tool_definitions() -> Value {
                 },
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "omega_guard_classify",
+            "description": "Classify telemetry into none/sensor/model/input error attribution and advance the shan/not_shan hysteresis streak tracker.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "error": { "type": "number" },
+                    "sensor_confidence": { "type": "number", "default": 1.0 },
+                    "input_valid": { "type": "boolean", "default": true }
+                },
+                "required": ["error"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -160,6 +175,7 @@ enum McpBackend {
 
 pub(crate) struct NativeMcpServer {
     backend: McpBackend,
+    tracker: AttributionTracker,
 }
 
 impl NativeMcpServer {
@@ -173,6 +189,7 @@ impl NativeMcpServer {
         let guard = AdaptiveGuard::open(store, mode, baseline, bounds)?;
         Ok(Self {
             backend: McpBackend::Single(Box::new(guard)),
+            tracker: AttributionTracker::default(),
         })
     }
 
@@ -191,6 +208,7 @@ impl NativeMcpServer {
                 default_baseline: baseline,
                 default_bounds: bounds,
             },
+            tracker: AttributionTracker::default(),
         })
     }
 
@@ -418,6 +436,24 @@ impl NativeMcpServer {
                     guard.to_prometheus_text()
                 }
             },
+            "omega_guard_classify" => {
+                let error = args
+                    .get("error")
+                    .and_then(Value::as_f64)
+                    .ok_or_else(|| anyhow::anyhow!("missing numeric error"))?;
+                let sensor_confidence = args
+                    .get("sensor_confidence")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.0);
+                let input_valid = args
+                    .get("input_valid")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let snap = self
+                    .tracker
+                    .observe_metrics(error, sensor_confidence, input_valid);
+                serde_json::to_string(&snap)?
+            }
             other => anyhow::bail!("Unknown tool: {other}"),
         };
 

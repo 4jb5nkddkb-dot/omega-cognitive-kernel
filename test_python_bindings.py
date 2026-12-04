@@ -999,3 +999,32 @@ def test_native_scoped_adaptive_guard_lifecycle_and_restart(tmp_path):
     # PEP 561 .pyi type stub must be syntactically valid Python
     stub_path = Path(__file__).resolve().parent / "bindings" / "python" / "omega_cognitive_kernel_python.pyi"
     compile(stub_path.read_text(encoding="utf-8"), str(stub_path), "exec")
+
+
+def test_attribution_tracker_hysteresis_and_classification():
+    tracker = ok.AttributionTracker(
+        min_sensor_confidence=0.5,
+        healthy_error_threshold=0.35,
+        enter_not_shan_streak=2,
+        recover_shan_streak=2,
+    )
+    assert tracker.regime() == "shan"
+
+    s1 = tracker.observe(0.80, sensor_confidence=0.20)
+    assert s1["attribution"] == "sensor"
+    assert s1["regime"] == "shan"
+    assert tracker.bad_streak() == 1
+
+    s2 = tracker.observe(0.75, sensor_confidence=0.95)
+    assert s2["attribution"] == "model"
+    assert s2["regime"] == "not_shan"
+    assert tracker.regime() == "not_shan"
+
+    s3 = tracker.observe(0.10, sensor_confidence=0.95, input_valid=False)
+    assert s3["attribution"] == "input"
+
+    tracker.observe(0.10, sensor_confidence=0.95)
+    s5 = tracker.observe(0.10, sensor_confidence=0.95)
+    assert s5["attribution"] == "none"
+    assert s5["regime"] == "shan"
+    assert tracker.good_streak() == 2

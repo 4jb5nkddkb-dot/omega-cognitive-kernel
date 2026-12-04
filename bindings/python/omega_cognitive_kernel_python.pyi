@@ -580,3 +580,24 @@ class ScopedAdaptiveGuard:
         exc_val: BaseException | None = None,
         exc_tb: TracebackType | None = None,
     ) -> bool: ...
+
+
+class AttributionTracker:
+    """Thread-safe error attribution classifier (`none`/`sensor`/`model`/`input`) and `shan`/`not_shan` streak tracker."""
+
+    def __init__(
+        self,
+        min_sensor_confidence: float = 0.50,
+        healthy_error_threshold: float = 0.35,
+        enter_not_shan_streak: int = 2,
+        recover_shan_streak: int = 3,
+    ) -> None: ...
+    def observe(
+        self,
+        error: float,
+        sensor_confidence: float = 1.0,
+        input_valid: bool = True,
+    ) -> dict[str, Any]: ...
+    def regime(self) -> str: ...
+    def good_streak(self) -> int: ...
+    def bad_streak(self) -> int: ...

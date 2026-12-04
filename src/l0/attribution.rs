@@ -166,6 +166,49 @@ impl AttributionTracker {
             ErrorAttribution::None
         };
 
+        self.record_attribution(attribution, max_error, min_confidence)
+    }
+
+    /// Classifies scalar external telemetry `(error, sensor_confidence, input_valid)` and
+    /// advances the `Shan` / `NotShan` hysteresis state machine directly without needing a
+    /// full L0 [`Trajectory`].
+    pub fn observe_metrics(
+        &mut self,
+        error: f64,
+        sensor_confidence: f64,
+        input_valid: bool,
+    ) -> AttributionSnapshot {
+        let has_non_finite = !error.is_finite() || !sensor_confidence.is_finite();
+        let max_error = if error.is_finite() && error > 0.0 {
+            error
+        } else {
+            0.0
+        };
+        let min_confidence = if sensor_confidence.is_finite() {
+            sensor_confidence.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        let attribution = if has_non_finite || !input_valid {
+            ErrorAttribution::Input
+        } else if min_confidence < self.config.min_sensor_confidence {
+            ErrorAttribution::Sensor
+        } else if max_error > self.config.healthy_error_threshold {
+            ErrorAttribution::Model
+        } else {
+            ErrorAttribution::None
+        };
+
+        self.record_attribution(attribution, max_error, min_confidence)
+    }
+
+    fn record_attribution(
+        &mut self,
+        attribution: ErrorAttribution,
+        max_error: f64,
+        min_confidence: f64,
+    ) -> AttributionSnapshot {
         if attribution == ErrorAttribution::None {
             self.good_streak = self.good_streak.saturating_add(1);
             self.bad_streak = 0;
