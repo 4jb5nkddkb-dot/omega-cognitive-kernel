@@ -75,6 +75,10 @@ pub mod critic;
 pub mod error;
 #[doc(hidden)]
 pub mod goals;
+/// High-availability single-active leader lease management.
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+pub mod ha;
 #[doc(hidden)]
 pub mod introspect;
 /// World-interaction layer for observation, prediction, decision-making, and execution.
@@ -126,6 +130,10 @@ pub use config::{
 };
 pub use critic::{Critic, ReflectionReport, RewardSignal, TrialBudget};
 pub use error::{OmegaError, Result};
+#[cfg(feature = "std")]
+pub use ha::{
+    InMemoryLeaseBackend, LeaseBackend, LeaseConfig, LeaseError, LeaseManager, LeaseState,
+};
 pub use orchestrator::{OmegaOrchestrator, StepResult};
 #[cfg(all(feature = "std", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "async"))))]
