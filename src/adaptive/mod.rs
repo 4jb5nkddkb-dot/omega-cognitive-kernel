@@ -38,7 +38,7 @@ pub use eval::{
     ADAPTIVE_EVAL_VALIDATION_SEEDS, ADAPTIVE_EVAL_VALIDATION_START_SEED,
 };
 #[cfg(feature = "std")]
-pub use guard::{AdaptiveGuard, GuardProposalResult, GuardStats};
+pub use guard::{AdaptiveGuard, GuardProposalResult, GuardStats, AdaptiveGuardConfig, ParameterBoundConfig, ConfigWatcherHandle};
 #[cfg(feature = "std")]
 pub use scoped::ScopedAdaptiveGuard;
 #[cfg(feature = "std")]

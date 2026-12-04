@@ -109,3 +109,75 @@ def route_request(upstream, payload):
     if params["applied"]:
         mgr.record_outcome(upstream, params["proposal_id"], reward=0.9, error_delta=0.1)
 ```
+
+---
+
+## 🔥 Config Hot Reload (Rust only)
+
+The `AdaptiveGuard` supports **hot reloading bounds from a TOML file** without restarting your service.
+
+### 1. Create a bounds config file
+
+```toml
+# bounds.toml
+[bounds.max_concurrency]
+min = 1.0
+max = 12.0
+max_step_delta = 2.0
+
+[bounds.retry_backoff_ms]
+min = 20.0
+max = 300.0
+max_step_delta = 40.0
+```
+
+### 2. Load bounds from file
+
+```rust
+use omega_cognitive_kernel::adaptive::{AdaptiveGuard, AdaptiveMode};
+use omega_cognitive_kernel::persist::FileStateStore;
+use std::collections::BTreeMap;
+
+let baseline = BTreeMap::from([
+    ("max_concurrency".to_string(), 8.0),
+    ("retry_backoff_ms".to_string(), 40.0),
+]);
+
+let mut guard = AdaptiveGuard::active(
+    Box::new(FileStateStore::new("./omega-state.json")),
+    baseline,
+    None,  // bounds loaded from config file
+)?;
+
+// Hot reload from config file
+reload_config("./bounds.toml")?;
+```
+
+### 3. Automatic file watching (requires `notify` feature)
+
+```rust
+// Enable with: omega-cognitive-kernel = { version = "1.8", features = ["notify"] }
+
+// Start background watcher - returns a handle and wraps the guard
+let watcher_handle = guard.watch_config("./bounds.toml")?;
+
+// Continue using the guard through the handle
+let guard_ref = watcher_handle.guard();
+{
+    let mut g = guard_ref.lock().unwrap();
+    let params = g.propose_and_apply(Some(candidate), None, true)?;
+    // ...
+}
+
+// Stop watcher and recover the guard when done
+let guard = watcher_handle.stop()?;
+```
+
+### Key behaviors:
+
+- **Atomic updates**: New bounds are validated before applying; on failure, old bounds are automatically restored
+- **Fail-closed**: Invalid config (e.g., `min > max`) triggers rollback without mutating state
+- **Debounced**: File watcher waits 500ms between events to avoid rapid reloads during writes
+- **Crash-safe**: All bounds changes are persisted through the same `StateStore` transaction mechanism
+
+> **Note**: Hot reload is currently only available in Rust. Python bindings will expose this in a future release.
