@@ -6,6 +6,19 @@
 - Restore applied execution receipts and persisted parameter bounds when reopening `AdaptiveGuard`, allowing post-restart feedback without silently removing safety limits.
 - Create multi-route guard state directories with owner-only permissions by default.
 
+## [1.8.0] - 2026-12-04
+
+### Added
+- **OpenTelemetry OTLP/gRPC Exporter (M1-3, `#285`):** Added optional `otel` feature (`opentelemetry 0.33`, `opentelemetry_sdk 0.33`, `opentelemetry-otlp 0.33`, `tonic 0.14`) with `src/telemetry/otel.rs` (`OtelExporter`, `OtelConfig`, `OtelError`, `init_otel()`) reusing canonical M1-1 `omega_adaptive_*` metric names and `scope` attributes, plus optional `--otlp-endpoint` / `OTEL_EXPORTER_OTLP_ENDPOINT` export in `examples/observability/gateway_metrics_server.py`.
+- **Single-Active HA Leader Lease & Failover Reconciliation (M1-4, `#286`):** Added `src/ha/lease.rs` (`LeaseManager`, `LeaseConfig`, `LeaseState`, `LeaseBackend`, deterministic `InMemoryLeaseBackend`, and zero-extra-dependency HTTP `EtcdLeaseBackend` / `ConsulLeaseBackend` under `ureq`) and `ScopedAdaptiveGuard::with_lease` + automatic `reconcile()` on lease expiration or epoch takeover, verified by `ha_lease_failover`.
+- **AdaptiveGuard Config Hot Reload (M1-2, `f3a561d`, `#284`):** Added `AdaptiveGuard::reload_config` (TOML bounds reload with atomic rollback on validation/storage failure) and optional `notify`-backed `watch_config` (`ConfigWatcherHandle`), gated cleanly behind `toml` and `notify` features with `CC0-1.0` allowed in `deny.toml`.
+- **PrometheusRule Alerting & Observability Stack (M1-1, `f1dc9ed`, `#275`, `#276`):** Added Kubernetes `PrometheusRule` alerting rules, causal input-signal Grafana panels, and interactive static observability demo (`examples/observability/index.html`).
+
+### Fixed
+- **External-Loop Recovery (`7ea497a`):** Fixed `recover()` to locate the latest `Responded` record rather than assuming the last journal record is a response.
+- **AdaptiveGuard Restart & State Dir Permissions (`a839f22`):** Preserved applied execution mappings and bounds across restarts and enforced private state directory permissions.
+- **CI Feature Gating & Native Wheel Queue (`#284`, `#287`):** Properly gated `notify`/`toml` hot-reload exports, eliminated the final two production `.unwrap()` calls in `ConfigWatcherHandle::stop`, and narrowed PR native wheel triggers.
+
 ## [1.7.0] - 2026-12-04
 
 ### Added
