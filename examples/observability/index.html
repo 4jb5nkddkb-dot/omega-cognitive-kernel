@@ -1,1 +1,92 @@
-404: Not Found
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Omega Cognitive Kernel - 自适应护栏实时演示</title>
+    <meta name="description" content="输入信号↔输出动作同屏因果可视化 - 零安装、零配置、即开即玩">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { 
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #0f0f23 0%, #1a1a3e 50%, #0f0f23 100%);
+            min-height: 100vh; color: #e8e8f0; line-height: 1.6;
+        }
+        .container { max-width: 1200px; margin: 0 auto; padding: 2rem; }
+        .hero { text-align: center; padding: 3rem 0; }
+        .logo { font-size: 3rem; font-weight: 700; background: linear-gradient(135deg, #00d4aa, #00a3e0); -webkit-background-clip: text; -webkit-text-fill-color: transparent; margin-bottom: 1rem; }
+        .tagline { font-size: 1.25rem; color: #8b8bb8; margin-bottom: 2rem; }
+        .status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1.5rem; margin-top: 3rem; }
+        .status-card { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 1.5rem; transition: all 0.3s; }
+        .status-card:hover { border-color: #00d4aa; box-shadow: 0 8px 32px rgba(0,212,170,0.15); }
+        .card-title { font-size: 1.1rem; font-weight: 600; margin-bottom: 0.5rem; color: #00d4aa; }
+        .card-desc { color: #8b8bb8; font-size: 0.95rem; }
+        .metric { display: flex; justify-content: space-between; align-items: center; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid rgba(255,255,255,0.05); }
+        .metric-label { color: #8b8bb8; }
+        .metric-value { font-family: 'JetBrains Mono', monospace; font-weight: 600; color: #00d4aa; }
+        .links { display: flex; justify-content: center; gap: 1rem; margin-top: 3rem; flex-wrap: wrap; }
+        .btn { padding: 0.75rem 1.5rem; border-radius: 8px; font-weight: 600; text-decoration: none; transition: all 0.2s; }
+        .btn-primary { background: linear-gradient(135deg, #00d4aa, #00a3e0); color: #0f0f23; }
+        .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(0,212,170,0.4); }
+        .btn-secondary { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); color: #e8e8f0; }
+        .btn-secondary:hover { border-color: #00d4aa; background: rgba(0,212,170,0.1); }
+        .live-indicator { display: inline-flex; align-items: center; gap: 0.5rem; color: #00d4aa; font-size: 0.9rem; }
+        .pulse { width: 8px; height: 8px; background: #00d4aa; border-radius: 50%; animation: pulse 2s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+        .code-block { background: rgba(0,0,0,0.3); border-radius: 8px; padding: 1rem; overflow-x: auto; font-family: 'JetBrains Mono', monospace; font-size: 0.85rem; margin-top: 1rem; }
+        .code-block .comment { color: #6a6a8a; }
+        .code-block .keyword { color: #00d4aa; }
+        .code-block .string { color: #ffd700; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="hero">
+            <div class="logo">Ω Omega Cognitive Kernel</div>
+            <p class="tagline">自适应限流/重试/熔断实时动画 · 输入信号↔输出动作同屏因果</p>
+            <div class="live-indicator"><span class="pulse"></span>实时演示运行中</div>
+        </div>
+        
+        <div class="status-grid">
+            <div class="status-card">
+                <div class="card-title">📊 实时指标面板</div>
+                <div class="card-desc">Grafana 仪表盘显示自适应护栏的实时状态：最大并发、重试退避、策略版本、学习更新率</div>
+                <div class="metric"><span class="metric-label">Grafana</span><span class="metric-value">:3000</span></div>
+            </div>
+            
+            <div class="status-card">
+                <div class="card-title">📈 Prometheus 指标</div>
+                <div class="card-desc">原始 /metrics 端点，暴露 omega_adaptive_* 系列指标供 Prometheus 抓取</div>
+                <div class="metric"><span class="metric-label">Metrics</span><span class="metric-value">:9108/metrics</span></div>
+            </div>
+            
+            <div class="status-card">
+                <div class="card-title">⚙️ 网关模拟器</div>
+                <div class="card-desc">后台运行流量模拟器：健康流量 → 传感器噪声爆发 → 上游过载 → 恢复，完整演示自适应调节过程</div>
+                <div class="metric"><span class="metric-label">模拟周期</span><span class="metric-value">24 步</span></div>
+            </div>
+            
+            <div class="status-card">
+                <div class="card-title">🔬 归因追踪器</div>
+                <div class="card-desc">AttributionTracker 区分 Sensor/Model/Input 故障，Shan/NotShan 迟滞防止误触发</div>
+                <div class="metric"><span class="metric-label">置信度阈值</span><span class="metric-value">0.50</span></div>
+            </div>
+        </div>
+        
+        <div class="links">
+            <a href="http://localhost:3000" class="btn btn-primary" target="_blank">打开 Grafana 仪表盘</a>
+            <a href="http://localhost:9090" class="btn btn-secondary" target="_blank">打开 Prometheus</a>
+            <a href="http://localhost:9108/metrics" class="btn btn-secondary" target="_blank">查看原始 Metrics</a>
+        </div>
+        
+        <div class="code-block">
+            <span class="comment"># 一键启动完整演示栈</span><br>
+            <span class="keyword">cd</span> examples/observability<br>
+            <span class="keyword">docker compose up</span><br><br>
+            <span class="comment"># 或直接运行 Python 服务（无需 Docker）</span><br>
+            <span class="keyword">pip install</span> omega-cognitive-kernel prometheus-client<br>
+            <span class="keyword">python3</span> gateway_metrics_server.py <span class="string">--port 9108</span>
+        </div>
+    </div>
+</body>
+</html>
