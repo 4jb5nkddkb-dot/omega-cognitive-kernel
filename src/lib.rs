@@ -103,6 +103,10 @@ pub mod safety;
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod task;
+/// Optional OpenTelemetry OTLP/gRPC telemetry exporter.
+#[cfg(all(feature = "std", feature = "otel"))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "otel"))))]
+pub mod telemetry;
 /// Shared domain and state types used by the public kernel API.
 pub mod types;
 
@@ -138,6 +142,9 @@ pub use task::{
     L2_GAIN_DEFAULT_RUNS, L2_GAIN_DEFAULT_STEPS, L2_GAIN_DISCOVERY_SEED, L2_GAIN_SCENARIOS,
     L2_GAIN_VALIDATION_SEED,
 };
+#[cfg(all(feature = "std", feature = "otel"))]
+#[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "otel"))))]
+pub use telemetry::{init_otel, OtelConfig, OtelError, OtelExporter};
 pub use types::*;
 
 // Public adapter surface — implement these to plug real world I/O into the kernel.
