@@ -7,13 +7,19 @@ use crate::adaptive::session::AdaptiveSessionError;
 use crate::adaptive::types::{
     AdaptiveMode, FeedbackReceipt, ParameterBound, RecoveryRecommendation,
 };
+#[cfg(feature = "sqlite")]
+use crate::persist::SqliteStateStore;
 use crate::persist::{FileStateStore, MemoryStateStore, StateStore};
 
 /// Sanitizes a logical scope name into a safe `<scope>.json` filename.
 ///
 /// Replaces any contiguous run of characters outside `[A-Za-z0-9_.-]` with `_`,
 /// and rejects empty or path-traversal names (`.`, `..`).
-pub fn safe_scope_filename(scope: &str) -> Result<String, AdaptiveSessionError> {
+/// Sanitizes a logical scope name into a safe `<scope>.<ext>` filename.
+pub fn safe_scope_filename_with_ext(
+    scope: &str,
+    ext: &str,
+) -> Result<String, AdaptiveSessionError> {
     let trimmed = scope.trim();
     if trimmed.is_empty() {
         return Err(AdaptiveSessionError::Storage(
@@ -38,7 +44,12 @@ pub fn safe_scope_filename(scope: &str) -> Result<String, AdaptiveSessionError> 
             "scope name must not be empty".to_string(),
         ));
     }
-    Ok(format!("{cleaned}.json"))
+    Ok(format!("{cleaned}.{ext}"))
+}
+
+/// Sanitizes a logical scope name into a safe `<scope>.json` filename.
+pub fn safe_scope_filename(scope: &str) -> Result<String, AdaptiveSessionError> {
+    safe_scope_filename_with_ext(scope, "json")
 }
 
 fn escape_prom_label(value: &str) -> String {
@@ -91,8 +102,27 @@ pub fn aggregate_prometheus_text<'a, S: AsRef<str>>(
 /// in-memory store or by `<state_dir>/<sanitized_scope>.json`, supporting per-scope
 /// [`ParameterBound`] enforcement, unified status inspection, and aggregated
 /// Prometheus exposition with `scope="..."` labels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScopedStoreBackend {
+    Json,
+    #[cfg(feature = "sqlite")]
+    Sqlite,
+}
+
+impl ScopedStoreBackend {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Json => "json",
+            #[cfg(feature = "sqlite")]
+            Self::Sqlite => "db",
+        }
+    }
+}
+
+/// Multi-upstream / multi-route namespace manager isolating one [`AdaptiveGuard`] per scope.
 pub struct ScopedAdaptiveGuard {
     state_dir: Option<PathBuf>,
+    backend: ScopedStoreBackend,
     guards: BTreeMap<String, AdaptiveGuard>,
 }
 
@@ -108,6 +138,21 @@ impl ScopedAdaptiveGuard {
         }
         Ok(Self {
             state_dir,
+            backend: ScopedStoreBackend::Json,
+            guards: BTreeMap::new(),
+        })
+    }
+
+    /// Creates a [`ScopedAdaptiveGuard`] backed by per-scope SQLite WAL databases
+    /// (`<state_dir>/<sanitized_scope>.db`) for concurrent multi-process safety.
+    #[cfg(feature = "sqlite")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
+    pub fn with_sqlite_dir(state_dir: PathBuf) -> Result<Self, AdaptiveSessionError> {
+        std::fs::create_dir_all(&state_dir)
+            .map_err(|e| AdaptiveSessionError::Storage(e.to_string()))?;
+        Ok(Self {
+            state_dir: Some(state_dir),
+            backend: ScopedStoreBackend::Sqlite,
             guards: BTreeMap::new(),
         })
     }
@@ -116,6 +161,7 @@ impl ScopedAdaptiveGuard {
     pub fn in_memory() -> Self {
         Self {
             state_dir: None,
+            backend: ScopedStoreBackend::Json,
             guards: BTreeMap::new(),
         }
     }
@@ -134,11 +180,14 @@ impl ScopedAdaptiveGuard {
         bounds: Option<BTreeMap<String, ParameterBound>>,
     ) -> Result<&mut AdaptiveGuard, AdaptiveSessionError> {
         let scope = scope.into();
-        let filename = safe_scope_filename(&scope)?;
+        let ext = self.backend.extension();
+        let filename = safe_scope_filename_with_ext(&scope, ext)?;
         if self.state_dir.is_some() {
             for existing_scope in self.guards.keys() {
                 if existing_scope != &scope
-                    && safe_scope_filename(existing_scope).ok().as_deref()
+                    && safe_scope_filename_with_ext(existing_scope, ext)
+                        .ok()
+                        .as_deref()
                         == Some(filename.as_str())
                 {
                     return Err(AdaptiveSessionError::Storage(format!(
@@ -147,9 +196,16 @@ impl ScopedAdaptiveGuard {
                 }
             }
         }
-        let store: Box<dyn StateStore> = match self.state_dir {
-            Some(ref dir) => Box::new(FileStateStore::new(dir.join(filename))),
-            None => Box::new(MemoryStateStore::new()),
+        let store: Box<dyn StateStore> = match (&self.state_dir, self.backend) {
+            (Some(dir), ScopedStoreBackend::Json) => {
+                Box::new(FileStateStore::new(dir.join(filename)))
+            }
+            #[cfg(feature = "sqlite")]
+            (Some(dir), ScopedStoreBackend::Sqlite) => Box::new(
+                SqliteStateStore::open(dir.join(filename))
+                    .map_err(|e| AdaptiveSessionError::Storage(e.to_string()))?,
+            ),
+            (None, _) => Box::new(MemoryStateStore::new()),
         };
         let guard = AdaptiveGuard::open(store, mode, baseline_params, bounds)?;
         self.guards.insert(scope.clone(), guard);
@@ -432,6 +488,53 @@ mod tests {
             .err()
             .expect("distinct scope sanitizing to same filename must fail closed");
         assert!(err.to_string().contains("collides"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn scoped_guard_sqlite_wal_persists_isolated_scopes_across_restarts() {
+        let dir = std::env::temp_dir().join(format!(
+            "omega_scoped_sqlite_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        let mut mgr = ScopedAdaptiveGuard::with_sqlite_dir(dir.clone()).expect("sqlite scoped");
+        mgr.register(
+            "openai",
+            BTreeMap::from([("max_concurrency".to_string(), 4.0)]),
+            AdaptiveMode::Active,
+            None,
+        )
+        .expect("register openai");
+        let step = mgr
+            .propose_and_apply(
+                "openai",
+                Some(BTreeMap::from([("max_concurrency".to_string(), 2.0)])),
+                None,
+                false,
+            )
+            .expect("apply");
+        assert!(step.applied);
+        mgr.record_outcome("openai", &step.proposal_id.unwrap(), 0.9, 0.0, 0.0)
+            .expect("settle");
+        assert!(dir.join("openai.db").exists());
+
+        // Reload from SQLite WAL directory
+        let mut mgr2 = ScopedAdaptiveGuard::with_sqlite_dir(dir.clone()).expect("reopen sqlite");
+        mgr2.register(
+            "openai",
+            BTreeMap::from([("max_concurrency".to_string(), 4.0)]),
+            AdaptiveMode::Active,
+            None,
+        )
+        .expect("reload openai");
+        assert_eq!(mgr2.params("openai").unwrap()["max_concurrency"], 2.0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -803,6 +803,7 @@ fn main() -> anyhow::Result<()> {
             baseline_json,
             bounds_json,
             state_dir,
+            state_dir_backend,
         } => {
             let baseline: std::collections::BTreeMap<String, f64> =
                 serde_json::from_str(baseline_json)?;
@@ -816,8 +817,9 @@ fn main() -> anyhow::Result<()> {
                 None => None,
             };
             let mut server = match state_dir {
-                Some(dir) => cli::mcp::NativeMcpServer::open_scoped(
+                Some(dir) => cli::mcp::NativeMcpServer::open_scoped_with_backend(
                     Some(dir.clone()),
+                    state_dir_backend,
                     mode,
                     baseline,
                     bounds,

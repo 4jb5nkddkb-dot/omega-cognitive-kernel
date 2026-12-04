@@ -315,8 +315,11 @@ pub(crate) enum Commands {
         /// Optional per-parameter safety bounds JSON object ({"param":{"min":...,"max":...,"max_step_delta":...}}).
         #[arg(long)]
         bounds_json: Option<String>,
-        /// Optional directory for multi-route ScopedAdaptiveGuard persistence (one `<scope>.json` per scope).
+        /// Optional directory for multi-route ScopedAdaptiveGuard persistence (one `<scope>.json` or `<scope>.db` per scope).
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        /// Persistence backend for `--state-dir`: `json` (default) or `sqlite` (requires `sqlite` / `sqlite-bundled` feature).
+        #[arg(long, default_value = "json")]
+        state_dir_backend: String,
     },
 }
