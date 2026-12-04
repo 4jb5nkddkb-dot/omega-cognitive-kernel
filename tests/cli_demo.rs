@@ -495,7 +495,7 @@ fn native_mcp_serve_handles_jsonrpc_bounds_and_metrics_over_stdio() {
             .as_array()
             .expect("tools")
             .len(),
-        7
+        8
     );
     // Out-of-bounds proposal rejected with JSON-RPC error
     assert!(responses[2]["error"]["message"]

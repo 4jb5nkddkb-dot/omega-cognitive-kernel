@@ -4,6 +4,9 @@ use omega_cognitive_kernel::adaptive::{
     AdaptiveSessionError, DurableAdaptiveSession, ExecutionReceipt, FeedbackOutcome,
     FeedbackRequest, ParameterBound, PolicySnapshot, ProposalRequest,
 };
+use omega_cognitive_kernel::l0::{
+    AttributionTracker as CoreAttributionTracker, AttributionTrackerConfig, HealthRegime,
+};
 use omega_cognitive_kernel::persist::{FileStateStore, MemoryStateStore, StateStore};
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -718,5 +721,95 @@ impl ScopedAdaptiveGuard {
         _exc_tb: Option<Bound<'_, PyAny>>,
     ) -> bool {
         false
+    }
+}
+
+
+/// Thread-safe Rust-core error attribution classifier (`none`/`sensor`/`model`/`input`)
+/// and `shan`/`not_shan` hysteresis streak tracker.
+#[pyclass]
+pub struct AttributionTracker {
+    inner: Mutex<CoreAttributionTracker>,
+}
+
+#[pymethods]
+impl AttributionTracker {
+    #[new]
+    #[pyo3(signature = (
+        min_sensor_confidence=0.50,
+        healthy_error_threshold=0.35,
+        enter_not_shan_streak=2,
+        recover_shan_streak=3
+    ))]
+    pub fn new(
+        min_sensor_confidence: f64,
+        healthy_error_threshold: f64,
+        enter_not_shan_streak: u32,
+        recover_shan_streak: u32,
+    ) -> PyResult<Self> {
+        if !min_sensor_confidence.is_finite() || !healthy_error_threshold.is_finite() {
+            return Err(PyValueError::new_err(
+                "attribution thresholds must be finite floats",
+            ));
+        }
+        let cfg = AttributionTrackerConfig {
+            min_sensor_confidence,
+            healthy_error_threshold,
+            enter_not_shan_streak,
+            recover_shan_streak,
+        };
+        Ok(Self {
+            inner: Mutex::new(CoreAttributionTracker::new(cfg)),
+        })
+    }
+
+    /// Classifies `(error, sensor_confidence, input_valid)` and advances the `shan`/`not_shan` streak.
+    #[pyo3(signature = (error, sensor_confidence=1.0, input_valid=true))]
+    pub fn observe(
+        &self,
+        py: Python<'_>,
+        error: f64,
+        sensor_confidence: f64,
+        input_valid: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let snap = self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("attribution tracker lock poisoned"))?
+            .observe_metrics(error, sensor_confidence, input_valid);
+        let value =
+            serde_json::to_value(&snap).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Returns the active regime (`"shan"` or `"not_shan"`).
+    pub fn regime(&self) -> PyResult<&'static str> {
+        let r = self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("attribution tracker lock poisoned"))?
+            .regime();
+        Ok(match r {
+            HealthRegime::Shan => "shan",
+            HealthRegime::NotShan => "not_shan",
+        })
+    }
+
+    /// Returns the current consecutive healthy step streak.
+    pub fn good_streak(&self) -> PyResult<u32> {
+        Ok(self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("attribution tracker lock poisoned"))?
+            .good_streak())
+    }
+
+    /// Returns the current consecutive unhealthy step streak.
+    pub fn bad_streak(&self) -> PyResult<u32> {
+        Ok(self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("attribution tracker lock poisoned"))?
+            .bad_streak())
     }
 }
