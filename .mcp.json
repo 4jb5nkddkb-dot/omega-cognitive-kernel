@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "omega-guard": {
+      "command": "omega-kernel",
+      "args": [
+        "mcp-serve",
+        "--state-dir",
+        "./.omega-mcp-state",
+        "--state-dir-backend",
+        "sqlite"
+      ]
+    }
+  }
+}
