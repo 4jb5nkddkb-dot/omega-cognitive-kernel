@@ -266,7 +266,9 @@ struct ExternalRequestContext<'a> {
     checkpointing: bool,
 }
 
-fn external_context_digest<O, D, E>(session: &ClosedLoopSession<O, D, E>) -> Result<String, OmegaError>
+fn external_context_digest<O, D, E>(
+    session: &ClosedLoopSession<O, D, E>,
+) -> Result<String, OmegaError>
 where
     O: Observer,
     D: crate::l0::decision::DecisionMaker,

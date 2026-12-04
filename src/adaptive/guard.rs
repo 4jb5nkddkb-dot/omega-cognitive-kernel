@@ -1,7 +1,10 @@
 use std::boxed::Box;
 use std::collections::BTreeMap;
+#[cfg(feature = "toml")]
 use std::path::Path;
+#[cfg(all(feature = "notify", feature = "toml"))]
 use std::sync::Arc;
+#[cfg(all(feature = "notify", feature = "toml"))]
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -419,7 +422,7 @@ impl AdaptiveGuard {
     /// This method:
     /// 1. Parses the TOML file into [`AdaptiveGuardConfig`]
     /// 2. Validates all bounds by converting to [`ParameterBound`]
-    /// 3. Atomically applies the new bounds via [`set_bounds()`]
+    /// 3. Atomically applies the new bounds via `set_parameter_bounds()`
     /// 4. On failure, rolls back to the previous bounds automatically
     ///
     /// # Errors
@@ -427,21 +430,25 @@ impl AdaptiveGuard {
     /// - File cannot be read or parsed
     /// - Bounds validation fails
     /// - Storage persistence fails (in which case the old bounds are restored)
+    #[cfg(feature = "toml")]
     pub fn reload_config<P: AsRef<Path>>(&mut self, path: P) -> Result<(), AdaptiveSessionError> {
         let path = path.as_ref();
 
         // Read and parse the config file
-        let content = std::fs::read_to_string(path)
-            .map_err(|e| AdaptiveSessionError::Storage(format!("failed to read config file: {e}")))?;
+        let content = std::fs::read_to_string(path).map_err(|e| {
+            AdaptiveSessionError::Storage(format!("failed to read config file: {e}"))
+        })?;
 
-        let config: AdaptiveGuardConfig = toml::from_str(&content)
-            .map_err(|e| AdaptiveSessionError::Storage(format!("failed to parse config file: {e}")))?;
+        let config: AdaptiveGuardConfig = toml::from_str(&content).map_err(|e| {
+            AdaptiveSessionError::Storage(format!("failed to parse config file: {e}"))
+        })?;
 
         // Validate and convert all bounds
         let mut new_bounds = BTreeMap::new();
         for (name, bound_config) in config.bounds {
-            let bound = bound_config.to_parameter_bound()
-                .map_err(|e| AdaptiveSessionError::Storage(format!("invalid bound for {name}: {e}")))?;
+            let bound = bound_config.to_parameter_bound().map_err(|e| {
+                AdaptiveSessionError::Storage(format!("invalid bound for {name}: {e}"))
+            })?;
             new_bounds.insert(name, bound);
         }
 
@@ -465,12 +472,12 @@ impl AdaptiveGuard {
     ///
     /// Note: This method consumes the guard and returns a new guard wrapped in the watcher handle.
     /// The original guard should not be used after calling this method.
-    #[cfg(feature = "notify")]
+    #[cfg(all(feature = "notify", feature = "toml"))]
     pub fn watch_config<P: AsRef<Path>>(
         self,
         path: P,
     ) -> Result<ConfigWatcherHandle, AdaptiveSessionError> {
-        use notify::{RecommendedWatcher, Watcher, Config as NotifyConfig, EventKind};
+        use notify::{Config as NotifyConfig, EventKind, RecommendedWatcher, Watcher};
         use std::sync::mpsc::channel;
 
         let path = path.as_ref().to_path_buf();
@@ -482,10 +489,10 @@ impl AdaptiveGuard {
         let mut watcher = RecommendedWatcher::new(
             move |res: Result<notify::Event, notify::Error>| {
                 if let Ok(event) = res {
-                    if matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
-                        if event.paths.iter().any(|p| p == &path_for_closure) {
-                            let _ = tx.send(());
-                        }
+                    if matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_))
+                        && event.paths.iter().any(|p| p == &path_for_closure)
+                    {
+                        let _ = tx.send(());
                     }
                 }
             },
@@ -493,8 +500,11 @@ impl AdaptiveGuard {
         )
         .map_err(|e| AdaptiveSessionError::Storage(format!("failed to create watcher: {e}")))?;
 
-        watcher.watch(&path, notify::RecursiveMode::NonRecursive)
-            .map_err(|e| AdaptiveSessionError::Storage(format!("failed to watch config file: {e}")))?;
+        watcher
+            .watch(&path, notify::RecursiveMode::NonRecursive)
+            .map_err(|e| {
+                AdaptiveSessionError::Storage(format!("failed to watch config file: {e}"))
+            })?;
 
         let guard_clone = guard.clone();
         let path_clone = path.clone();
@@ -522,19 +532,11 @@ impl AdaptiveGuard {
 }
 
 /// Configuration file format for AdaptiveGuard hot reload.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AdaptiveGuardConfig {
     /// Per-parameter safety bounds (min, max, max_step_delta).
     pub bounds: BTreeMap<String, ParameterBoundConfig>,
-}
-
-impl Default for AdaptiveGuardConfig {
-    fn default() -> Self {
-        Self {
-            bounds: BTreeMap::new(),
-        }
-    }
 }
 
 /// Serializable parameter bound configuration.
@@ -557,14 +559,14 @@ impl ParameterBoundConfig {
 }
 
 /// Handle for stopping a config file watcher.
-#[cfg(feature = "notify")]
+#[cfg(all(feature = "notify", feature = "toml"))]
 pub struct ConfigWatcherHandle {
     watcher: std::sync::Mutex<Option<notify::RecommendedWatcher>>,
     thread: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     guard: Arc<std::sync::Mutex<AdaptiveGuard>>,
 }
 
-#[cfg(feature = "notify")]
+#[cfg(all(feature = "notify", feature = "toml"))]
 impl ConfigWatcherHandle {
     /// Returns a reference to the inner guard for continued use.
     pub fn guard(&self) -> Arc<std::sync::Mutex<AdaptiveGuard>> {
@@ -574,8 +576,17 @@ impl ConfigWatcherHandle {
     /// Stops the watcher and waits for the background thread to finish.
     /// Returns the inner guard for continued use.
     pub fn stop(self) -> Result<AdaptiveGuard, AdaptiveSessionError> {
-        let _ = self.watcher.lock().unwrap().take();
-        if let Some(handle) = self.thread.lock().unwrap().take() {
+        let _ = self
+            .watcher
+            .lock()
+            .map_err(|_| AdaptiveSessionError::Storage("watcher lock poisoned".to_string()))?
+            .take();
+        if let Some(handle) = self
+            .thread
+            .lock()
+            .map_err(|_| AdaptiveSessionError::Storage("thread lock poisoned".to_string()))?
+            .take()
+        {
             handle.join().ok();
         }
         let guard = Arc::try_unwrap(self.guard)
@@ -776,12 +787,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(feature = "toml")]
     #[test]
     fn adaptive_guard_hot_reload_bounds() {
-        let tmp = std::env::temp_dir().join(format!(
-            "omega-guard-hot-reload-{}",
-            crate::new_uuid()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("omega-guard-hot-reload-{}", crate::new_uuid()));
         std::fs::create_dir_all(&tmp).expect("temp dir");
         let config_path = tmp.join("bounds.toml");
         let state_path = tmp.join("guard.json");
@@ -802,9 +812,20 @@ max_step_delta = 2.0
         )
         .expect("open active guard");
 
-        guard.reload_config(&config_path).expect("reload initial config");
-        assert_eq!(guard.bounds().get("max_concurrency").map(|b| b.max), Some(8.0));
-        assert_eq!(guard.bounds().get("max_concurrency").map(|b| b.max_step_delta), Some(Some(2.0)));
+        guard
+            .reload_config(&config_path)
+            .expect("reload initial config");
+        assert_eq!(
+            guard.bounds().get("max_concurrency").map(|b| b.max),
+            Some(8.0)
+        );
+        assert_eq!(
+            guard
+                .bounds()
+                .get("max_concurrency")
+                .map(|b| b.max_step_delta),
+            Some(Some(2.0))
+        );
 
         let err = guard
             .propose_and_apply(
@@ -813,7 +834,10 @@ max_step_delta = 2.0
                 false,
             )
             .expect_err("out-of-bounds must fail closed");
-        assert_eq!(err, AdaptiveSessionError::Protocol(AdaptiveError::ParameterOutOfBounds));
+        assert_eq!(
+            err,
+            AdaptiveSessionError::Protocol(AdaptiveError::ParameterOutOfBounds)
+        );
 
         let updated_config = r#"
 [bounds.max_concurrency]
@@ -823,9 +847,20 @@ max_step_delta = 4.0
 "#;
         std::fs::write(&config_path, updated_config).expect("write updated config");
 
-        guard.reload_config(&config_path).expect("reload updated config");
-        assert_eq!(guard.bounds().get("max_concurrency").map(|b| b.max), Some(16.0));
-        assert_eq!(guard.bounds().get("max_concurrency").map(|b| b.max_step_delta), Some(Some(4.0)));
+        guard
+            .reload_config(&config_path)
+            .expect("reload updated config");
+        assert_eq!(
+            guard.bounds().get("max_concurrency").map(|b| b.max),
+            Some(16.0)
+        );
+        assert_eq!(
+            guard
+                .bounds()
+                .get("max_concurrency")
+                .map(|b| b.max_step_delta),
+            Some(Some(4.0))
+        );
 
         let res = guard
             .propose_and_apply(
@@ -843,11 +878,22 @@ min = 10.0
 max = 5.0
 "#;
         std::fs::write(&config_path, invalid_config).expect("write invalid config");
-        let err = guard.reload_config(&config_path).expect_err("invalid config should fail");
+        let err = guard
+            .reload_config(&config_path)
+            .expect_err("invalid config should fail");
         assert!(matches!(err, AdaptiveSessionError::Storage(_)));
 
-        assert_eq!(guard.bounds().get("max_concurrency").map(|b| b.max), Some(16.0));
-        assert_eq!(guard.bounds().get("max_concurrency").map(|b| b.max_step_delta), Some(Some(4.0)));
+        assert_eq!(
+            guard.bounds().get("max_concurrency").map(|b| b.max),
+            Some(16.0)
+        );
+        assert_eq!(
+            guard
+                .bounds()
+                .get("max_concurrency")
+                .map(|b| b.max_step_delta),
+            Some(Some(4.0))
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
