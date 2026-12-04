@@ -2,7 +2,7 @@
 
 This roadmap describes the next development sequence for Omega Cognitive Kernel based on the current source tree, Memory Bank, changelog, benchmarks, and the existing 0.5 roadmap.
 
-The project is on the `v1.6.0` stable release line across GitHub Releases, crates.io, and PyPI (on-disk schema `7`; Adaptive Kernel Protocol v1 promoted to Stable v1). It provides the core L0/L1/L2 loop, structured `RuleEffect` and bounded `PolicySchema` adaptation, pluggable `StateStore` (`File`, `Memory`, optional `sqlite`, `AsyncStateStore`), audit/replay, checkpoints/rollback, Prometheus metrics export, Python bindings with PEP 561 stubs, `no_std` / `wasm32` targets, and an optional dashboard.
+The project is on the `v1.7.0` stable release line across GitHub Releases, crates.io, and PyPI (on-disk schema `7`; Adaptive Kernel Protocol v1 promoted to Stable v1). It provides the core L0/L1/L2 loop, structured `RuleEffect` and bounded `PolicySchema` adaptation, pluggable `StateStore` (`File`, `Memory`, optional `sqlite`, `AsyncStateStore`), audit/replay, checkpoints/rollback, Prometheus metrics export, Python bindings with PEP 561 stubs, `no_std` / `wasm32` targets, and an optional dashboard.
 
 ## Planning principles
 
@@ -32,7 +32,7 @@ The paired benchmark now distinguishes commits, counterfactual candidate/selecti
 
 **Priority:** P0
 
-**Status:** Completed through `v1.6.0` (GitHub Releases, crates.io, and PyPI are synchronized at `v1.6.0` with full sdist `benches/**/*` and PEP 561 typing stub support).
+**Status:** Completed through `v1.7.0` (GitHub Releases, crates.io, and PyPI are synchronized at `v1.7.0` with full sdist `benches/**/*` and PEP 561 typing stub support).
 
 **Objective:** Make the current 0.6.x behavior easy to verify, document, and release before adding new policy mechanisms.
 
