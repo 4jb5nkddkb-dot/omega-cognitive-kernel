@@ -2,7 +2,7 @@
 
 Python bindings for the training-free, auditable `RuleEffect` adaptation runtime. The package version is read dynamically from `bindings/python/Cargo.toml`, keeping it aligned with the Rust source.
 
-**Status:** stable `v1.6.0` release (source version **1.6.0**). The default observer and executor are simulations; L1 self-modification is disabled by default and bounded L2 modulation is enabled.
+**Status:** stable `v1.7.0` release (source version **1.7.0**). The default observer and executor are simulations; L1 self-modification is disabled by default and bounded L2 modulation is enabled.
 
 ## Install
 
@@ -122,6 +122,7 @@ You can also pass the optional `policy_schema_json` parameter to `ClosedLoopSess
 - Observability: `KernelMetricsSnapshot` is a read-only snapshot of current counts, scalar gauges, and L2 gate state; `replay_trajectory`, `AuditLog.beside_state`, `read_all`, `tail`, `poll_after`, and `summarize`.
 - `CheckpointStore`: read persisted checkpoint metadata and snapshots.
 - `ClosedLoopSession`: closed-loop control session supporting all 7 `(L0, L1, L2)` presets (`deterministic`, `hot_patcher`, `meta_guard`, `fast_adapt`, `steady_prior`, `control_plane`, `full_kernel`), with `from_preset`, `switches_json`, `step_internal_json`, and `step_external_json`.
+- `AttributionTracker`: Rust-core-backed thread-safe error attribution classifier (`none`/`sensor`/`model`/`input`) and `shan`/`not_shan` hysteresis streak tracker.
 - `AdaptiveGuard` & `ScopedAdaptiveGuard`: Rust-core-backed thread-safe guardrails for single-route and multi-route adaptive control (`keep`/`shadow`/`active`, `set_bounds`, `clamp_params`, `propose_and_apply`, `record_outcome`, `record_unknown`, `recommend_recovery`, `stats`/`all_stats`, and `to_prometheus_text`).
 
 The Python wrapper currently exposes the built-in simulated observer/executor, not custom Python observer or executor callbacks.

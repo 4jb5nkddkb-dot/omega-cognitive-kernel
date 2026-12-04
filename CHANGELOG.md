@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-04
+
+### Added
+- Add deterministic 5-seed L0 closed-loop fault-injection evaluation (`examples/l0_closed_loop_eval.rs`) and archived report (`reports/l0-closed-loop-eval-2026-12-03.md`) measuring blind-confidence detection, 0 false sensor adaptations, 0 drift memory pollutions, and 37.4% drift error reduction (`#270`).
+- Expose `AttributionTracker::observe_metrics` in `no_std` core (`src/l0/attribution.rs`), native thread-safe `omega_cognitive_kernel_python.AttributionTracker` in PyO3 bindings (with PEP 561 `.pyi` stubs and pytest coverage), and `omega_guard_classify` in native `omega-kernel mcp-serve` (`#271`).
+- Add per-scope SQLite WAL persistence backend `ScopedAdaptiveGuard::with_sqlite_dir` (`src/adaptive/scoped.rs`, `#[cfg(feature = "sqlite")]`) and `--state-dir-backend <json|sqlite>` on `omega-kernel mcp-serve` (`#272`).
+- Add 3-minute MCP & Gateway Quickstart (`docs/MCP_QUICKSTART.md`) with Claude Desktop / Cursor configs and runnable zero-dependency `examples/python/async_gateway_middleware.py` combining `ScopedAdaptiveGuard` + `AttributionTracker` (`#273`).
+
 ## [1.6.0] - 2026-12-03
 
 ### Added
