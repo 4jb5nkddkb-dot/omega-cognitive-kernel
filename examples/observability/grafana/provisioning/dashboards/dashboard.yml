@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: omega-guardrails
+    orgId: 1
+    folder: Omega
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards

@@ -1,44 +1,55 @@
 # Omega Cognitive Kernel
 
-**Training-free online strategy adaptation for auditable agents and adaptive applications.**
+**Bounded, auditable adaptive guardrails for AI agents, API gateways, and rate-limited services — in Rust, Python, and single-binary MCP.**
 
-Omega Cognitive Kernel changes a bounded, structured policy surface instead of updating model weights or executing arbitrary code. It observes a task, predicts and chooses an action, learns from the result, optionally applies a reversible policy patch, measures the consequence, and records the complete transition.
+Instead of retraining models, hardcoding static limits, or writing ad-hoc `if 429` scripts, Omega puts runtime knobs (`max_concurrency`, `retry_backoff_ms`, risk caps) behind a deterministic, fail-closed state machine with hard bounds, error attribution, crash-safe persistence, and Prometheus observability:
 
-> **Patch. Remember. Measure. Roll back.**
+- **Hard safety bounds (`ParameterBound`):** Fail-closed `[min, max]` and `max_step_delta` clamping, safe `Shadow` default, and monotonic rollback snapshots.
+- **Error attribution & anti-flap (`AttributionTracker`):** Separates `Sensor` / `Model` / `Input` faults with `Shan`/`NotShan` hysteresis so noisy telemetry never triggers false throttling ([measured fault-injection report](reports/l0-closed-loop-eval-2026-12-03.md)).
+- **Multi-route isolation & SQLite WAL (`ScopedAdaptiveGuard` + `omega-kernel mcp-serve`):** Govern independent upstream routes (`openai`, `github_api`, etc.) in one process or single-binary MCP server with aggregated `scope="..."` Prometheus metrics.
+- **Zero GPU, `no_std` + WASM + Python 3.10–3.15:** Microsecond Rust core with thread-safe PyO3 bindings, PEP 561 stubs, and full audit replay.
 
-```text
-World (L0) -> Reflect & patch (L1) -> Meta-modulate (L2) -> bias next L0
-```
+## 60-Second Quickstart
 
-## 5-Minute Quickstart (Python)
-
-Use Omega as an auditable, bounded strategy-adaptation guardrail for rate-limited APIs, gateways, or agent tool loops:
-
-```bash
-pip install omega-cognitive-kernel
-```
+### Python (`pip install omega-cognitive-kernel`)
 
 ```python
 import omega_cognitive_kernel_python as ok
 
-# Start in safe Shadow mode (AdaptiveGuard.shadow) or opt into Active mode:
-with ok.AdaptiveGuard.active({"max_concurrency": 4.0, "retry_backoff_ms": 40.0}) as guard:
-    step = guard.propose_and_apply({"max_concurrency": 2.0, "retry_backoff_ms": 65.0})
-    params = guard.params()  # applied snapshot (unchanged in shadow mode)
-    guard.record_outcome(step["proposal_id"], reward=0.75, error_delta=0.05)
-    recovery = guard.recommend_recovery()  # monotonic rollback advice to baseline
+mgr = ok.ScopedAdaptiveGuard("./omega-scopes")
+mgr.register(
+    "openai",
+    {"max_concurrency": 8.0, "retry_backoff_ms": 40.0},
+    mode="active",  # or start safely with mode="shadow"
+    bounds={"max_concurrency": {"min": 1.0, "max": 12.0, "max_step_delta": 2.0}},
+)
+tracker = ok.AttributionTracker(min_sensor_confidence=0.5, healthy_error_threshold=0.35)
+
+# Sensor noise (low confidence) is ignored; sustained model/upstream overload tightens smoothly:
+snap = tracker.observe(error=0.75, sensor_confidence=0.95)
+if snap["attribution"] == "model" and snap["regime"] == "not_shan":
+    step = mgr.propose_and_apply("openai", {"max_concurrency": 4.0}, clamp=True)  # clamped to 6.0
+    mgr.record_outcome("openai", step["proposal_id"], reward=0.75, error_delta=0.05)
+
+print(mgr.to_prometheus_text())  # exports omega_adaptive_param{scope="openai",...}
 ```
 
-Using Rust? Run `cargo add omega-cognitive-kernel` and see [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) or [`docs/INTEGRATING.md`](docs/INTEGRATING.md). For an end-to-end local HTTP 429 rate-limit guardrail comparison (`Shadow` vs `Active`), run [`examples/python/http_rate_limit_guard.py`](examples/python/http_rate_limit_guard.py) (see [`reports/http-rate-limit-guard-2026-12-01.md`](reports/http-rate-limit-guard-2026-12-01.md)). To see repository `skills/*/SKILL.md` workflows governed end-to-end by `AdaptiveGuard` across a restart, run [`examples/python/skill_guarded_agent.py`](examples/python/skill_guarded_agent.py). For 3-minute Claude Desktop / Cursor MCP setup, see [`docs/MCP_QUICKSTART.md`](docs/MCP_QUICKSTART.md); for an async multi-upstream gateway combining `ScopedAdaptiveGuard` + `AttributionTracker`, run [`examples/python/async_gateway_middleware.py`](examples/python/async_gateway_middleware.py); for the L0 closed-loop fault-injection evaluation, see [`reports/l0-closed-loop-eval-2026-12-03.md`](reports/l0-closed-loop-eval-2026-12-03.md).
+### More Ways to Run in 3 Minutes
+
+- **Claude Desktop / Cursor MCP Server (single binary):** [`docs/MCP_QUICKSTART.md`](docs/MCP_QUICKSTART.md) (JSON & SQLite WAL `--state-dir-backend sqlite`, 8 MCP tools).
+- **Live Prometheus + Grafana Dashboard (`docker compose up`):** [`examples/observability/README.md`](examples/observability/README.md).
+- **Async Multi-Upstream Gateway Middleware:** [`examples/python/async_gateway_middleware.py`](examples/python/async_gateway_middleware.py).
+- **Live HTTP 429 Comparison (`Shadow` vs `Active`):** [`examples/python/http_rate_limit_guard.py`](examples/python/http_rate_limit_guard.py) ([report](reports/http-rate-limit-guard-2026-12-01.md)).
+- **Rust Crate (`cargo add omega-cognitive-kernel`):** [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) and [`docs/INTEGRATING.md`](docs/INTEGRATING.md).
 
 ## Which API should I use?
 
 | API Surface | Best For | Mode / Safety Default | Empirical Status |
 | :--- | :--- | :--- | :--- |
-| **`AdaptiveGuard` / `ScopedAdaptiveGuard`** (Rust / Python) | Fastest drop-in guardrail for single or multi-route rate-limited APIs, gateways, and agent tool loops (auto IDs, optional `ParameterBound` clamping, `scope="..."` Prometheus aggregation) | Explicit `keep`, `shadow`, or `active` | Backed by Adaptive Protocol v1 ([`reports/adaptive-v1-eval-2026-11-30.md`](reports/adaptive-v1-eval-2026-11-30.md), [`reports/http-rate-limit-guard-2026-12-01.md`](reports/http-rate-limit-guard-2026-12-01.md)) |
-| **`DurableAdaptiveSession` / `AdaptiveSession`** (Rust / Python) | Production host integration needing caller-supplied idempotency keys, exact full-snapshot receipts, and schema v7 persistence | `Keep` / `Shadow` by default; `Active` requires opt-in | Stable v1 protocol contract ([`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md)) |
+| **`AdaptiveGuard` / `ScopedAdaptiveGuard` + `AttributionTracker`** (Rust / Python / MCP) | **Recommended for production apps:** single or multi-route rate-limited APIs, gateways, and agent tool loops with `ParameterBound` clamping, `Sensor`/`Model`/`Input` attribution, SQLite WAL, and `scope="..."` Prometheus metrics | Explicit `keep`, `shadow`, or `active` | Backed by Adaptive Protocol v1 ([`reports/adaptive-v1-eval-2026-11-30.md`](reports/adaptive-v1-eval-2026-11-30.md), [`reports/http-rate-limit-guard-2026-12-01.md`](reports/http-rate-limit-guard-2026-12-01.md), [`reports/l0-closed-loop-eval-2026-12-03.md`](reports/l0-closed-loop-eval-2026-12-03.md)) |
+| **`DurableAdaptiveSession` / `AdaptiveSession`** (Rust / Python) | Low-level host integration needing caller-supplied idempotency keys, exact full-snapshot receipts, and schema v7 persistence | `Keep` / `Shadow` by default; `Active` requires opt-in | Stable v1 protocol contract ([`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md)) |
 | **`ClosedLoopSession`** (Rust / Python) | Preset-driven external telemetry loop (`PolicySchema` multi-parameter clamping + checkpoint rollback) | Preset-configured (`steady_prior`, `control_plane`, etc.) | Verified by `tests/closed_loop_matrix.rs` |
-| **`Kernel<O, D, E>`** (Rust / Python) | Research & custom embedded L0/L1/L2 observer/decision/executor simulations (`no_std` / `wasm32`) | L1 disabled by default; L2 opt-out | Ordinary L2 bandit benchmark has not shown reproducible gain ([`reports/l2-gain-matrix-2026-11-28.md`](reports/l2-gain-matrix-2026-11-28.md)) |
+| **`Kernel<O, D, E>`** (Rust / Python) | Research & embedded `no_std` / `wasm32` L0/L1/L2 observer-predictor-decision-executor simulations | L1 disabled by default; L2 opt-out | Ordinary L2 bandit benchmark has not shown reproducible gain ([`reports/l2-gain-matrix-2026-11-28.md`](reports/l2-gain-matrix-2026-11-28.md)) |
 
 ## Why Omega?
 

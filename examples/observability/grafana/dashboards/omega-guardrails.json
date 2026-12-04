@@ -1,0 +1,92 @@
+{
+  "uid": "omega-guardrails-v1",
+  "title": "Omega Cognitive Kernel — Adaptive Guardrails",
+  "tags": ["omega", "guardrails", "adaptive"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Confirmed Policy Parameters by Scope (max_concurrency / retry_backoff_ms)",
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "omega_adaptive_param",
+          "legendFormat": "{{scope}} / {{name}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Policy Version & State Machine Revision",
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "omega_adaptive_confirmed_version",
+          "legendFormat": "{{scope}} confirmed_version",
+          "refId": "A"
+        },
+        {
+          "expr": "omega_adaptive_revision",
+          "legendFormat": "{{scope}} revision",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Settled Learning Updates (rate / total)",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "omega_adaptive_learning_updates_total",
+          "legendFormat": "{{scope}} settled",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Active Permission & Reconciliation Status",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "omega_adaptive_active_permission_granted",
+          "legendFormat": "{{scope}} active",
+          "refId": "A"
+        },
+        {
+          "expr": "omega_adaptive_reconciliation_required",
+          "legendFormat": "{{scope}} reconciliation_req",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Retained Protocol Records by Kind",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "expr": "omega_adaptive_retained_records",
+          "legendFormat": "{{scope}} / {{kind}}",
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}
