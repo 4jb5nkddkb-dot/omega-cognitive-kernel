@@ -1,92 +1,956 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Omega Cognitive Kernel - 自适应护栏实时演示</title>
-    <meta name="description" content="输入信号↔输出动作同屏因果可视化 - 零安装、零配置、即开即玩">
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        body { 
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background: linear-gradient(135deg, #0f0f23 0%, #1a1a3e 50%, #0f0f23 100%);
-            min-height: 100vh; color: #e8e8f0; line-height: 1.6;
-        }
-        .container { max-width: 1200px; margin: 0 auto; padding: 2rem; }
-        .hero { text-align: center; padding: 3rem 0; }
-        .logo { font-size: 3rem; font-weight: 700; background: linear-gradient(135deg, #00d4aa, #00a3e0); -webkit-background-clip: text; -webkit-text-fill-color: transparent; margin-bottom: 1rem; }
-        .tagline { font-size: 1.25rem; color: #8b8bb8; margin-bottom: 2rem; }
-        .status-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1.5rem; margin-top: 3rem; }
-        .status-card { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 12px; padding: 1.5rem; transition: all 0.3s; }
-        .status-card:hover { border-color: #00d4aa; box-shadow: 0 8px 32px rgba(0,212,170,0.15); }
-        .card-title { font-size: 1.1rem; font-weight: 600; margin-bottom: 0.5rem; color: #00d4aa; }
-        .card-desc { color: #8b8bb8; font-size: 0.95rem; }
-        .metric { display: flex; justify-content: space-between; align-items: center; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid rgba(255,255,255,0.05); }
-        .metric-label { color: #8b8bb8; }
-        .metric-value { font-family: 'JetBrains Mono', monospace; font-weight: 600; color: #00d4aa; }
-        .links { display: flex; justify-content: center; gap: 1rem; margin-top: 3rem; flex-wrap: wrap; }
-        .btn { padding: 0.75rem 1.5rem; border-radius: 8px; font-weight: 600; text-decoration: none; transition: all 0.2s; }
-        .btn-primary { background: linear-gradient(135deg, #00d4aa, #00a3e0); color: #0f0f23; }
-        .btn-primary:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(0,212,170,0.4); }
-        .btn-secondary { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.1); color: #e8e8f0; }
-        .btn-secondary:hover { border-color: #00d4aa; background: rgba(0,212,170,0.1); }
-        .live-indicator { display: inline-flex; align-items: center; gap: 0.5rem; color: #00d4aa; font-size: 0.9rem; }
-        .pulse { width: 8px; height: 8px; background: #00d4aa; border-radius: 50%; animation: pulse 2s infinite; }
-        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
-        .code-block { background: rgba(0,0,0,0.3); border-radius: 8px; padding: 1rem; overflow-x: auto; font-family: 'JetBrains Mono', monospace; font-size: 0.85rem; margin-top: 1rem; }
-        .code-block .comment { color: #6a6a8a; }
-        .code-block .keyword { color: #00d4aa; }
-        .code-block .string { color: #ffd700; }
-    </style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Omega Cognitive Kernel — Live Adaptive Guardrail Demo</title>
+  <meta name="description" content="Zero-install interactive demo of Omega Cognitive Kernel v1.8.0: sensor fault rejection, bounded adaptive throttling, and Active vs Shadow guardrails." />
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --panel: #111827;
+      --panel-2: #161f33;
+      --border: #243047;
+      --ink: #f1f5f9;
+      --ink2: #cbd5e1;
+      --mute: #94a3b8;
+      --teal: #14b8a6;
+      --cyan: #38bdf8;
+      --amber: #f59e0b;
+      --red: #f43f5e;
+      --violet: #a78bfa;
+      --green: #22c55e;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+      background: radial-gradient(circle at 18% 0%, #162238 0%, var(--bg) 52%);
+      color: var(--ink);
+      line-height: 1.55;
+      min-height: 100vh;
+    }
+    code, .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .wrap {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 20px 20px 56px;
+    }
+    /* Topbar */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.08rem;
+      letter-spacing: -0.01em;
+    }
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--teal), var(--cyan));
+      color: #06101b;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 1rem;
+    }
+    .badge {
+      font-size: 12px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(20, 184, 166, 0.14);
+      color: #5eead4;
+      border: 1px solid rgba(20, 184, 166, 0.35);
+      font-weight: 600;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .nav-links a, .lang-btn {
+      font-size: 13px;
+      color: var(--ink2);
+      text-decoration: none;
+      padding: 6px 11px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      cursor: pointer;
+      transition: border-color 0.15s, color 0.15s;
+    }
+    .nav-links a:hover, .lang-btn:hover {
+      border-color: var(--cyan);
+      color: var(--ink);
+    }
+    .nav-links a.primary {
+      background: linear-gradient(135deg, var(--teal), var(--cyan));
+      color: #06101b;
+      border-color: transparent;
+      font-weight: 700;
+    }
+    /* Hero */
+    .hero {
+      padding: 26px 0 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+      gap: 20px;
+      flex-wrap: wrap;
+    }
+    .hero h1 {
+      font-size: clamp(1.45rem, 2.6vw, 2.05rem);
+      line-height: 1.22;
+      letter-spacing: -0.02em;
+      max-width: 720px;
+    }
+    .hero p {
+      margin-top: 8px;
+      color: var(--mute);
+      font-size: 0.96rem;
+      max-width: 700px;
+    }
+    .live-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(34, 197, 94, 0.12);
+      border: 1px solid rgba(34, 197, 94, 0.35);
+      color: #86efac;
+      white-space: nowrap;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      animation: pulse 1.6s infinite;
+    }
+    .live-pill.paused {
+      background: rgba(245, 158, 11, 0.12);
+      border-color: rgba(245, 158, 11, 0.35);
+      color: #fcd34d;
+    }
+    .live-pill.paused .dot {
+      background: var(--amber);
+      animation: none;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.85); }
+    }
+    /* Controls */
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 18px;
+      align-items: center;
+    }
+    .btn {
+      font-size: 13px;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--ink);
+      cursor: pointer;
+      transition: transform 0.1s, border-color 0.15s, background 0.15s;
+    }
+    .btn:hover { border-color: var(--cyan); }
+    .btn:active { transform: translateY(1px); }
+    .btn-sensor {
+      border-color: rgba(245, 158, 11, 0.5);
+      background: rgba(245, 158, 11, 0.12);
+      color: #fde68a;
+    }
+    .btn-sensor:hover { border-color: var(--amber); background: rgba(245, 158, 11, 0.22); }
+    .btn-overload {
+      border-color: rgba(244, 63, 94, 0.5);
+      background: rgba(244, 63, 94, 0.13);
+      color: #fda4af;
+    }
+    .btn-overload:hover { border-color: var(--red); background: rgba(244, 63, 94, 0.24); }
+    .btn-healthy {
+      border-color: rgba(34, 197, 94, 0.45);
+      background: rgba(34, 197, 94, 0.12);
+      color: #86efac;
+    }
+    .btn-healthy:hover { border-color: var(--green); }
+    .phase-banner {
+      margin-left: auto;
+      font-size: 13px;
+      color: var(--ink2);
+      padding: 6px 12px;
+      border-radius: 8px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+    }
+    /* KPI strip */
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .kpi {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .kpi-label {
+      font-size: 12px;
+      color: var(--mute);
+      margin-bottom: 4px;
+    }
+    .kpi-val {
+      font-size: 1.25rem;
+      font-weight: 700;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--mute);
+      margin-top: 2px;
+    }
+    .c-teal { color: #5eead4; }
+    .c-amber { color: #fcd34d; }
+    .c-red { color: #fda4af; }
+    .c-cyan { color: #7dd3fc; }
+    .c-violet { color: #c4b5fd; }
+    .c-green { color: #86efac; }
+    /* Charts */
+    .charts {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+    .chart-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .chart-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .chart-title {
+      font-size: 15px;
+      font-weight: 700;
+    }
+    .legend {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      font-size: 12px;
+      color: var(--ink2);
+    }
+    .legend span {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+    canvas {
+      width: 100%;
+      height: 210px;
+      display: block;
+    }
+    /* Bottom split: audit log + prometheus preview */
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    .panel-box {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .panel-box h3 {
+      font-size: 14px;
+      font-weight: 700;
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .event-list {
+      list-style: none;
+      max-height: 215px;
+      overflow-y: auto;
+      font-size: 12.5px;
+    }
+    .event-list li {
+      padding: 6px 0;
+      border-bottom: 1px solid rgba(36, 48, 71, 0.7);
+      display: flex;
+      gap: 8px;
+      align-items: baseline;
+    }
+    .event-list li:last-child { border-bottom: none; }
+    .tag {
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .tag-ignore { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+    .tag-clamp { background: rgba(244, 63, 94, 0.18); color: #fda4af; }
+    .tag-recover { background: rgba(34, 197, 94, 0.16); color: #86efac; }
+    .tag-ok { background: rgba(56, 189, 248, 0.15); color: #7dd3fc; }
+    pre.prom {
+      background: #090d16;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 12px;
+      line-height: 1.5;
+      color: #a5f3fc;
+      overflow-x: auto;
+      max-height: 215px;
+    }
+    /* Local install footer */
+    details.local-box {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 18px;
+    }
+    details.local-box summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 14px;
+      color: var(--ink);
+    }
+    .code-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 12px;
+    }
+    pre.cmd {
+      background: #090d16;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 12.5px;
+      color: var(--ink2);
+      overflow-x: auto;
+    }
+    @media (max-width: 960px) {
+      .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .bottom-grid, .code-grid { grid-template-columns: 1fr; }
+      .phase-banner { margin-left: 0; }
+    }
+    @media (max-width: 560px) {
+      .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  </style>
 </head>
 <body>
-    <div class="container">
-        <div class="hero">
-            <div class="logo">Ω Omega Cognitive Kernel</div>
-            <p class="tagline">自适应限流/重试/熔断实时动画 · 输入信号↔输出动作同屏因果</p>
-            <div class="live-indicator"><span class="pulse"></span>实时演示运行中</div>
+  <div class="wrap">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark">Ω</span>
+        <span>Omega Cognitive Kernel</span>
+        <span class="badge mono">v1.8.0</span>
+      </div>
+      <nav class="nav-links">
+        <a href="https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel" target="_blank" rel="noopener noreferrer" class="primary">GitHub</a>
+        <a href="https://pypi.org/project/omega-cognitive-kernel/" target="_blank" rel="noopener noreferrer">PyPI</a>
+        <a href="https://crates.io/crates/omega-cognitive-kernel" target="_blank" rel="noopener noreferrer">crates.io</a>
+        <a href="https://docs.rs/omega-cognitive-kernel" target="_blank" rel="noopener noreferrer">docs.rs</a>
+        <button id="langBtn" class="lang-btn" type="button">中文</button>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <div>
+        <h1 data-i18n="heroTitle">Bounded, Auditable Adaptive Guardrails — Live Causal Simulation</h1>
+        <p data-i18n="heroDesc">
+          Watch input fault signals on top drive bounded guardrail actions below in real time: sensor noise bursts are rejected (0 false throttles), while real upstream overloads smoothly tighten <code>openai</code> (Active) within <code>max_step_delta = 2</code> and keep <code>github_api</code> (Shadow) untouched.
+        </p>
+      </div>
+      <div id="livePill" class="live-pill">
+        <span class="dot"></span>
+        <span id="liveText" data-i18n="liveRunning">Live simulation running</span>
+      </div>
+    </section>
+
+    <section class="controls">
+      <button id="btnSensor" class="btn btn-sensor" type="button" data-i18n="btnSensor">Inject Sensor Noise (0 Throttles)</button>
+      <button id="btnOverload" class="btn btn-overload" type="button" data-i18n="btnOverload">Inject Upstream Overload</button>
+      <button id="btnHealthy" class="btn btn-healthy" type="button" data-i18n="btnHealthy">Recover Healthy Traffic</button>
+      <button id="btnPause" class="btn" type="button" data-i18n="btnPause">Pause</button>
+      <button id="btnReset" class="btn" type="button" data-i18n="btnReset">Reset</button>
+      <div id="phaseBanner" class="phase-banner mono">Tick 0 · Healthy</div>
+    </section>
+
+    <section class="kpis">
+      <div class="kpi">
+        <div class="kpi-label" data-i18n="kpiAttr">Attribution</div>
+        <div id="kpiAttr" class="kpi-val mono c-green">None</div>
+        <div id="kpiRegime" class="kpi-sub mono">Regime: Shan</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label" data-i18n="kpiConc">openai max_concurrency</div>
+        <div id="kpiConc" class="kpi-val mono c-teal">8.0</div>
+        <div class="kpi-sub mono">bounds [1, 12] · Δ≤2</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label" data-i18n="kpiBackoff">openai retry_backoff_ms</div>
+        <div id="kpiBackoff" class="kpi-val mono c-cyan">40 ms</div>
+        <div class="kpi-sub mono">bounds [20, 300] · Δ≤40</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label" data-i18n="kpiShadow">github_api (Shadow)</div>
+        <div id="kpiShadow" class="kpi-val mono c-violet">6.0</div>
+        <div class="kpi-sub" data-i18n="kpiShadowSub">observe-only, never mutates</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label" data-i18n="kpiFalse">False Sensor Throttles</div>
+        <div id="kpiFalse" class="kpi-val mono c-green">0</div>
+        <div id="kpiIgnored" class="kpi-sub mono">0 sensor faults ignored</div>
+      </div>
+      <div class="kpi">
+        <div class="kpi-label" data-i18n="kpiRev">Settled Updates</div>
+        <div id="kpiRev" class="kpi-val mono">0</div>
+        <div id="kpiVersion" class="kpi-sub mono">confirmed_version: 0</div>
+      </div>
+    </section>
+
+    <section class="charts">
+      <div class="chart-card">
+        <div class="chart-head">
+          <div class="chart-title" data-i18n="chart1Title">1. Input Signals — Error Rate vs. Sensor Confidence (AttributionTracker)</div>
+          <div class="legend">
+            <span><i class="swatch" style="background:#f43f5e"></i><em data-i18n="legErr">Error Rate (0–1)</em></span>
+            <span><i class="swatch" style="background:#38bdf8"></i><em data-i18n="legConf">Sensor Confidence (0–1)</em></span>
+            <span><i class="swatch" style="background:rgba(245,158,11,0.45)"></i><em data-i18n="legNoise">Sensor Noise Zone</em></span>
+            <span><i class="swatch" style="background:rgba(244,63,94,0.35)"></i><em data-i18n="legOver">Model Overload Zone</em></span>
+          </div>
         </div>
-        
-        <div class="status-grid">
-            <div class="status-card">
-                <div class="card-title">📊 实时指标面板</div>
-                <div class="card-desc">Grafana 仪表盘显示自适应护栏的实时状态：最大并发、重试退避、策略版本、学习更新率</div>
-                <div class="metric"><span class="metric-label">Grafana</span><span class="metric-value">:3000</span></div>
-            </div>
-            
-            <div class="status-card">
-                <div class="card-title">📈 Prometheus 指标</div>
-                <div class="card-desc">原始 /metrics 端点，暴露 omega_adaptive_* 系列指标供 Prometheus 抓取</div>
-                <div class="metric"><span class="metric-label">Metrics</span><span class="metric-value">:9108/metrics</span></div>
-            </div>
-            
-            <div class="status-card">
-                <div class="card-title">⚙️ 网关模拟器</div>
-                <div class="card-desc">后台运行流量模拟器：健康流量 → 传感器噪声爆发 → 上游过载 → 恢复，完整演示自适应调节过程</div>
-                <div class="metric"><span class="metric-label">模拟周期</span><span class="metric-value">24 步</span></div>
-            </div>
-            
-            <div class="status-card">
-                <div class="card-title">🔬 归因追踪器</div>
-                <div class="card-desc">AttributionTracker 区分 Sensor/Model/Input 故障，Shan/NotShan 迟滞防止误触发</div>
-                <div class="metric"><span class="metric-label">置信度阈值</span><span class="metric-value">0.50</span></div>
-            </div>
+        <canvas id="inputCanvas"></canvas>
+      </div>
+
+      <div class="chart-card">
+        <div class="chart-head">
+          <div class="chart-title" data-i18n="chart2Title">2. Bounded Guardrail Response — Active (openai) vs. Shadow (github_api)</div>
+          <div class="legend">
+            <span><i class="swatch" style="background:#14b8a6"></i>openai max_concurrency (Active)</span>
+            <span><i class="swatch" style="background:#a78bfa"></i>github_api max_concurrency (Shadow)</span>
+            <span><i class="swatch" style="background:#f59e0b"></i>openai retry_backoff_ms (÷25)</span>
+          </div>
         </div>
-        
-        <div class="links">
-            <a href="http://localhost:3000" class="btn btn-primary" target="_blank">打开 Grafana 仪表盘</a>
-            <a href="http://localhost:9090" class="btn btn-secondary" target="_blank">打开 Prometheus</a>
-            <a href="http://localhost:9108/metrics" class="btn btn-secondary" target="_blank">查看原始 Metrics</a>
-        </div>
-        
-        <div class="code-block">
-            <span class="comment"># 一键启动完整演示栈</span><br>
-            <span class="keyword">cd</span> examples/observability<br>
-            <span class="keyword">docker compose up</span><br><br>
-            <span class="comment"># 或直接运行 Python 服务（无需 Docker）</span><br>
-            <span class="keyword">pip install</span> omega-cognitive-kernel prometheus-client<br>
-            <span class="keyword">python3</span> gateway_metrics_server.py <span class="string">--port 9108</span>
-        </div>
-    </div>
+        <canvas id="outputCanvas"></canvas>
+      </div>
+    </section>
+
+    <section class="bottom-grid">
+      <div class="panel-box">
+        <h3>
+          <span data-i18n="logTitle">Deterministic Decision & Audit Log</span>
+          <span class="mono" style="font-size:12px;color:var(--mute)">ScopedAdaptiveGuard</span>
+        </h3>
+        <ul id="eventList" class="event-list mono"></ul>
+      </div>
+      <div class="panel-box">
+        <h3>
+          <span data-i18n="promTitle">Live Prometheus / OTLP Metric Snapshot</span>
+          <span class="mono" style="font-size:12px;color:var(--mute)">omega_adaptive_*</span>
+        </h3>
+        <pre id="promPre" class="prom mono"></pre>
+      </div>
+    </section>
+
+    <details class="local-box">
+      <summary data-i18n="localTitle">Run locally in 60 seconds (Python, Rust, MCP Server, or Docker Compose)</summary>
+      <div class="code-grid">
+        <pre class="cmd mono"># Python (PyPI v1.8.0 — Linux/macOS/Windows wheels)
+pip install omega-cognitive-kernel
+
+# Rust crate (crates.io v1.8.0, optional otel &amp; sqlite)
+cargo add omega-cognitive-kernel --features otel</pre>
+        <pre class="cmd mono"># Full local Prometheus + Grafana + OTLP demo stack
+git clone https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel
+cd omega-cognitive-kernel/examples/observability
+docker compose up</pre>
+      </div>
+    </details>
+  </div>
+
+  <script>
+    (function () {
+      const I18N = {
+        en: {
+          langToggle: "中文",
+          heroTitle: "Bounded, Auditable Adaptive Guardrails — Live Causal Simulation",
+          heroDesc: "Watch input fault signals on top drive bounded guardrail actions below in real time: sensor noise bursts are rejected (0 false throttles), while real upstream overloads smoothly tighten <code>openai</code> (Active) within <code>max_step_delta = 2</code> and keep <code>github_api</code> (Shadow) untouched.",
+          liveRunning: "Live simulation running",
+          livePaused: "Simulation paused",
+          btnSensor: "Inject Sensor Noise (0 Throttles)",
+          btnOverload: "Inject Upstream Overload",
+          btnHealthy: "Recover Healthy Traffic",
+          btnPause: "Pause",
+          btnResume: "Resume",
+          btnReset: "Reset",
+          kpiAttr: "Attribution",
+          kpiConc: "openai max_concurrency",
+          kpiBackoff: "openai retry_backoff_ms",
+          kpiShadow: "github_api (Shadow)",
+          kpiShadowSub: "observe-only, never mutates",
+          kpiFalse: "False Sensor Throttles",
+          kpiRev: "Settled Updates",
+          chart1Title: "1. Input Signals — Error Rate vs. Sensor Confidence (AttributionTracker)",
+          chart2Title: "2. Bounded Guardrail Response — Active (openai) vs. Shadow (github_api)",
+          legErr: "Error Rate (0–1)",
+          legConf: "Sensor Confidence (0–1)",
+          legNoise: "Sensor Noise Zone",
+          legOver: "Model Overload Zone",
+          logTitle: "Deterministic Decision & Audit Log",
+          promTitle: "Live Prometheus / OTLP Metric Snapshot",
+          localTitle: "Run locally in 60 seconds (Python, Rust, MCP Server, or Docker Compose)",
+          phaseHealthy: "Healthy",
+          phaseNoise: "Sensor Noise Burst (low confidence)",
+          phaseOverload: "Upstream Overload (high confidence)",
+          phaseRecovery: "Recovery",
+          ignoredFmt: (n) => `${n} sensor faults ignored`,
+        },
+        zh: {
+          langToggle: "EN",
+          heroTitle: "硬边界、可审计的自适应护栏 — 实时因果仿真演示",
+          heroDesc: "上方输入故障信号与下方护栏动作同屏联动：传感器噪点爆发时直接识别为 <code>Sensor</code> 故障（0 误限流），真实上游过载时按 <code>max_step_delta = 2</code> 平滑收紧 <code>openai</code>（Active），同时 <code>github_api</code>（Shadow）仅观测不改动线上参数。",
+          liveRunning: "实时仿真运行中",
+          livePaused: "仿真已暂停",
+          btnSensor: "注入传感器噪点（看 0 误调）",
+          btnOverload: "注入真实上游过载",
+          btnHealthy: "恢复健康流量",
+          btnPause: "暂停",
+          btnResume: "继续",
+          btnReset: "重置",
+          kpiAttr: "故障归因",
+          kpiConc: "openai 最大并发",
+          kpiBackoff: "openai 重试退避",
+          kpiShadow: "github_api (Shadow)",
+          kpiShadowSub: "仅观测记录，不改线上参数",
+          kpiFalse: "传感器误限流次数",
+          kpiRev: "已结算策略更新",
+          chart1Title: "1. 输入信号 — 错误率 vs. 传感器置信度（AttributionTracker）",
+          chart2Title: "2. 硬边界护栏动作 — Active（openai）vs. Shadow（github_api）",
+          legErr: "错误率 (0–1)",
+          legConf: "传感器置信度 (0–1)",
+          legNoise: "传感器噪点区间",
+          legOver: "上游过载区间",
+          logTitle: "确定性决策与审计日志",
+          promTitle: "实时 Prometheus / OTLP 指标快照",
+          localTitle: "60 秒本地运行（Python、Rust、MCP Server 或 Docker Compose）",
+          phaseHealthy: "健康流量",
+          phaseNoise: "传感器噪点爆发（低置信度）",
+          phaseOverload: "真实上游过载（高置信度）",
+          phaseRecovery: "平稳恢复",
+          ignoredFmt: (n) => `已忽略 ${n} 次传感器噪点`,
+        },
+      };
+
+      let lang = (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
+
+      function applyLang() {
+        const dict = I18N[lang];
+        document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+        document.getElementById("langBtn").textContent = dict.langToggle;
+        document.querySelectorAll("[data-i18n]").forEach((el) => {
+          const key = el.getAttribute("data-i18n");
+          if (dict[key] !== undefined) {
+            if (key === "heroDesc") el.innerHTML = dict[key];
+            else el.textContent = dict[key];
+          }
+        });
+        document.getElementById("btnPause").textContent = paused ? dict.btnResume : dict.btnPause;
+        document.getElementById("liveText").textContent = paused ? dict.livePaused : dict.liveRunning;
+        document.getElementById("kpiIgnored").textContent = dict.ignoredFmt(state.sensorIgnored);
+      }
+
+      const MAX_POINTS = 60;
+      const BOUNDS = {
+        max_concurrency: { min: 1.0, max: 12.0, delta: 2.0 },
+        retry_backoff_ms: { min: 20.0, max: 300.0, delta: 40.0 },
+      };
+
+      function clampParam(cur, cand, b) {
+        const stepped = Math.max(cur - b.delta, Math.min(cur + b.delta, cand));
+        return Math.max(b.min, Math.min(b.max, stepped));
+      }
+
+      let paused = false;
+      let state = null;
+
+      function resetState() {
+        state = {
+          tick: 0,
+          overrideMode: null,
+          overrideLeft: 0,
+          // AttributionTracker state (mirrors Rust core defaults)
+          regime: "Shan",
+          badStreak: 0,
+          goodStreak: 0,
+          attribution: "None",
+          // Scopes
+          openai: { max_concurrency: 8.0, retry_backoff_ms: 40.0, version: 0, revision: 0, settled: 0 },
+          github: { max_concurrency: 6.0, retry_backoff_ms: 50.0, version: 0, revision: 0, settled: 0 },
+          falseSensorThrottles: 0,
+          sensorIgnored: 0,
+          history: [],
+          events: [],
+        };
+        for (let i = 0; i < 12; i++) stepOnce();
+        renderAll();
+      }
+
+      function addEvent(tagClass, tagText, message) {
+        state.events.unshift({ tick: state.tick, tagClass, tagText, message });
+        if (state.events.length > 24) state.events.pop();
+      }
+
+      function stepOnce() {
+        const phase = state.tick % 24;
+        let error, confidence, zone;
+
+        if (state.overrideLeft > 0) {
+          state.overrideLeft -= 1;
+          if (state.overrideMode === "sensor") {
+            error = 0.89; confidence = 0.18; zone = "noise";
+          } else if (state.overrideMode === "overload") {
+            error = 0.76; confidence = 0.96; zone = "overload";
+          } else {
+            error = 0.10; confidence = 0.96; zone = "healthy";
+          }
+          if (state.overrideLeft === 0) state.overrideMode = null;
+        } else if (phase >= 8 && phase <= 11) {
+          error = 0.88; confidence = 0.20; zone = "noise";
+        } else if (phase >= 12 && phase <= 17) {
+          error = 0.72; confidence = 0.95; zone = "overload";
+        } else if (phase >= 18) {
+          error = 0.12; confidence = 0.95; zone = "recovery";
+        } else {
+          error = 0.11; confidence = 0.95; zone = "healthy";
+        }
+
+        // AttributionTracker hysteresis (min_sensor_confidence=0.50, healthy_error_threshold=0.35, enter=2, recover=3)
+        if (confidence < 0.50) {
+          state.attribution = "Sensor";
+          state.sensorIgnored += 1;
+          addEvent("tag-ignore", "SENSOR", `t=${state.tick} err=${error.toFixed(2)} conf=${confidence.toFixed(2)} -> ignored (0 throttle)`);
+        } else if (error > 0.35) {
+          state.attribution = "Model";
+          state.badStreak += 1;
+          state.goodStreak = 0;
+          if (state.badStreak >= 2) state.regime = "NotShan";
+        } else {
+          state.attribution = "None";
+          state.goodStreak += 1;
+          state.badStreak = 0;
+          if (state.goodStreak >= 3) state.regime = "Shan";
+        }
+
+        // Active guardrail action on `openai`
+        if (state.attribution === "Model" && state.regime === "NotShan") {
+          const prevC = state.openai.max_concurrency;
+          const prevB = state.openai.retry_backoff_ms;
+          const nextC = clampParam(prevC, prevC * 0.75, BOUNDS.max_concurrency);
+          const nextB = clampParam(prevB, prevB + 30.0, BOUNDS.retry_backoff_ms);
+          if (Math.abs(nextC - prevC) > 1e-6 || Math.abs(nextB - prevB) > 1e-6) {
+            state.openai.max_concurrency = Number(nextC.toFixed(2));
+            state.openai.retry_backoff_ms = Number(nextB.toFixed(0));
+            state.openai.version += 1;
+            state.openai.revision += 2;
+            state.openai.settled += 1;
+            state.github.revision += 1; // shadow records proposal without mutating live params
+            addEvent(
+              "tag-clamp",
+              "CLAMP",
+              `t=${state.tick} openai conc ${prevC.toFixed(1)}→${state.openai.max_concurrency.toFixed(1)}, backoff ${prevB}→${state.openai.retry_backoff_ms}ms (github_api shadow held at 6.0)`
+            );
+          }
+        } else if (state.attribution === "None" && state.regime === "Shan") {
+          if (state.openai.max_concurrency < 8.0 || state.openai.retry_backoff_ms > 40.0) {
+            const prevC = state.openai.max_concurrency;
+            const prevB = state.openai.retry_backoff_ms;
+            state.openai.max_concurrency = Number(Math.min(8.0, prevC + 1.0).toFixed(2));
+            state.openai.retry_backoff_ms = Number(Math.max(40.0, prevB - 20.0).toFixed(0));
+            state.openai.version += 1;
+            state.openai.revision += 2;
+            state.openai.settled += 1;
+            addEvent(
+              "tag-recover",
+              "RECOVER",
+              `t=${state.tick} openai conc ${prevC.toFixed(1)}→${state.openai.max_concurrency.toFixed(1)}, backoff ${prevB}→${state.openai.retry_backoff_ms}ms`
+            );
+          }
+        }
+
+        state.history.push({
+          tick: state.tick,
+          error,
+          confidence,
+          zone,
+          openaiConc: state.openai.max_concurrency,
+          githubConc: state.github.max_concurrency,
+          openaiBackoff: state.openai.retry_backoff_ms,
+        });
+        if (state.history.length > MAX_POINTS) state.history.shift();
+        state.tick += 1;
+      }
+
+      function setupCanvas(canvas) {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const rect = canvas.getBoundingClientRect();
+        const w = Math.max(300, Math.floor(rect.width));
+        const h = 210;
+        if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
+          canvas.width = w * dpr;
+          canvas.height = h * dpr;
+        }
+        const ctx = canvas.getContext("2d");
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        return { ctx, w, h };
+      }
+
+      function drawInputChart() {
+        const { ctx, w, h } = setupCanvas(document.getElementById("inputCanvas"));
+        const pad = { l: 42, r: 16, t: 14, b: 24 };
+        const pw = w - pad.l - pad.r;
+        const ph = h - pad.t - pad.b;
+
+        ctx.clearRect(0, 0, w, h);
+
+        // Background fault zones
+        const pts = state.history;
+        const stepX = pw / Math.max(1, MAX_POINTS - 1);
+        pts.forEach((p, idx) => {
+          const x = pad.l + idx * stepX;
+          if (p.zone === "noise") {
+            ctx.fillStyle = "rgba(245, 158, 11, 0.14)";
+            ctx.fillRect(x - stepX * 0.5, pad.t, stepX + 1, ph);
+          } else if (p.zone === "overload") {
+            ctx.fillStyle = "rgba(244, 63, 94, 0.14)";
+            ctx.fillRect(x - stepX * 0.5, pad.t, stepX + 1, ph);
+          }
+        });
+
+        // Grid + Y ticks
+        ctx.strokeStyle = "#1e293b";
+        ctx.lineWidth = 1;
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "11px ui-monospace, monospace";
+        [0, 0.25, 0.5, 0.75, 1.0].forEach((v) => {
+          const y = pad.t + ph * (1 - v);
+          ctx.beginPath();
+          ctx.moveTo(pad.l, y);
+          ctx.lineTo(w - pad.r, y);
+          ctx.stroke();
+          ctx.fillText(v.toFixed(2), 4, y + 4);
+        });
+
+        // Threshold dashed line (confidence 0.50)
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.45)";
+        const y50 = pad.t + ph * 0.5;
+        ctx.beginPath();
+        ctx.moveTo(pad.l, y50);
+        ctx.lineTo(w - pad.r, y50);
+        ctx.stroke();
+        ctx.restore();
+
+        const drawLine = (key, color) => {
+          if (pts.length < 2) return;
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2.4;
+          ctx.beginPath();
+          pts.forEach((p, i) => {
+            const x = pad.l + i * stepX;
+            const y = pad.t + ph * (1 - p[key]);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          });
+          ctx.stroke();
+        };
+
+        drawLine("confidence", "#38bdf8");
+        drawLine("error", "#f43f5e");
+      }
+
+      function drawOutputChart() {
+        const { ctx, w, h } = setupCanvas(document.getElementById("outputCanvas"));
+        const pad = { l: 42, r: 16, t: 14, b: 24 };
+        const pw = w - pad.l - pad.r;
+        const ph = h - pad.t - pad.b;
+
+        ctx.clearRect(0, 0, w, h);
+
+        const pts = state.history;
+        const stepX = pw / Math.max(1, MAX_POINTS - 1);
+
+        // Grid 0..12
+        ctx.strokeStyle = "#1e293b";
+        ctx.lineWidth = 1;
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "11px ui-monospace, monospace";
+        [0, 3, 6, 9, 12].forEach((v) => {
+          const y = pad.t + ph * (1 - v / 12);
+          ctx.beginPath();
+          ctx.moveTo(pad.l, y);
+          ctx.lineTo(w - pad.r, y);
+          ctx.stroke();
+          ctx.fillText(String(v).padStart(2, " "), 12, y + 4);
+        });
+
+        const drawLine = (fn, color, dashed) => {
+          if (pts.length < 2) return;
+          ctx.save();
+          if (dashed) ctx.setLineDash([5, 4]);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          pts.forEach((p, i) => {
+            const x = pad.l + i * stepX;
+            const y = pad.t + ph * (1 - Math.min(12, fn(p)) / 12);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          });
+          ctx.stroke();
+          ctx.restore();
+        };
+
+        drawLine((p) => p.openaiBackoff / 25.0, "#f59e0b", true);
+        drawLine((p) => p.githubConc, "#a78bfa", true);
+        drawLine((p) => p.openaiConc, "#14b8a6", false);
+      }
+
+      function renderAll() {
+        const dict = I18N[lang];
+        const last = state.history[state.history.length - 1];
+        const zoneLabel =
+          last.zone === "noise" ? dict.phaseNoise :
+          last.zone === "overload" ? dict.phaseOverload :
+          last.zone === "recovery" ? dict.phaseRecovery : dict.phaseHealthy;
+
+        document.getElementById("phaseBanner").textContent = `Tick ${state.tick} · ${zoneLabel}`;
+
+        const attrEl = document.getElementById("kpiAttr");
+        attrEl.textContent = state.attribution;
+        attrEl.className = "kpi-val mono " + (
+          state.attribution === "Sensor" ? "c-amber" :
+          state.attribution === "Model" ? "c-red" : "c-green"
+        );
+        document.getElementById("kpiRegime").textContent = `Regime: ${state.regime}`;
+        document.getElementById("kpiConc").textContent = state.openai.max_concurrency.toFixed(1);
+        document.getElementById("kpiBackoff").textContent = `${state.openai.retry_backoff_ms} ms`;
+        document.getElementById("kpiShadow").textContent = state.github.max_concurrency.toFixed(1);
+        document.getElementById("kpiFalse").textContent = String(state.falseSensorThrottles);
+        document.getElementById("kpiIgnored").textContent = dict.ignoredFmt(state.sensorIgnored);
+        document.getElementById("kpiRev").textContent = String(state.openai.settled);
+        document.getElementById("kpiVersion").textContent = `confirmed_version: ${state.openai.version}`;
+
+        const list = document.getElementById("eventList");
+        list.innerHTML = state.events
+          .slice(0, 12)
+          .map((e) => `<li><span class="tag ${e.tagClass}">${e.tagText}</span><span>${e.message}</span></li>`)
+          .join("");
+
+        document.getElementById("promPre").textContent = [
+          `# TYPE omega_adaptive_param gauge`,
+          `omega_adaptive_param{scope="openai",name="max_concurrency"} ${state.openai.max_concurrency.toFixed(2)}`,
+          `omega_adaptive_param{scope="openai",name="retry_backoff_ms"} ${state.openai.retry_backoff_ms}`,
+          `omega_adaptive_param{scope="github_api",name="max_concurrency"} ${state.github.max_concurrency.toFixed(2)}`,
+          `# TYPE omega_adaptive_confirmed_version gauge`,
+          `omega_adaptive_confirmed_version{scope="openai"} ${state.openai.version}`,
+          `omega_adaptive_confirmed_version{scope="github_api"} ${state.github.version}`,
+          `# TYPE omega_adaptive_learning_updates_total counter`,
+          `omega_adaptive_learning_updates_total{scope="openai"} ${state.openai.settled}`,
+          `# TYPE omega_gateway_error_rate gauge`,
+          `omega_gateway_error_rate{scope="openai"} ${last.error.toFixed(2)}`,
+          `omega_gateway_sensor_confidence{scope="openai"} ${last.confidence.toFixed(2)}`,
+        ].join("\n");
+
+        drawInputChart();
+        drawOutputChart();
+      }
+
+      document.getElementById("btnSensor").addEventListener("click", () => {
+        state.overrideMode = "sensor";
+        state.overrideLeft = 5;
+        if (paused) { stepOnce(); renderAll(); }
+      });
+      document.getElementById("btnOverload").addEventListener("click", () => {
+        state.overrideMode = "overload";
+        state.overrideLeft = 6;
+        if (paused) { stepOnce(); renderAll(); }
+      });
+      document.getElementById("btnHealthy").addEventListener("click", () => {
+        state.overrideMode = "healthy";
+        state.overrideLeft = 8;
+        if (paused) { stepOnce(); renderAll(); }
+      });
+      document.getElementById("btnPause").addEventListener("click", () => {
+        paused = !paused;
+        document.getElementById("livePill").classList.toggle("paused", paused);
+        applyLang();
+      });
+      document.getElementById("btnReset").addEventListener("click", resetState);
+      document.getElementById("langBtn").addEventListener("click", () => {
+        lang = lang === "en" ? "zh" : "en";
+        applyLang();
+        renderAll();
+      });
+      window.addEventListener("resize", () => {
+        drawInputChart();
+        drawOutputChart();
+      });
+
+      resetState();
+      applyLang();
+      setInterval(() => {
+        if (!paused) {
+          stepOnce();
+          renderAll();
+        }
+      }, 650);
+    })();
+  </script>
 </body>
 </html>
