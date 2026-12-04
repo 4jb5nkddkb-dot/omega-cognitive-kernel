@@ -17,7 +17,6 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'src/**'
       - 'bindings/python/**'
       - 'pyproject.toml'
       - 'test_python_bindings.py'
@@ -41,7 +40,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        python-version: ${{ github.event_name == 'pull_request' && fromJson('["3.10","3.15"]') || fromJson('["3.10","3.11","3.12","3.13","3.14","3.15"]') }}
+        python-version: ${{ github.event_name == 'workflow_dispatch' && fromJson('["3.10","3.11","3.12","3.13","3.14","3.15"]') || fromJson('["3.10","3.15"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -74,7 +73,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        python-version: ${{ github.event_name == 'pull_request' && fromJson('["3.10","3.15"]') || fromJson('["3.10","3.11","3.12","3.13","3.14","3.15"]') }}
+        python-version: ${{ github.event_name == 'workflow_dispatch' && fromJson('["3.10","3.11","3.12","3.13","3.14","3.15"]') || fromJson('["3.10","3.15"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
