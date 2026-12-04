@@ -7,6 +7,7 @@ use crate::adaptive::session::AdaptiveSessionError;
 use crate::adaptive::types::{
     AdaptiveMode, FeedbackReceipt, ParameterBound, RecoveryRecommendation,
 };
+use crate::ha::LeaseManager;
 #[cfg(feature = "sqlite")]
 use crate::persist::SqliteStateStore;
 use crate::persist::{FileStateStore, MemoryStateStore, StateStore};
@@ -124,6 +125,9 @@ pub struct ScopedAdaptiveGuard {
     state_dir: Option<PathBuf>,
     backend: ScopedStoreBackend,
     guards: BTreeMap<String, AdaptiveGuard>,
+    lease_manager: Option<LeaseManager>,
+    last_lease_epoch: Option<u64>,
+    reconcile_count: u64,
 }
 
 impl ScopedAdaptiveGuard {
@@ -140,6 +144,9 @@ impl ScopedAdaptiveGuard {
             state_dir,
             backend: ScopedStoreBackend::Json,
             guards: BTreeMap::new(),
+            lease_manager: None,
+            last_lease_epoch: None,
+            reconcile_count: 0,
         })
     }
 
@@ -154,6 +161,9 @@ impl ScopedAdaptiveGuard {
             state_dir: Some(state_dir),
             backend: ScopedStoreBackend::Sqlite,
             guards: BTreeMap::new(),
+            lease_manager: None,
+            last_lease_epoch: None,
+            reconcile_count: 0,
         })
     }
 
@@ -163,6 +173,9 @@ impl ScopedAdaptiveGuard {
             state_dir: None,
             backend: ScopedStoreBackend::Json,
             guards: BTreeMap::new(),
+            lease_manager: None,
+            last_lease_epoch: None,
+            reconcile_count: 0,
         }
     }
 
@@ -262,7 +275,75 @@ impl ScopedAdaptiveGuard {
         guard.set_bounds(bounds)
     }
 
+    /// Attaches an HA [`LeaseManager`] so only the active leader processes proposals.
+    ///
+    /// Whenever leadership is newly acquired or changes epoch after lease expiration,
+    /// [`Self::reconcile`] runs automatically before the next proposal is applied.
+    pub fn with_lease(mut self, lease_mgr: LeaseManager) -> Self {
+        let initial_epoch = lease_mgr
+            .local_lease()
+            .ok()
+            .flatten()
+            .filter(|_| lease_mgr.is_leader())
+            .map(|l| l.epoch);
+        self.lease_manager = Some(lease_mgr);
+        self.last_lease_epoch = initial_epoch;
+        self
+    }
+
+    /// Returns the attached HA [`LeaseManager`], if configured.
+    pub fn lease_manager(&self) -> Option<&LeaseManager> {
+        self.lease_manager.as_ref()
+    }
+
+    /// Returns how many times [`Self::reconcile`] has completed on this manager.
+    pub fn reconcile_count(&self) -> u64 {
+        self.reconcile_count
+    }
+
+    /// Reconciles all registered scopes against durable storage after leader failover
+    /// or lease expiration, reloading persisted in-flight proposals and bounds.
+    ///
+    /// Returns the number of scopes reconciled.
+    pub fn reconcile(&mut self) -> Result<usize, AdaptiveSessionError> {
+        let scope_names: Vec<String> = self.guards.keys().cloned().collect();
+        let ext = self.backend.extension();
+        let mut reconciled = 0usize;
+
+        for scope in scope_names {
+            if let Some(ref dir) = self.state_dir {
+                let (mode, baseline) = {
+                    let existing = self.require_guard(&scope)?;
+                    (existing.mode(), existing.baseline_params().clone())
+                };
+                let filename = safe_scope_filename_with_ext(&scope, ext)?;
+                let store: Box<dyn StateStore> = match self.backend {
+                    ScopedStoreBackend::Json => Box::new(FileStateStore::new(dir.join(filename))),
+                    #[cfg(feature = "sqlite")]
+                    ScopedStoreBackend::Sqlite => Box::new(
+                        SqliteStateStore::open(dir.join(filename))
+                            .map_err(|e| AdaptiveSessionError::Storage(e.to_string()))?,
+                    ),
+                };
+                // Passing `None` for bounds preserves the persisted limits on disk.
+                let reloaded = AdaptiveGuard::open(store, mode, baseline, None)?;
+                self.guards.insert(scope.clone(), reloaded);
+            }
+            if let Some(guard) = self.guards.get(&scope) {
+                let _ = guard.recommend_recovery(None);
+                reconciled += 1;
+            }
+        }
+
+        self.reconcile_count = self.reconcile_count.saturating_add(1);
+        Ok(reconciled)
+    }
+
     /// Proposes (and in `active` mode applies) a parameter update for `scope`.
+    ///
+    /// When a [`LeaseManager`] is attached via [`Self::with_lease`], only the active
+    /// leader is permitted to process proposals; if the lease expired or leadership
+    /// changed epoch, [`Self::reconcile`] is triggered automatically first.
     pub fn propose_and_apply(
         &mut self,
         scope: &str,
@@ -270,6 +351,15 @@ impl ScopedAdaptiveGuard {
         request_digest: Option<String>,
         clamp: bool,
     ) -> Result<GuardProposalResult, AdaptiveSessionError> {
+        if let Some(ref lease_mgr) = self.lease_manager {
+            let lease = lease_mgr.ensure_leader().map_err(|e| {
+                AdaptiveSessionError::Storage(format!("HA leader check failed: {e}"))
+            })?;
+            if self.last_lease_epoch != Some(lease.epoch) {
+                self.reconcile()?;
+                self.last_lease_epoch = Some(lease.epoch);
+            }
+        }
         let guard = self.require_guard_mut(scope)?;
         guard.propose_and_apply(candidate_params, request_digest, clamp)
     }
@@ -556,5 +646,145 @@ mod tests {
         assert_eq!(mgr2.params("openai").unwrap()["max_concurrency"], 2.0);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ha_lease_failover() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use crate::ha::{InMemoryLeaseBackend, LeaseBackend, LeaseConfig, LeaseManager};
+
+        let tmp = std::env::temp_dir().join(format!("omega-ha-failover-{}", crate::new_uuid()));
+        let now = Arc::new(AtomicU64::new(10_000));
+        let clock_now = Arc::clone(&now);
+        let backend: Arc<dyn LeaseBackend> =
+            Arc::new(InMemoryLeaseBackend::with_clock(Arc::new(move || {
+                clock_now.load(Ordering::SeqCst)
+            })));
+
+        let lease_a = LeaseManager::new(
+            Arc::clone(&backend),
+            LeaseConfig::new("omega/adaptive/leader", "leader-a", Duration::from_secs(5))
+                .expect("cfg a"),
+        );
+        let lease_b = LeaseManager::new(
+            Arc::clone(&backend),
+            LeaseConfig::new("omega/adaptive/leader", "leader-b", Duration::from_secs(5))
+                .expect("cfg b"),
+        );
+
+        // Node A acquires the lease first.
+        let initial = lease_a
+            .try_acquire()
+            .expect("acquire a")
+            .expect("leader-a should become leader");
+        assert_eq!(initial.epoch, 1);
+
+        let baseline = BTreeMap::from([("max_concurrency".to_string(), 8.0)]);
+        let bounds = Some(BTreeMap::from([(
+            "max_concurrency".to_string(),
+            ParameterBound::new(1.0, 12.0, Some(2.0)).expect("valid bound"),
+        )]));
+
+        let mut node_a = ScopedAdaptiveGuard::new(Some(tmp.clone()))
+            .expect("node_a")
+            .with_lease(lease_a);
+        node_a
+            .register(
+                "openai",
+                baseline.clone(),
+                AdaptiveMode::Active,
+                bounds.clone(),
+            )
+            .expect("register openai on a");
+
+        let mut node_b = ScopedAdaptiveGuard::new(Some(tmp.clone()))
+            .expect("node_b")
+            .with_lease(lease_b);
+        node_b
+            .register("openai", baseline, AdaptiveMode::Active, bounds)
+            .expect("register openai on b");
+
+        // Standby Node B must reject proposals while Node A holds the active lease.
+        let standby_err = node_b
+            .propose_and_apply(
+                "openai",
+                Some(BTreeMap::from([("max_concurrency".to_string(), 6.0)])),
+                None,
+                true,
+            )
+            .expect_err("standby must not process proposals");
+        assert!(standby_err.to_string().contains("not leader"));
+
+        // Leader A applies an in-flight proposal (not yet settled) and then crashes.
+        let step_a = node_a
+            .propose_and_apply(
+                "openai",
+                Some(BTreeMap::from([("max_concurrency".to_string(), 4.0)])),
+                None,
+                true,
+            )
+            .expect("leader-a proposal");
+        assert!(step_a.applied);
+        assert_eq!(step_a.params.get("max_concurrency"), Some(&6.0));
+        let in_flight_id = step_a
+            .proposal_id
+            .clone()
+            .expect("leader-a in-flight proposal id");
+
+        // Advance clock past TTL to simulate Leader A crash & lease expiration.
+        now.store(20_000, Ordering::SeqCst);
+
+        // Node B takes over leadership, automatically reconciles persisted state from disk,
+        // and recovers the in-flight proposal written by Leader A without losing it.
+        assert_eq!(node_b.reconcile_count(), 0);
+        let failover_step = node_b
+            .propose_and_apply(
+                "openai",
+                Some(BTreeMap::from([("max_concurrency".to_string(), 5.0)])),
+                None,
+                true,
+            )
+            .expect("leader-b takes over after reconcile");
+        assert_eq!(node_b.reconcile_count(), 1);
+        assert!(!failover_step.applied);
+        assert_eq!(
+            node_b
+                .stats("openai")
+                .expect("stats")
+                .pending_active_proposal_id
+                .as_deref(),
+            Some(in_flight_id.as_str())
+        );
+
+        // Node B settles the recovered in-flight proposal and then applies a new update.
+        node_b
+            .record_outcome("openai", &in_flight_id, 0.9, -0.1, 0.0)
+            .expect("settle recovered proposal");
+        let next_step = node_b
+            .propose_and_apply(
+                "openai",
+                Some(BTreeMap::from([("max_concurrency".to_string(), 4.0)])),
+                None,
+                true,
+            )
+            .expect("leader-b applies new proposal after settlement");
+        assert!(next_step.applied);
+        assert_eq!(next_step.params.get("max_concurrency"), Some(&4.0));
+
+        // Revived stale Node A must be fenced out because Node B holds epoch 2.
+        let fenced_err = node_a
+            .propose_and_apply(
+                "openai",
+                Some(BTreeMap::from([("max_concurrency".to_string(), 8.0)])),
+                None,
+                true,
+            )
+            .expect_err("revived stale leader-a must be fenced out");
+        assert!(fenced_err.to_string().contains("not leader"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
