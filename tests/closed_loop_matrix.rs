@@ -233,12 +233,17 @@ fn mode_010_hot_patcher_external_loop_rollback_and_idempotency() {
     assert!(d1.rule_patch.is_some());
     assert!(!d1.keep_steady);
 
-    // Duplicate or out-of-order step_id is idempotent.
+    // A duplicate with identical telemetry returns the original directive.
     let dup = session
-        .step_external(telemetry(1, 0.90, 0.10, None))
-        .expect("duplicate step");
-    assert!(dup.keep_steady);
-    assert!(dup.rule_patch.is_none());
+        .step_external(telemetry(1, 0.50, 0.20, None))
+        .expect("identical duplicate step");
+    assert_eq!(dup, d1);
+    let before_cooldown = session.cooldown().clone();
+    assert!(matches!(
+        session.step_external(telemetry(1, 0.90, 0.10, None)),
+        Err(omega_cognitive_kernel::OmegaError::ExecutionBlocked(_))
+    ));
+    assert_eq!(session.cooldown(), &before_cooldown);
 
     // High risk is rejected even when error is high.
     let risky = session
@@ -344,7 +349,7 @@ fn external_loop_state_and_audit_survive_restart() {
     std::fs::create_dir_all(&dir).expect("create temp dir");
     let state_path = dir.join("state.json");
 
-    let ckpt_uuid = {
+    let (first, ckpt_uuid) = {
         let mut kernel = DefaultKernel::with_state_path(state_path.clone());
         kernel.set_autosave(true);
         kernel.set_dump_trajectory(false);
@@ -353,18 +358,17 @@ fn external_loop_state_and_audit_survive_restart() {
             .step_external(telemetry(1, 0.50, 0.20, None))
             .expect("step 1");
         assert!(first.rule_patch.is_some());
-        first.checkpoint_uuid.expect("real checkpoint uuid")
+        let uuid = first.checkpoint_uuid.clone().expect("real checkpoint uuid");
+        (first, uuid)
     };
-
     let state_str = state_path.to_str().expect("utf8 path");
     let reopened_kernel = DefaultKernel::open(Some(state_str)).expect("reopen kernel");
     let mut session = ClosedLoopSession::from_kernel(reopened_kernel, &cfg);
 
     let dup = session
-        .step_external(telemetry(1, 0.90, 0.10, None))
-        .expect("duplicate step 1 after restart");
-    assert!(dup.keep_steady);
-    assert!(dup.rule_patch.is_none());
+        .step_external(telemetry(1, 0.50, 0.20, None))
+        .expect("identical duplicate step 1 after restart");
+    assert_eq!(dup, first);
 
     let degraded = session
         .step_external(telemetry(2, 0.60, 0.20, Some(ExternalOutcome::Degraded)))
@@ -444,15 +448,19 @@ fn external_loop_handles_out_of_order_and_duplicate_step_bursts() {
 
     let sequence = [1u64, 1, 0, 5, 3, 5, 2, 10, 9, 10, 11, 4, 20, 19, 20];
     let mut max_seen = 0u64;
+    let mut last_directive = None;
     for step_id in sequence {
-        let is_stale = max_seen > 0 && step_id <= max_seen;
-        let d = session
-            .step_external(telemetry(step_id, 0.70, 0.15, None))
-            .expect("out-of-order telemetry step");
+        let is_stale = max_seen > 0 && step_id < max_seen;
+        let result = session.step_external(telemetry(step_id, 0.70, 0.15, None));
         if is_stale {
-            assert!(d.keep_steady);
-            assert!(d.rule_patch.is_none());
+            assert!(matches!(
+                result,
+                Err(omega_cognitive_kernel::OmegaError::ExecutionBlocked(_))
+            ));
+        } else if step_id == max_seen {
+            assert_eq!(result.expect("identical retry"), last_directive.clone().unwrap());
         } else {
+            last_directive = Some(result.expect("new telemetry step"));
             max_seen = step_id;
         }
         assert_eq!(session.switches(), initial_switches);
@@ -484,9 +492,15 @@ fn external_loop_long_horizon_noisy_stress_stays_finite() {
                 2 => Some(ExternalOutcome::AcceptedAndImproved),
                 _ => None,
             };
-            let d = session
-                .step_external(telemetry(step, err, risk, outcome))
-                .expect("stress step");
+            let result = session.step_external(telemetry(step, err, risk, outcome));
+            if !err.is_finite() || !risk.is_finite() {
+                assert!(matches!(
+                    result,
+                    Err(omega_cognitive_kernel::OmegaError::Config(_))
+                ));
+                continue;
+            }
+            let d = result.expect("valid stress step");
             if let Some(patch) = d.rule_patch {
                 assert!(patch.delta_weight.is_finite());
             }

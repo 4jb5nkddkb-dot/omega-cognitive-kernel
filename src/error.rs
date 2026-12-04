@@ -52,6 +52,13 @@ pub enum OmegaError {
         /// Commit stage that did not complete.
         stage: String,
     },
+    /// An external step was audited, but its durable commit is incomplete.
+    ExternalStepCommitIncomplete {
+        /// Numeric identifier supplied for the external step.
+        step_id: u64,
+        /// Commit stage that did not complete and the required recovery action.
+        stage: String,
+    },
     /// The step identifier was already committed, so the duplicate was not executed.
     StepAlreadyCommitted {
         /// Identifier supplied for the duplicate step.
@@ -86,6 +93,10 @@ impl fmt::Display for OmegaError {
             Self::StepCommitIncomplete { step_id, stage } => write!(
                 f,
                 "Step {step_id} executed but commit is incomplete at {stage}; do not retry automatically"
+            ),
+            Self::ExternalStepCommitIncomplete { step_id, stage } => write!(
+                f,
+                "External step {step_id} commit is incomplete at {stage}; retry only with the identical telemetry and control settings"
             ),
             Self::StepAlreadyCommitted { step_id } => write!(
                 f,

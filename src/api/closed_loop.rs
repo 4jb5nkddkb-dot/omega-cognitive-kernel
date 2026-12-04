@@ -11,9 +11,11 @@ use crate::l0::executor::{Executor, SandboxedExecutor};
 use crate::l0::observer::{MultiModalObserver, Observer};
 use crate::l2::L2Result;
 use crate::orchestrator::CooldownTracker;
-use crate::persist::ExternalLoopState;
+use crate::persist::{ExternalLoopState, FileStateStore, StateStore};
 use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
+
+mod journal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,7 +44,7 @@ pub struct StepTelemetry {
     pub last_outcome: Option<ExternalOutcome>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 /// Single named policy-parameter update.
 pub struct ParamPatch {
@@ -56,7 +58,7 @@ pub struct ParamPatch {
     pub delta: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 /// Serialized payload describing a proposed rule update.
 pub struct RulePatchPayload {
@@ -73,7 +75,7 @@ pub struct RulePatchPayload {
     pub param_updates: Vec<ParamPatch>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 /// L2 policy and stability data supplied to the control plane.
 pub struct L2PriorPayload {
@@ -103,7 +105,7 @@ pub struct L2PriorPayload {
     pub selected_expert: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 /// Control decisions returned to an external closed-loop host.
 pub struct ControlDirective {
@@ -252,6 +254,31 @@ pub struct ClosedLoopSession<
     policy_schema: Option<PolicySchema>,
     current_params: Option<BTreeMap<String, f64>>,
     last_checkpoint_params: Option<BTreeMap<String, f64>>,
+    config: KernelConfig,
+    external_replays: BTreeMap<u64, journal::ExternalReplay>,
+    external_journal_pending: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ExternalRequestContext<'a> {
+    config: &'a KernelConfig,
+    switches: LayerSwitches,
+    checkpointing: bool,
+}
+
+fn external_context_digest<O, D, E>(session: &ClosedLoopSession<O, D, E>) -> Result<String, OmegaError>
+where
+    O: Observer,
+    D: crate::l0::decision::DecisionMaker,
+    E: Executor,
+{
+    let context = ExternalRequestContext {
+        config: &session.config,
+        switches: session.switches,
+        checkpointing: session.kernel.autosave && session.kernel.auto_checkpoint_on_patch,
+    };
+    journal::digest("context", 0, &context)
+        .map_err(|error| OmegaError::Config(format!("external settings: {error}")))
 }
 
 impl<O, D, E> ClosedLoopSession<O, D, E>
@@ -310,12 +337,216 @@ where
             policy_schema: config.policy_schema.clone(),
             current_params,
             last_checkpoint_params,
+            config: config.clone(),
+            external_replays: BTreeMap::new(),
+            external_journal_pending: false,
         }
     }
 
     /// Returns the cooldown tracker used to limit consecutive policy updates.
     pub fn cooldown(&self) -> &CooldownTracker {
         &self.cooldown
+    }
+
+    fn prepare_external_step(
+        &mut self,
+        telemetry: &StepTelemetry,
+    ) -> Result<Option<ControlDirective>, OmegaError> {
+        if !(self.error_threshold.is_finite()
+            && self.max_risk.is_finite()
+            && (0.0..=1.0).contains(&self.error_threshold)
+            && self.max_risk >= 0.0)
+        {
+            return Err(OmegaError::Config(String::from(
+                "external error_threshold must be in [0, 1] and max_risk must be finite and non-negative",
+            )));
+        }
+        if let Some(ref schema) = self.policy_schema {
+            schema
+                .validate()
+                .map_err(|error| OmegaError::Config(String::from(error)))?;
+        }
+        if !telemetry.prediction_error.is_finite()
+            || !telemetry.observed_risk.is_finite()
+            || telemetry
+                .signal_window
+                .iter()
+                .any(|sample| !sample.is_finite())
+        {
+            return Err(OmegaError::Config(format!(
+                "external step {} contains non-finite telemetry; no learning or control update was performed",
+                telemetry.step_id
+            )));
+        }
+        let request_digest = journal::digest("telemetry", telemetry.step_id, telemetry)
+            .map_err(|error| OmegaError::Config(format!("external telemetry: {error}")))?;
+        let context_digest = external_context_digest(self)?;
+        if let Some(replay) = self.external_replays.get(&telemetry.step_id) {
+            return journal::validate_replay(replay, &request_digest, &context_digest)
+                .map(|()| Some(replay.directive.clone()));
+        }
+
+        let state_path = self.kernel.state_path.clone();
+        if self.kernel.autosave {
+            let (replay, ready) = journal::recover(
+                &state_path,
+                telemetry.step_id,
+                &request_digest,
+                &context_digest,
+            )?;
+            if let Some(replay) = replay {
+                if !self.external_audit_matches(
+                    telemetry.step_id,
+                    telemetry.prediction_error,
+                    telemetry.observed_risk,
+                    &replay.directive,
+                )? {
+                    return Err(OmegaError::ExecutionBlocked(format!(
+                        "external step {} has a durable response but no matching audit event",
+                        telemetry.step_id
+                    )));
+                }
+                if ready {
+                    journal::finish_recovery(&state_path, telemetry.step_id, &replay)?;
+                }
+                self.external_replays
+                    .insert(telemetry.step_id, replay.clone());
+                return Ok(Some(replay.directive));
+            }
+            if self.external_journal_pending {
+                return Err(OmegaError::ExternalStepCommitIncomplete {
+                    step_id: telemetry.step_id,
+                    stage: String::from(
+                        "a previous attempt was prepared but not committed; retry its original step ID",
+                    ),
+                });
+            }
+            if let Some(snapshot) = FileStateStore::new(&state_path).load_snapshot()? {
+                self.kernel.apply_snapshot(snapshot);
+                self.restore_external_loop();
+            }
+            let previous = self.kernel.persistence_snapshot();
+            let mut prepared = journal::ExternalCommitRecord::prepared(
+                telemetry.step_id,
+                request_digest.clone(),
+                context_digest.clone(),
+                &previous,
+            )?;
+            prepared.set_previous_snapshot_exists(state_path.exists());
+            journal::append(&state_path, &prepared)?;
+            self.external_journal_pending = true;
+        }
+        if self
+            .last_external_step_id
+            .is_some_and(|previous| telemetry.step_id <= previous)
+        {
+            return Err(OmegaError::ExecutionBlocked(format!(
+                "external step ID {} has no durable replay record; reconcile the original request",
+                telemetry.step_id
+            )));
+        }
+        Ok(None)
+    }
+
+    fn restore_external_loop(&mut self) {
+        if let Some(ref ext) = self.kernel.external_loop_state {
+            self.last_external_step_id = ext.last_external_step_id;
+            self.last_checkpoint_id = ext.last_checkpoint_id.clone();
+            self.last_checkpoint_uuid = ext.last_checkpoint_uuid.clone();
+            self.cooldown = ext.cooldown.clone();
+            self.current_params = ext.current_params.clone();
+            self.last_checkpoint_params = ext.last_checkpoint_params.clone();
+        }
+    }
+
+    fn external_audit_matches(
+        &self,
+        step_id: u64,
+        prediction_error: f64,
+        observed_risk: f64,
+        directive: &ControlDirective,
+    ) -> Result<bool, OmegaError> {
+        Ok(AuditLog::beside_state(&self.kernel.state_path)
+            .read_all()?
+            .iter()
+            .any(|entry| {
+                matches!(
+                    &entry.event,
+                    AuditEvent::ExternalStep {
+                        step_id: event_step,
+                        prediction_error: event_error,
+                        observed_risk: event_risk,
+                        l1_gate,
+                        keep_steady,
+                        patch_id,
+                    } if *event_step == step_id
+                        && event_error.to_bits() == prediction_error.to_bits()
+                        && event_risk.to_bits() == observed_risk.to_bits()
+                        && l1_gate == &format!("{:?}", directive.l1_gate)
+                        && *keep_steady == directive.keep_steady
+                        && patch_id == &directive.rule_patch.as_ref().map(|patch| patch.patch_id.clone())
+                )
+            }))
+    }
+
+    fn persist_external_step(
+        &mut self,
+        request_digest: String,
+        context_digest: String,
+        directive: ControlDirective,
+    ) -> Result<(), OmegaError> {
+        let step_id = directive.step_id;
+        let replay = journal::ExternalReplay {
+            request_digest: request_digest.clone(),
+            context_digest: context_digest.clone(),
+            directive: directive.clone(),
+        };
+        let state_path = self.kernel.state_path.clone();
+        let snapshot = self.kernel.persistence_snapshot();
+        journal::append(
+            &state_path,
+            &journal::ExternalCommitRecord::responded(
+                step_id,
+                request_digest,
+                context_digest,
+                replay.clone(),
+                &snapshot,
+            )?,
+        )?;
+        if let Err(error) = self.kernel.save() {
+            return Err(OmegaError::ExternalStepCommitIncomplete {
+                step_id,
+                stage: format!("snapshot save: {error}"),
+            });
+        }
+        journal::append(
+            &state_path,
+            &journal::ExternalCommitRecord::marker(
+                step_id,
+                &replay,
+                journal::ExternalCommitStatus::SnapshotCommitted,
+            ),
+        )?;
+        journal::append(
+            &state_path,
+            &journal::ExternalCommitRecord::marker(
+                step_id,
+                &replay,
+                journal::ExternalCommitStatus::Committed,
+            ),
+        )
+        .map_err(|error| OmegaError::ExternalStepCommitIncomplete {
+            step_id,
+            stage: format!("final commit marker: {error}"),
+        })?;
+        self.external_journal_pending = false;
+        self.external_replays.insert(step_id, replay);
+        while self.external_replays.len() > 1024 {
+            if let Some(first) = self.external_replays.keys().next().copied() {
+                self.external_replays.remove(&first);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -389,29 +620,13 @@ where
             )));
         }
 
-        if let Some(prev) = self.last_external_step_id {
-            if telemetry.step_id <= prev {
-                let audit = AuditLog::beside_state(&self.kernel.state_path);
-                audit.append_with_privacy_and_max_bytes(
-                    AuditEvent::ExternalStepDuplicate {
-                        step_id: telemetry.step_id,
-                        last_step_id: prev,
-                    },
-                    self.kernel.redact_user_content,
-                    self.kernel.audit_max_bytes,
-                )?;
-                return Ok(ControlDirective {
-                    step_id: telemetry.step_id,
-                    l1_gate: resolve_l1_gate(self.switches, false, self.shadow_mode),
-                    keep_steady: true,
-                    rule_patch: None,
-                    l2_prior: None,
-                    rollback_to_checkpoint: None,
-                    checkpoint_uuid: None,
-                    rollback_checkpoint_uuid: None,
-                    active_params: self.current_params.clone(),
-                });
-            }
+        let _state_guard =
+            crate::safety::StorageLock::acquire(self.kernel.state_path.with_extension("lock"))?;
+        let request_digest = journal::digest("telemetry", telemetry.step_id, &telemetry)
+            .map_err(|error| OmegaError::Config(format!("external telemetry: {error}")))?;
+        let context_digest = external_context_digest(self)?;
+        if let Some(directive) = self.prepare_external_step(&telemetry)? {
+            return Ok(directive);
         }
         self.last_external_step_id = Some(telemetry.step_id);
         self.cooldown.tick();
@@ -575,11 +790,7 @@ where
             current_params: self.current_params.clone(),
             last_checkpoint_params: self.last_checkpoint_params.clone(),
         });
-        if self.kernel.autosave {
-            self.kernel.save()?;
-        }
-
-        Ok(ControlDirective {
+        let directive = ControlDirective {
             step_id: telemetry.step_id,
             l1_gate,
             keep_steady: rule_patch.is_none(),
@@ -589,7 +800,21 @@ where
             checkpoint_uuid: created_checkpoint_uuid,
             rollback_checkpoint_uuid,
             active_params: self.current_params.clone(),
-        })
+        };
+        if self.kernel.autosave {
+            self.persist_external_step(request_digest, context_digest, directive.clone())?;
+        } else {
+            self.external_replays.insert(
+                telemetry.step_id,
+                journal::ExternalReplay {
+                    request_digest,
+                    context_digest,
+                    directive: directive.clone(),
+                },
+            );
+        }
+
+        Ok(directive)
     }
 }
 
