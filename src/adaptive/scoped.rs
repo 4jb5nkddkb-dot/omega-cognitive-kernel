@@ -133,7 +133,7 @@ impl ScopedAdaptiveGuard {
     /// registered scope into `<state_dir>/<sanitized_scope>.json`.
     pub fn new(state_dir: Option<PathBuf>) -> Result<Self, AdaptiveSessionError> {
         if let Some(ref dir) = state_dir {
-            std::fs::create_dir_all(dir)
+            crate::private_fs::create_dir_all(dir)
                 .map_err(|e| AdaptiveSessionError::Storage(e.to_string()))?;
         }
         Ok(Self {
@@ -455,6 +455,27 @@ mod tests {
             .propose_and_apply("missing", None, None, false)
             .is_err());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scoped_guard_creates_private_state_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "omega-scoped-private-state-{}",
+            crate::new_uuid()
+        ));
+        ScopedAdaptiveGuard::new(Some(dir.clone())).expect("create private state dir");
+        assert_eq!(
+            std::fs::metadata(&dir)
+                .expect("state dir metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

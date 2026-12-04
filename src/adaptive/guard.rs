@@ -115,7 +115,15 @@ impl AdaptiveGuard {
         .map_err(|e| AdaptiveSessionError::Storage(e.to_string()))?;
 
         if let Some(b) = bounds {
-            session.set_parameter_bounds(b)?;
+            // Validate explicit replacements before opening and committing state.
+            // Omitting bounds preserves the persisted limits on reload.
+            for bound in b.values() {
+                ParameterBound::new(bound.min, bound.max, bound.max_step_delta)?;
+            }
+            let persisted = session.machine().export_state();
+            if !persisted.proposals.is_empty() || persisted.parameter_bounds != b {
+                session.set_parameter_bounds(b)?;
+            }
         }
 
         Ok(Self::from_session(session, mode, baseline_params))
@@ -170,13 +178,24 @@ impl AdaptiveGuard {
             }
         }
         let current_params = session.confirmed_policy().params.clone();
+        let executions_by_proposal = persisted
+            .proposals
+            .iter()
+            .filter(|(_, proposal)| proposal.state == ProposalState::Applied)
+            .filter_map(|(proposal_id, proposal)| {
+                proposal
+                    .execution_id
+                    .clone()
+                    .map(|execution_id| (proposal_id.clone(), execution_id))
+            })
+            .collect();
         Self {
             session,
             mode,
             baseline_params,
             current_params,
             next_seq: max_seen.saturating_add(1),
-            executions_by_proposal: BTreeMap::new(),
+            executions_by_proposal,
             proposals_emitted: 0,
             proposals_applied: 0,
             proposals_settled: 0,
@@ -520,6 +539,66 @@ mod tests {
             assert!(s2.applied);
             assert_ne!(s2.proposal_id.as_deref(), Some("guard-prop-1"));
         }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn adaptive_guard_restores_applied_execution_and_bounds_across_restart() {
+        let tmp = std::env::temp_dir().join(format!(
+            "omega-guard-feedback-restart-{}",
+            crate::new_uuid()
+        ));
+        std::fs::create_dir_all(&tmp).expect("temp dir");
+        let path = tmp.join("guard.json");
+        let baseline = BTreeMap::from([("max_concurrency".to_string(), 4.0)]);
+        let bounds = BTreeMap::from([(
+            "max_concurrency".to_string(),
+            ParameterBound::new(1.0, 8.0, Some(2.0)).expect("valid bound"),
+        )]);
+        let proposal_id = {
+            let mut guard = AdaptiveGuard::active(
+                Box::new(crate::persist::FileStateStore::new(&path)),
+                baseline.clone(),
+                Some(bounds),
+            )
+            .expect("create active guard");
+            let step = guard
+                .propose_and_apply(
+                    Some(BTreeMap::from([("max_concurrency".to_string(), 6.0)])),
+                    None,
+                    false,
+                )
+                .expect("apply proposal");
+            assert!(step.applied);
+            step.proposal_id.expect("proposal id")
+        };
+
+        let mut reopened = AdaptiveGuard::active(
+            Box::new(crate::persist::FileStateStore::new(&path)),
+            baseline.clone(),
+            None,
+        )
+        .expect("reopen active guard");
+        assert_eq!(
+            reopened.recommend_recovery(None).expect("recovery").recovery_params,
+            baseline
+        );
+        let error = reopened
+            .propose_and_apply(
+                Some(BTreeMap::from([("max_concurrency".to_string(), 99.0)])),
+                None,
+                false,
+            )
+            .expect_err("persisted bounds must remain enforced");
+        assert_eq!(
+            error,
+            AdaptiveSessionError::Protocol(AdaptiveError::ParameterOutOfBounds)
+        );
+        let feedback = reopened
+            .record_outcome(&proposal_id, 0.8, 0.0, 0.0)
+            .expect("persisted execution must accept feedback");
+        assert_eq!(feedback.state, ProposalState::Settled);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

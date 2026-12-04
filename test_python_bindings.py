@@ -986,10 +986,20 @@ def test_native_scoped_adaptive_guard_lifecycle_and_restart(tmp_path):
         assert mgr.remove("github_api") is True
         assert mgr.scopes() == ["openai"]
 
-    # Reopening from the same state_dir preserves persisted scope state
+    # Reopening from the same state_dir preserves persisted scope state and bounds.
     reloaded = ok.ScopedAdaptiveGuard(tmp_path)
-    reloaded.register("openai", {"max_concurrency": 4.0}, mode="active")
+    with pytest.raises(ValueError, match="ParameterOutOfBounds"):
+        reloaded.register("openai", {"max_concurrency": 4.0}, mode="active").propose_and_apply(
+            {"max_concurrency": 99.0}
+        )
     assert reloaded.params("openai") == {"max_concurrency": 6.0}
+
+    step = reloaded.propose_and_apply("openai", {"max_concurrency": 4.0})
+    assert step["applied"] is True
+    restarted = ok.ScopedAdaptiveGuard(tmp_path)
+    restarted.register("openai", {"max_concurrency": 4.0}, mode="active")
+    feedback = restarted.record_outcome("openai", step["proposal_id"], reward=0.8)
+    assert feedback["state"] == "settled"
 
     # Distinct scopes sanitizing to the same filename must fail closed in file-backed mode
     reloaded.register("api/v1", {"max_concurrency": 4.0}, mode="shadow")

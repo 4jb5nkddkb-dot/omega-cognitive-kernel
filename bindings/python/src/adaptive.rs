@@ -491,10 +491,8 @@ impl ScopedAdaptiveGuard {
     #[new]
     #[pyo3(signature = (state_dir=None))]
     pub fn new(state_dir: Option<PathBuf>) -> PyResult<Self> {
-        if let Some(ref dir) = state_dir {
-            std::fs::create_dir_all(dir)
-                .map_err(|e| PyRuntimeError::new_err(format!("failed to create state_dir: {e}")))?;
-        }
+        omega_cognitive_kernel::adaptive::ScopedAdaptiveGuard::new(state_dir.clone())
+            .map_err(map_session_err)?;
         Ok(Self {
             state_dir,
             guards: Mutex::new(BTreeMap::new()),
