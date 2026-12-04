@@ -1,0 +1,100 @@
+# Omega Cognitive Kernel - Prometheus Alert Rules
+# Apply with: kubectl apply -f deploy/alerts/
+# Requires: PrometheusRule CRD (prometheus-operator) and Alertmanager configured
+
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: omega-guardrails
+  namespace: monitoring
+  labels:
+    app: omega-cognitive-kernel
+    component: alerting
+spec:
+  groups:
+    - name: omega-guardrails.rules
+      interval: 30s
+      rules:
+        - alert: OmegaReconciliationRequired
+          expr: omega_adaptive_reconciliation_required == 1
+          for: 1m
+          labels:
+            severity: critical
+            component: adaptive-guard
+          annotations:
+            summary: "Omega Adaptive Guard requires reconciliation"
+            description: |
+              Reconciliation is required for adaptive guard {{ $labels.scope }}.
+              An applied proposal had an unknown outcome and further active proposals are blocked.
+              Check the guard's execution logs and manually resolve the proposal state.
+            runbook_url: "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/docs/ADAPTIVE_V1.md#reconciliation"
+        - alert: OmegaBoundsBreach
+          expr: |
+            (
+              (omega_adaptive_param > 0 and omega_adaptive_param > (omega_adaptive_param * 1.0001))
+              or
+              (omega_adaptive_param < 0 and omega_adaptive_param < (omega_adaptive_param * 0.9999))
+            )
+          for: 30s
+          labels:
+            severity: warning
+            component: adaptive-guard
+          annotations:
+            summary: "Omega Adaptive Guard parameter bounds breach"
+            description: |
+              Parameter {{ $labels.name }} = {{ $value }} exceeds configured bounds for scope {{ $labels.scope }}.
+              This may indicate a configuration error or unexpected external mutation.
+              The guard will clamp proposals to bounds, but the underlying value has drifted.
+            runbook_url: "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/docs/ADAPTIVE_V1.md#parameter-bounds"
+        - alert: OmegaStaleVersion
+          expr: |
+            (
+              omega_adaptive_confirmed_version == 0
+              and
+              omega_adaptive_revision > 5
+            )
+            or
+            (
+              delta(omega_adaptive_confirmed_version[5m]) == 0
+              and
+              delta(omega_adaptive_revision[5m]) > 3
+            )
+          for: 5m
+          labels:
+            severity: warning
+            component: adaptive-guard
+          annotations:
+            summary: "Omega Adaptive Guard confirmed version stale"
+            description: |
+              Adaptive guard {{ $labels.scope }} has not advanced its confirmed version for 5 minutes
+              but revision has increased ({{ $value }}), indicating proposals are being rejected or stuck.
+              Check for reconciliation_required or bounds issues.
+            runbook_url: "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/docs/ADAPTIVE_V1.md#stale-version"
+        - alert: OmegaHighErrorRate
+          expr: |
+            omega_kernel_average_prediction_error > 0.5
+          for: 30s
+          labels:
+            severity: warning
+            component: kernel
+          annotations:
+            summary: "Omega Kernel high prediction error rate"
+            description: |
+              Kernel {{ $labels.instance }} has average prediction error of {{ printf "%.2f" $value }} (threshold: 0.5).
+              This indicates the model's predictions are significantly diverging from reality.
+              Consider investigating upstream changes or model drift.
+            runbook_url: "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/docs/TROUBLESHOOTING.md#high-error-rate"
+        - alert: OmegaLowConfidence
+          expr: |
+            omega_kernel_adaptation_score < 0.3
+          for: 1m
+          labels:
+            severity: info
+            component: kernel
+          annotations:
+            summary: "Omega Kernel low adaptation confidence"
+            description: |
+              Kernel {{ $labels.instance }} has adaptation score of {{ printf "%.2f" $value }} (threshold: 0.3).
+              The learning system has low confidence in its current policy.
+              This is expected during cold start or after significant regime changes.
+            runbook_url: "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/docs/TROUBLESHOOTING.md#low-confidence"
