@@ -20,6 +20,7 @@ pub struct DurableAdaptiveSession {
     store: Box<dyn StateStore>,
     machine: AdaptiveStateMachine,
     snapshot: KernelSnapshot,
+    fencing_epoch: Option<u64>,
 }
 
 impl DurableAdaptiveSession {
@@ -111,12 +112,18 @@ impl DurableAdaptiveSession {
             store,
             machine,
             snapshot,
+            fencing_epoch: None,
         })
     }
 
     /// Returns a read-only view of the underlying protocol state machine.
     pub fn machine(&self) -> &AdaptiveStateMachine {
         &self.machine
+    }
+
+    /// Sets the fencing epoch used by subsequent durable commits.
+    pub fn set_fencing_epoch(&mut self, epoch: Option<u64>) {
+        self.fencing_epoch = epoch;
     }
 
     /// Returns the loaded/migrated [`KernelSnapshot`] schema version.
@@ -218,9 +225,15 @@ impl DurableAdaptiveSession {
         let mut next_snapshot = self.snapshot.clone();
         next_snapshot.version = CURRENT_SCHEMA_VERSION;
         next_snapshot.adaptive_state = Some(next_machine.export_state());
-        self.store
-            .save_snapshot(&next_snapshot)
-            .map_err(|e| AdaptiveSessionError::Storage(e.to_string()))?;
+        if let Some(fencing_epoch) = self.fencing_epoch {
+            self.store
+                .save_snapshot_fenced(&next_snapshot, self.machine.revision(), fencing_epoch)
+                .map_err(|e| AdaptiveSessionError::Storage(e.to_string()))?;
+        } else {
+            self.store
+                .save_snapshot(&next_snapshot)
+                .map_err(|e| AdaptiveSessionError::Storage(e.to_string()))?;
+        }
         self.snapshot = next_snapshot;
         self.machine = next_machine;
         Ok(())

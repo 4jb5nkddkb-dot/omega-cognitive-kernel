@@ -220,7 +220,10 @@ impl ScopedAdaptiveGuard {
             ),
             (None, _) => Box::new(MemoryStateStore::new()),
         };
-        let guard = AdaptiveGuard::open(store, mode, baseline_params, bounds)?;
+        let mut guard = AdaptiveGuard::open(store, mode, baseline_params, bounds)?;
+        if let Some(epoch) = self.last_lease_epoch {
+            guard.set_fencing_epoch(Some(epoch));
+        }
         self.guards.insert(scope.clone(), guard);
         self.guards.get_mut(&scope).ok_or_else(|| {
             AdaptiveSessionError::Storage(format!("failed to register guard scope '{scope}'"))
@@ -278,7 +281,7 @@ impl ScopedAdaptiveGuard {
     /// Attaches an HA [`LeaseManager`] so only the active leader processes proposals.
     ///
     /// Whenever leadership is newly acquired or changes epoch after lease expiration,
-    /// [`Self::reconcile`] runs automatically before the next proposal is applied.
+    /// the next mutating operation reconciles durable state before proceeding.
     pub fn with_lease(mut self, lease_mgr: LeaseManager) -> Self {
         let initial_epoch = lease_mgr
             .local_lease()
@@ -288,7 +291,32 @@ impl ScopedAdaptiveGuard {
             .map(|l| l.epoch);
         self.lease_manager = Some(lease_mgr);
         self.last_lease_epoch = initial_epoch;
+        if let Some(epoch) = initial_epoch {
+            for guard in self.guards.values_mut() {
+                guard.set_fencing_epoch(Some(epoch));
+            }
+        }
         self
+    }
+
+    /// Verifies leadership and installs the current epoch on every durable guard.
+    /// Returns whether the epoch changed since the last verified write.
+    fn prepare_leader_write(&mut self) -> Result<bool, AdaptiveSessionError> {
+        let Some(lease_mgr) = self.lease_manager.clone() else {
+            return Ok(false);
+        };
+        let lease = lease_mgr
+            .ensure_leader()
+            .map_err(|e| AdaptiveSessionError::Storage(format!("HA leader check failed: {e}")))?;
+        let changed = self.last_lease_epoch != Some(lease.epoch);
+        self.last_lease_epoch = Some(lease.epoch);
+        for guard in self.guards.values_mut() {
+            guard.set_fencing_epoch(Some(lease.epoch));
+        }
+        if changed {
+            self.reconcile_inner()?;
+        }
+        Ok(changed)
     }
 
     /// Returns the attached HA [`LeaseManager`], if configured.
@@ -304,8 +332,13 @@ impl ScopedAdaptiveGuard {
     /// Reconciles all registered scopes against durable storage after leader failover
     /// or lease expiration, reloading persisted in-flight proposals and bounds.
     ///
-    /// Returns the number of scopes reconciled.
+    /// When HA is configured, reconciliation itself is fenced to the active epoch.
     pub fn reconcile(&mut self) -> Result<usize, AdaptiveSessionError> {
+        self.prepare_leader_write()?;
+        self.reconcile_inner()
+    }
+
+    fn reconcile_inner(&mut self) -> Result<usize, AdaptiveSessionError> {
         let scope_names: Vec<String> = self.guards.keys().cloned().collect();
         let ext = self.backend.extension();
         let mut reconciled = 0usize;
@@ -325,8 +358,10 @@ impl ScopedAdaptiveGuard {
                             .map_err(|e| AdaptiveSessionError::Storage(e.to_string()))?,
                     ),
                 };
-                // Passing `None` for bounds preserves the persisted limits on disk.
-                let reloaded = AdaptiveGuard::open(store, mode, baseline, None)?;
+                let mut reloaded = AdaptiveGuard::open(store, mode, baseline, None)?;
+                if let Some(epoch) = self.last_lease_epoch {
+                    reloaded.set_fencing_epoch(Some(epoch));
+                }
                 self.guards.insert(scope.clone(), reloaded);
             }
             if let Some(guard) = self.guards.get(&scope) {
@@ -351,15 +386,7 @@ impl ScopedAdaptiveGuard {
         request_digest: Option<String>,
         clamp: bool,
     ) -> Result<GuardProposalResult, AdaptiveSessionError> {
-        if let Some(ref lease_mgr) = self.lease_manager {
-            let lease = lease_mgr.ensure_leader().map_err(|e| {
-                AdaptiveSessionError::Storage(format!("HA leader check failed: {e}"))
-            })?;
-            if self.last_lease_epoch != Some(lease.epoch) {
-                self.reconcile()?;
-                self.last_lease_epoch = Some(lease.epoch);
-            }
-        }
+        self.prepare_leader_write()?;
         let guard = self.require_guard_mut(scope)?;
         guard.propose_and_apply(candidate_params, request_digest, clamp)
     }
@@ -373,6 +400,7 @@ impl ScopedAdaptiveGuard {
         error_delta: f64,
         risk_delta: f64,
     ) -> Result<FeedbackReceipt, AdaptiveSessionError> {
+        self.prepare_leader_write()?;
         let guard = self.require_guard_mut(scope)?;
         guard.record_outcome(proposal_id, reward, error_delta, risk_delta)
     }
@@ -383,6 +411,7 @@ impl ScopedAdaptiveGuard {
         scope: &str,
         proposal_id: &str,
     ) -> Result<FeedbackReceipt, AdaptiveSessionError> {
+        self.prepare_leader_write()?;
         let guard = self.require_guard_mut(scope)?;
         guard.record_unknown(proposal_id)
     }

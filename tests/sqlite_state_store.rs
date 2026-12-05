@@ -353,8 +353,10 @@ async fn async_store_adapter_roundtrips_snapshots_through_blocking_pool() {
 
     let (directory, path) = test_database_path("async-adapter");
     let store = AsyncStateStoreAdapter::new(open_store(&path));
-    let mut snapshot = KernelSnapshot::default();
-    snapshot.total_steps = 23;
+    let snapshot = KernelSnapshot {
+        total_steps: 23,
+        ..KernelSnapshot::default()
+    };
 
     assert!(store
         .load_snapshot()

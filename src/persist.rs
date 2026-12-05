@@ -14,6 +14,9 @@ use std::fs;
 use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+
+#[cfg(feature = "std")]
+use crate::safety::StorageLock;
 #[cfg(feature = "async")]
 use std::pin::Pin;
 
@@ -491,6 +494,22 @@ pub trait StateStore: Send + Sync {
 
     /// Persist a snapshot atomically to the backing store.
     fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()>;
+
+    /// Persist a snapshot only if the previously observed revision and fencing
+    /// epoch are still valid. Backends must override this method to opt into
+    /// HA-protected writes; the default fails closed rather than silently
+    /// bypassing fencing.
+    fn save_snapshot_fenced(
+        &self,
+        snapshot: &KernelSnapshot,
+        expected_revision: u64,
+        fencing_epoch: u64,
+    ) -> Result<()> {
+        let _ = (snapshot, expected_revision, fencing_epoch);
+        Err(OmegaError::Persist(
+            "state store does not support fenced persistence".to_string(),
+        ))
+    }
 }
 
 impl<T: StateStore + ?Sized> StateStore for std::sync::Arc<T> {
@@ -500,6 +519,15 @@ impl<T: StateStore + ?Sized> StateStore for std::sync::Arc<T> {
 
     fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
         (**self).save_snapshot(snapshot)
+    }
+
+    fn save_snapshot_fenced(
+        &self,
+        snapshot: &KernelSnapshot,
+        expected_revision: u64,
+        fencing_epoch: u64,
+    ) -> Result<()> {
+        (**self).save_snapshot_fenced(snapshot, expected_revision, fencing_epoch)
     }
 }
 
@@ -624,12 +652,79 @@ impl StateStore for FileStateStore {
     fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
         snapshot.save_to(&self.path)
     }
+
+    fn save_snapshot_fenced(
+        &self,
+        snapshot: &KernelSnapshot,
+        expected_revision: u64,
+        fencing_epoch: u64,
+    ) -> Result<()> {
+        let lock_path = PathBuf::from(format!("{}.lock", self.path.display()));
+        let _lock = StorageLock::acquire(lock_path)?;
+        let current = if self.path.exists() {
+            Some(KernelSnapshot::load_from(&self.path)?)
+        } else {
+            None
+        };
+        let current_revision = current
+            .as_ref()
+            .and_then(|snap| snap.adaptive_state.as_ref())
+            .map(|state| state.revision)
+            .unwrap_or(0);
+        if current.is_some() && current_revision != expected_revision {
+            return Err(OmegaError::Persist(format!(
+                "state revision conflict: expected {expected_revision}, found {current_revision}"
+            )));
+        }
+        if current.is_none() && expected_revision != 0 {
+            return Err(OmegaError::Persist(format!(
+                "state revision conflict: expected {expected_revision}, found 0"
+            )));
+        }
+        let fence_path = PathBuf::from(format!("{}.fence", self.path.display()));
+        let current_epoch = match fs::read_to_string(&fence_path) {
+            Ok(value) => value.trim().parse::<u64>().map_err(|error| {
+                OmegaError::Persist(format!("invalid state fencing epoch: {error}"))
+            })?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(OmegaError::Persist(error.to_string())),
+        };
+        if current_epoch > fencing_epoch {
+            return Err(OmegaError::Persist(format!(
+                "state fencing conflict: requested epoch {fencing_epoch}, current epoch {current_epoch}"
+            )));
+        }
+        snapshot.save_to(&self.path)?;
+        let temp = PathBuf::from(format!(
+            "{}.{}.tmp",
+            fence_path.display(),
+            crate::new_uuid()
+        ));
+        let result = (|| -> Result<()> {
+            use std::io::Write;
+            let mut file = crate::private_fs::open_options()
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+                .map_err(|error| OmegaError::Persist(format!("fence temp create: {error}")))?;
+            writeln!(file, "{fencing_epoch}")
+                .and_then(|()| file.sync_all())
+                .map_err(|error| OmegaError::Persist(format!("fence write: {error}")))?;
+            fs::rename(&temp, &fence_path)
+                .map_err(|error| OmegaError::Persist(format!("fence atomic replace: {error}")))?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temp);
+        }
+        result
+    }
 }
 
 /// Thread-safe in-memory [`StateStore`] for tests and ephemeral runtimes.
 #[derive(Debug, Default)]
 pub struct MemoryStateStore {
-    slot: std::sync::RwLock<Option<KernelSnapshot>>,
+    slot: std::sync::RwLock<Option<(KernelSnapshot, u64)>>,
 }
 
 impl MemoryStateStore {
@@ -645,7 +740,7 @@ impl StateStore for MemoryStateStore {
             .slot
             .read()
             .map_err(|_| OmegaError::Persist(String::from("memory state store lock poisoned")))?;
-        Ok(guard.clone())
+        Ok(guard.as_ref().map(|(snapshot, _)| snapshot.clone()))
     }
 
     fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
@@ -653,7 +748,38 @@ impl StateStore for MemoryStateStore {
             .slot
             .write()
             .map_err(|_| OmegaError::Persist(String::from("memory state store lock poisoned")))?;
-        *guard = Some(snapshot.clone());
+        *guard = Some((snapshot.clone(), 0));
+        Ok(())
+    }
+
+    fn save_snapshot_fenced(
+        &self,
+        snapshot: &KernelSnapshot,
+        expected_revision: u64,
+        fencing_epoch: u64,
+    ) -> Result<()> {
+        let mut guard = self
+            .slot
+            .write()
+            .map_err(|_| OmegaError::Persist(String::from("memory state store lock poisoned")))?;
+        let current_revision = guard
+            .as_ref()
+            .and_then(|(snapshot, _)| snapshot.adaptive_state.as_ref())
+            .map(|state| state.revision)
+            .unwrap_or(0);
+        if current_revision != expected_revision {
+            return Err(OmegaError::Persist(format!(
+                "state revision conflict: expected {expected_revision}, found {current_revision}"
+            )));
+        }
+        if let Some((_, current_epoch)) = guard.as_ref() {
+            if *current_epoch > fencing_epoch {
+                return Err(OmegaError::Persist(format!(
+                    "state fencing conflict: requested epoch {fencing_epoch}, current epoch {current_epoch}"
+                )));
+            }
+        }
+        *guard = Some((snapshot.clone(), fencing_epoch));
         Ok(())
     }
 }
@@ -793,10 +919,26 @@ impl SqliteStateStore {
                      singleton_id INTEGER PRIMARY KEY CHECK (singleton_id = 1),
                      schema_version INTEGER NOT NULL,
                      updated_at TEXT NOT NULL,
-                     payload TEXT NOT NULL
+                     payload TEXT NOT NULL,
+                     fencing_epoch INTEGER NOT NULL DEFAULT 0
                  );",
             )
             .map_err(|error| sqlite_persist_error("initialize SQLite state schema", error))?;
+        let has_fencing_epoch: bool = connection
+            .prepare("PRAGMA table_info(omega_state)")
+            .and_then(|mut statement| {
+                let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+                Ok(rows.flatten().any(|name| name == "fencing_epoch"))
+            })
+            .map_err(|error| sqlite_persist_error("inspect SQLite state schema", error))?;
+        if !has_fencing_epoch {
+            connection
+                .execute(
+                    "ALTER TABLE omega_state ADD COLUMN fencing_epoch INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(|error| sqlite_persist_error("migrate SQLite fencing schema", error))?;
+        }
 
         Ok(Self {
             connection: std::sync::Mutex::new(connection),
@@ -913,6 +1055,80 @@ impl StateStore for SqliteStateStore {
         transaction
             .commit()
             .map_err(|error| sqlite_persist_error("commit SQLite snapshot transaction", error))
+    }
+
+    fn save_snapshot_fenced(
+        &self,
+        snapshot: &KernelSnapshot,
+        expected_revision: u64,
+        fencing_epoch: u64,
+    ) -> Result<()> {
+        use rusqlite::OptionalExtension;
+
+        let mut persisted_snapshot = snapshot.clone();
+        persisted_snapshot.version = CURRENT_SCHEMA_VERSION;
+        let payload = serde_json::to_string(&persisted_snapshot)
+            .map_err(|error| sqlite_persist_error("serialize SQLite fenced snapshot", error))?;
+        if payload.len() as u64 > MAX_SNAPSHOT_BYTES {
+            return Err(OmegaError::Persist(format!(
+                "SQLite snapshot byte limit exceeded: maximum {MAX_SNAPSHOT_BYTES} bytes"
+            )));
+        }
+        let updated_at = crate::types::UtcTimestamp::now().to_rfc3339();
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| OmegaError::Persist(String::from("SQLite state store lock poisoned")))?;
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| sqlite_persist_error("begin SQLite fenced transaction", error))?;
+        let existing: Option<(String, i64)> = transaction
+            .query_row(
+                "SELECT payload, fencing_epoch FROM omega_state WHERE singleton_id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|error| sqlite_persist_error("read SQLite fencing state", error))?;
+        if let Some((current_payload, current_epoch)) = existing {
+            let current = KernelSnapshot::from_json(&current_payload)?;
+            let current_revision = current
+                .adaptive_state
+                .as_ref()
+                .map(|state| state.revision)
+                .unwrap_or(0);
+            if current_revision != expected_revision {
+                return Err(OmegaError::Persist(format!(
+                    "state revision conflict: expected {expected_revision}, found {current_revision}"
+                )));
+            }
+            if current_epoch < 0 || current_epoch as u64 > fencing_epoch {
+                return Err(OmegaError::Persist(format!(
+                    "state fencing conflict: requested epoch {fencing_epoch}, current epoch {current_epoch}"
+                )));
+            }
+            transaction
+                .execute(
+                    "UPDATE omega_state SET schema_version = ?1, updated_at = ?2, payload = ?3, fencing_epoch = ?4 WHERE singleton_id = 1 AND fencing_epoch <= ?4",
+                    rusqlite::params![i64::from(CURRENT_SCHEMA_VERSION), updated_at, payload, fencing_epoch as i64],
+                )
+                .map_err(|error| sqlite_persist_error("write SQLite fenced snapshot", error))?;
+        } else {
+            if expected_revision != 0 {
+                return Err(OmegaError::Persist(format!(
+                    "state revision conflict: expected {expected_revision}, found 0"
+                )));
+            }
+            transaction
+                .execute(
+                    "INSERT INTO omega_state (singleton_id, schema_version, updated_at, payload, fencing_epoch) VALUES (1, ?1, ?2, ?3, ?4)",
+                    rusqlite::params![i64::from(CURRENT_SCHEMA_VERSION), updated_at, payload, fencing_epoch as i64],
+                )
+                .map_err(|error| sqlite_persist_error("insert SQLite fenced snapshot", error))?;
+        }
+        transaction
+            .commit()
+            .map_err(|error| sqlite_persist_error("commit SQLite fenced transaction", error))
     }
 }
 

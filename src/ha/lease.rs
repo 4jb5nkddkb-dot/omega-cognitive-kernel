@@ -422,7 +422,18 @@ impl LeaseBackend for EtcdLeaseBackend {
                     .and_then(|s| s.parse::<u64>().ok())
                     .or_else(|| v.as_u64())
             })
-            .unwrap_or(1);
+            .ok_or_else(|| {
+                LeaseError::Backend("etcd transaction response is missing revision".to_string())
+            })?;
+        if epoch == 0 {
+            let _ = self.post_json(
+                "/v3/lease/revoke",
+                &serde_json::json!({ "ID": lease_id.to_string() }),
+            );
+            return Err(LeaseError::Backend(
+                "etcd transaction returned an invalid zero revision".to_string(),
+            ));
+        }
 
         if let Ok(mut map) = self.lease_ids.lock() {
             map.insert((key.to_string(), holder_id.to_string(), epoch), lease_id);
@@ -462,6 +473,12 @@ impl LeaseBackend for EtcdLeaseBackend {
             })
             .unwrap_or(0);
         if new_ttl <= 0 {
+            return Ok(None);
+        }
+        let Some(active) = self.current(key)? else {
+            return Ok(None);
+        };
+        if active.holder_id != holder_id || active.epoch != epoch {
             return Ok(None);
         }
         Ok(Some(LeaseState {
@@ -511,7 +528,14 @@ impl LeaseBackend for EtcdLeaseBackend {
                     .and_then(|s| s.parse::<u64>().ok())
                     .or_else(|| v.as_u64())
             })
-            .unwrap_or(1);
+            .ok_or_else(|| {
+                LeaseError::Backend("etcd KV entry is missing mod_revision".to_string())
+            })?;
+        if epoch == 0 {
+            return Err(LeaseError::Backend(
+                "etcd KV entry has an invalid zero mod_revision".to_string(),
+            ));
+        }
         Ok(Some(LeaseState {
             holder_id,
             epoch,
@@ -527,7 +551,6 @@ impl LeaseBackend for EtcdLeaseBackend {
 pub struct ConsulLeaseBackend {
     endpoint: String,
     sessions: LeaseHandleMap<String>,
-    epoch_counter: Arc<Mutex<u64>>,
 }
 
 #[cfg(feature = "ureq")]
@@ -543,7 +566,6 @@ impl ConsulLeaseBackend {
         Ok(Self {
             endpoint,
             sessions: Arc::new(Mutex::new(BTreeMap::new())),
-            epoch_counter: Arc::new(Mutex::new(0)),
         })
     }
 }
@@ -598,13 +620,32 @@ impl LeaseBackend for ConsulLeaseBackend {
             return Ok(None);
         }
 
-        let epoch = {
-            let mut c = self
-                .epoch_counter
-                .lock()
-                .map_err(|_| LeaseError::Backend("Consul epoch mutex poisoned".to_string()))?;
-            *c = c.saturating_add(1);
-            *c
+        // Consul's ModifyIndex is the fencing sequence for the KV key.  Do not
+        // use a process-local counter here: `current()` also obtains the
+        // epoch from ModifyIndex, and a local counter would diverge after
+        // restart or whenever another Consul KV write advances the index.
+        let current = self.current(key)?;
+        let Some(current) = current else {
+            let destroy_url = format!("{}/v1/session/destroy/{session_id}", self.endpoint);
+            let _ = ureq::put(&destroy_url).send_empty();
+            return Err(LeaseError::Backend(
+                "Consul acquired a lease but the KV fencing index could not be read".to_string(),
+            ));
+        };
+        if current.holder_id != holder_id {
+            let destroy_url = format!("{}/v1/session/destroy/{session_id}", self.endpoint);
+            let _ = ureq::put(&destroy_url).send_empty();
+            return Err(LeaseError::Backend(
+                "Consul KV lease holder changed during acquisition".to_string(),
+            ));
+        }
+        let epoch = current.epoch;
+        if epoch == 0 {
+            let destroy_url = format!("{}/v1/session/destroy/{session_id}", self.endpoint);
+            let _ = ureq::put(&destroy_url).send_empty();
+            return Err(LeaseError::Backend(
+                "Consul KV lease is missing a fencing ModifyIndex".to_string(),
+            ));
         };
         if let Ok(mut map) = self.sessions.lock() {
             map.insert((key.to_string(), holder_id.to_string(), epoch), session_id);
@@ -632,11 +673,19 @@ impl LeaseBackend for ConsulLeaseBackend {
         };
         let url = format!("{}/v1/session/renew/{session_id}", self.endpoint);
         match ureq::put(&url).send_empty() {
-            Ok(_) => Ok(Some(LeaseState {
-                holder_id: holder_id.to_string(),
-                epoch,
-                expires_at_ms: system_now_ms().saturating_add(ttl.as_millis() as u64),
-            })),
+            Ok(_) => {
+                let Some(active) = self.current(key)? else {
+                    return Ok(None);
+                };
+                if active.holder_id != holder_id || active.epoch != epoch {
+                    return Ok(None);
+                }
+                Ok(Some(LeaseState {
+                    holder_id: holder_id.to_string(),
+                    epoch,
+                    expires_at_ms: system_now_ms().saturating_add(ttl.as_millis() as u64),
+                }))
+            }
             Err(_) => Ok(None),
         }
     }
@@ -660,40 +709,55 @@ impl LeaseBackend for ConsulLeaseBackend {
         let url = format!("{}/v1/kv/{key}", self.endpoint);
         let mut resp = match ureq::get(&url).call() {
             Ok(r) => r,
-            Err(_) => return Ok(None),
+            Err(ureq::Error::StatusCode(404)) => return Ok(None),
+            Err(error) => {
+                return Err(LeaseError::Backend(format!(
+                    "Consul KV read failed: {error}"
+                )))
+            }
         };
         let arr_text = resp
             .body_mut()
             .read_to_string()
             .map_err(|e| LeaseError::Backend(format!("Consul KV read failed: {e}")))?;
-        let arr: serde_json::Value = serde_json::from_str(&arr_text)
-            .map_err(|e| LeaseError::Backend(format!("Consul KV read decode failed: {e}")))?;
-        let Some(entry) = arr.as_array().and_then(|a| a.first()) else {
-            return Ok(None);
-        };
-        if entry
-            .get("Session")
-            .and_then(serde_json::Value::as_str)
-            .is_none()
-        {
-            return Ok(None);
-        }
-        let val_b64 = entry
-            .get("Value")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        let bytes = decode_base64(val_b64).unwrap_or_default();
-        let holder_id = String::from_utf8_lossy(&bytes).into_owned();
-        let epoch = entry
-            .get("ModifyIndex")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(1);
-        Ok(Some(LeaseState {
-            holder_id,
-            epoch,
-            expires_at_ms: system_now_ms().saturating_add(DEFAULT_LEASE_TTL.as_millis() as u64),
-        }))
+        parse_consul_current_entry(&arr_text)
     }
+}
+
+#[cfg(feature = "ureq")]
+fn parse_consul_current_entry(arr_text: &str) -> Result<Option<LeaseState>, LeaseError> {
+    let arr: serde_json::Value = serde_json::from_str(arr_text)
+        .map_err(|e| LeaseError::Backend(format!("Consul KV read decode failed: {e}")))?;
+    let Some(entry) = arr.as_array().and_then(|a| a.first()) else {
+        return Ok(None);
+    };
+    if entry
+        .get("Session")
+        .and_then(serde_json::Value::as_str)
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let val_b64 = entry
+        .get("Value")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let bytes = decode_base64(val_b64).unwrap_or_default();
+    let holder_id = String::from_utf8_lossy(&bytes).into_owned();
+    let epoch = entry
+        .get("ModifyIndex")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| LeaseError::Backend("Consul KV entry is missing ModifyIndex".to_string()))?;
+    if epoch == 0 {
+        return Err(LeaseError::Backend(
+            "Consul KV entry has an invalid zero ModifyIndex".to_string(),
+        ));
+    }
+    Ok(Some(LeaseState {
+        holder_id,
+        epoch,
+        expires_at_ms: system_now_ms().saturating_add(DEFAULT_LEASE_TTL.as_millis() as u64),
+    }))
 }
 
 #[cfg(feature = "ureq")]
@@ -979,6 +1043,22 @@ impl LeaseManager {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn consul_epoch_is_read_from_kv_modify_index() {
+        let payload = serde_json::json!([{
+            "Session": "session-a",
+            "Value": encode_base64(b"node-a"),
+            "ModifyIndex": 42
+        }]);
+        let state = parse_consul_current_entry(&payload.to_string())
+            .expect("valid Consul KV response")
+            .expect("active Consul session");
+
+        assert_eq!(state.holder_id, "node-a");
+        assert_eq!(state.epoch, 42);
+    }
 
     #[test]
     fn lease_manager_enforces_single_leader_and_epoch_monotonicity() {
