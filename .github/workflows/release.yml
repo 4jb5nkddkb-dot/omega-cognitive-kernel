@@ -37,6 +37,9 @@ jobs:
       release_sha: ${{ steps.tag.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
@@ -46,26 +49,22 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
+          set -euo pipefail
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
             echo "Unsupported release tag: $RELEASE_TAG" >&2
             exit 1
           fi
           git fetch --force origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
           tag_sha="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
-          git checkout --detach "$tag_sha"
           checkout_sha="$(git rev-parse HEAD)"
           if [ "$checkout_sha" != "$tag_sha" ]; then
             echo "Checked-out source $checkout_sha does not match tag target $tag_sha" >&2
             exit 1
           fi
+          python3 scripts/check-release-version.py "$RELEASE_TAG"
           echo "name=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
           echo "sha=$tag_sha" >> "$GITHUB_OUTPUT"
           echo "Release tag $RELEASE_TAG resolves to source commit $tag_sha"
-
-      - name: Check package versions at the tag target
-        env:
-          RELEASE_TAG: ${{ steps.tag.outputs.name }}
-        run: python3 scripts/check-release-version.py "$RELEASE_TAG"
 
   build-linux:
     name: Build Linux
@@ -76,6 +75,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.validate-version.outputs.release_sha }}
+          persist-credentials: false
 
       - name: Verify release source commit
         env:
@@ -114,13 +114,13 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.validate-version.outputs.release_tag }}
         run: |
+          set -euo pipefail
           mkdir -p dist
           cp target/release/omega-kernel dist/omega-kernel-linux-x86_64
           cp target/release/omega-audit-panel dist/omega-audit-panel-linux-x86_64
           cp target/release/omega-dashboard dist/omega-dashboard-linux-x86_64
           cp LICENSE README.md CHANGELOG.md ARCHITECTURE.md dist/ 2>/dev/null || true
-          TAG="$RELEASE_TAG"
-          NOTES="docs/releases/RELEASE_NOTES_${TAG}.md"
+          NOTES="docs/releases/RELEASE_NOTES_${RELEASE_TAG}.md"
           [ -f "$NOTES" ] && cp "$NOTES" dist/ || true
           ls -la dist/
           tar -czf omega-kernel-linux-x86_64.tar.gz -C dist .
@@ -140,6 +140,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.validate-version.outputs.release_sha }}
+          persist-credentials: false
 
       - name: Verify release source commit
         env:
@@ -186,16 +187,26 @@ jobs:
     needs: [validate-version, build-linux, build-windows]
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     permissions:
       contents: write
       actions: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.validate-version.outputs.release_sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
 
       - name: Verify release source commit
         env:
@@ -210,11 +221,25 @@ jobs:
         with:
           path: artifacts
 
-      - name: Flatten artifacts
+      - name: Flatten artifacts without overwriting duplicate names
+        shell: bash
         run: |
           set -euo pipefail
           mkdir -p out
-          find artifacts -type f -exec cp {} out/ \;
+          while IFS= read -r -d '' file; do
+            name="$(basename "$file")"
+            if [[ -e "out/$name" ]]; then
+              echo "::error::Duplicate release asset filename: $name"
+              exit 1
+            fi
+            cp "$file" "out/$name"
+          done < <(find artifacts -type f -print0 | sort -z)
+          shopt -s nullglob
+          assets=(out/*)
+          if (( ${#assets[@]} == 0 )); then
+            echo "::error::No release assets were downloaded"
+            exit 1
+          fi
           ls -la out/
 
       - name: Verify release notes exist
@@ -228,7 +253,26 @@ jobs:
             exit 1
           fi
 
-      - name: Create GitHub Release page
+      - name: Generate and verify release manifest, checksum, and SBOM
+        env:
+          RELEASE_TAG: ${{ needs.validate-version.outputs.release_tag }}
+          SOURCE_COMMIT: ${{ needs.validate-version.outputs.release_sha }}
+        run: |
+          python3 scripts/release_provenance.py prepare --artifacts-dir out --tag "$RELEASE_TAG" --source-commit "$SOURCE_COMMIT"
+          python3 scripts/release_provenance.py verify --artifacts-dir out --tag "$RELEASE_TAG" --source-commit "$SOURCE_COMMIT"
+
+      - name: Attest GitHub Release asset provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: 'out/*'
+
+      - name: Attest GitHub Release SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: 'out/*'
+          sbom-path: out/sbom.cdx.json
+
+      - name: Create verified GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.validate-version.outputs.release_tag }}
@@ -243,7 +287,7 @@ jobs:
           shopt -s nullglob
           assets=(out/*)
           if (( ${#assets[@]} == 0 )); then
-            echo "::error::No release assets were downloaded"
+            echo "::error::No release assets were generated"
             exit 1
           fi
           for asset in "${assets[@]}"; do

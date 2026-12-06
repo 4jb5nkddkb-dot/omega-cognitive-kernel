@@ -32,6 +32,9 @@ jobs:
       - name: Validate Python release workflow configuration
         run: python3 scripts/test-python-release-workflow.py
 
+      - name: Test release provenance and failure-safe publication
+        run: python3 scripts/test-release-provenance.py
+
       - name: Test workflow security policy
         run: python3 scripts/test-workflow-security.py
 

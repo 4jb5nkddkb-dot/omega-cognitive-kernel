@@ -15,19 +15,35 @@ jobs:
     name: Validate Tag & Crate Version
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      release_tag: ${{ steps.release.outputs.tag }}
+      release_sha: ${{ steps.release.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Check tag matches Cargo.toml version
+        with:
+          persist-credentials: false
+      - name: Check tag and resolve immutable source commit
+        id: release
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         shell: bash
         run: |
+          set -euo pipefail
           if [[ "$REF_TYPE" != "tag" || "$REF_NAME" != v* ]]; then
             echo "::error::PyPI releases must run from a v* tag ref; got $REF_TYPE '$REF_NAME'"
             exit 1
           fi
+          git fetch --force origin "refs/tags/${REF_NAME}:refs/tags/${REF_NAME}"
+          tag_sha="$(git rev-parse --verify "refs/tags/${REF_NAME}^{commit}")"
+          checkout_sha="$(git rev-parse HEAD)"
+          if [[ "$checkout_sha" != "$tag_sha" ]]; then
+            echo "::error::Checked-out source $checkout_sha does not match ${REF_NAME} target $tag_sha"
+            exit 1
+          fi
           python3 scripts/check-release-version.py "$REF_NAME"
+          echo "tag=$REF_NAME" >> "$GITHUB_OUTPUT"
+          echo "sha=$tag_sha" >> "$GITHUB_OUTPUT"
 
   build-linux:
     name: Build Linux wheels (Python 3.10-3.15)
@@ -40,6 +56,9 @@ jobs:
         python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
+          persist-credentials: false
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
@@ -86,6 +105,9 @@ jobs:
         python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
       - name: Cache cargo
@@ -123,6 +145,9 @@ jobs:
         python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
+          persist-credentials: false
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
@@ -160,14 +185,19 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
+          persist-credentials: false
       - name: Build sdist twice from a clean source archive
         shell: bash
+        env:
+          SOURCE_SHA: ${{ needs.validate-version.outputs.release_sha }}
         run: |
           set -euo pipefail
           source_dir="${RUNNER_TEMP}/omega-sdist-source"
           mkdir -p "$source_dir" bindings/python/sdist-first bindings/python/sdist-second
-          git archive --format=tar "$GITHUB_SHA" | tar -xf - -C "$source_dir"
-          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct "$GITHUB_SHA")"
+          git archive --format=tar "$SOURCE_SHA" | tar -xf - -C "$source_dir"
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct "$SOURCE_SHA")"
           python -m pip install maturin==1.9.4
           (
             cd "$source_dir/bindings/python"
@@ -187,13 +217,10 @@ jobs:
           path: bindings/python/wheelhouse/*.tar.gz
           retention-days: 1
 
-  # -------------------------------------------------------------------------
-  # Stage 2: install and test every built wheel on its native platform/version.
-  # Publication is gated on this so a broken wheel never reaches PyPI.
-  # -------------------------------------------------------------------------
+  # Publication is gated on native-platform installation and tests for every wheel.
   test-wheels:
     name: Test wheel (${{ matrix.os }} / ${{ matrix.python-version }})
-    needs: [build-linux, build-windows, build-macos]
+    needs: [validate-version, build-linux, build-windows, build-macos]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -204,6 +231,9 @@ jobs:
         python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
+          persist-credentials: false
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
@@ -233,7 +263,7 @@ jobs:
 
   test-sdist:
     name: Test source distribution (Python ${{ matrix.python-version }})
-    needs: build-sdist
+    needs: [validate-version, build-sdist]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -242,6 +272,9 @@ jobs:
         python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
+          persist-credentials: false
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
@@ -260,34 +293,69 @@ jobs:
       - name: Test the installed extension
         run: python -m pytest
 
-  # -------------------------------------------------------------------------
-  # Stage 3: publish only after every wheel has passed its install-and-test
-  # gate. Uses Trusted Publishing (OIDC); no stored API token.
-  # -------------------------------------------------------------------------
   publish:
     name: Publish to PyPI
-    needs: [test-wheels, test-sdist]
+    needs: [validate-version, test-wheels, test-sdist]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     environment: release
     permissions:
       id-token: write
       contents: read
+      attestations: write
     steps:
-      - name: Download all artifacts
+      - name: Checkout exact release source for SBOM generation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
+          persist-credentials: false
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Download all tested wheel artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           path: dist
           pattern: wheels-*
           merge-multiple: true
-      - name: Download sdist
+      - name: Download tested source distribution
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: sdist
           path: dist
-      - name: Show all artifacts
+      - name: Show release distributions
         run: ls -la dist/
-      - name: Publish to PyPI
+      - name: Generate and verify release manifest, checksum, and SBOM
+        env:
+          RELEASE_TAG: ${{ needs.validate-version.outputs.release_tag }}
+          SOURCE_COMMIT: ${{ needs.validate-version.outputs.release_sha }}
+        run: |
+          python3 scripts/release_provenance.py prepare --artifacts-dir dist --output-dir release-metadata --tag "$RELEASE_TAG" --source-commit "$SOURCE_COMMIT"
+          python3 scripts/release_provenance.py verify --artifacts-dir dist --output-dir release-metadata --tag "$RELEASE_TAG" --source-commit "$SOURCE_COMMIT"
+      - name: Attest PyPI distribution provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: 'dist/*'
+      - name: Attest PyPI distribution SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: 'dist/*'
+          sbom-path: release-metadata/sbom.cdx.json
+      - name: Attest PyPI release evidence provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: 'release-metadata/*'
+      - name: Preserve release evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pypi-release-evidence-${{ needs.validate-version.outputs.release_tag }}
+          path: release-metadata/*
+          if-no-files-found: error
+          retention-days: 90
+      - name: Publish tested distributions to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
         with:
           packages-dir: dist/

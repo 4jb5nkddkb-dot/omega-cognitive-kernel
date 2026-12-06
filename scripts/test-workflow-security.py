@@ -149,6 +149,8 @@ class WorkflowSecurityTests(unittest.TestCase):
             ("dependency-maintenance.yml", "refresh"),
             ("bump-version.yml", "bump"),
             ("release.yml", "release"),
+            ("release-pypi.yml", "publish"),
+            ("release-crates.yml", "publish"),
         ):
             block = job_text(read_workflow(name), job)
             self.assertRegex(
@@ -157,13 +159,34 @@ class WorkflowSecurityTests(unittest.TestCase):
                 f"{name}:{job} must not persist the checkout token",
             )
 
-    def test_release_oidc_permission_is_only_on_pypi_publish_job(self) -> None:
-        text = read_workflow("release-pypi.yml")
-        self.assertEqual(top_level_permissions(text).get("contents"), "read")
-        self.assertNotIn("id-token", top_level_permissions(text))
-        publish = job_permissions(text, "publish")
-        self.assertEqual(publish.get("id-token"), "write")
-        self.assertEqual(publish.get("contents"), "read")
+    def test_oidc_and_attestation_permissions_are_scoped_to_release_jobs(self) -> None:
+        expected = (
+            ("release-pypi.yml", "publish", "read"),
+            ("release-crates.yml", "publish", "read"),
+            ("release.yml", "release", "write"),
+        )
+        for filename, job, contents_permission in expected:
+            text = read_workflow(filename)
+            top = top_level_permissions(text)
+            self.assertEqual(top.get("contents"), "read", filename)
+            self.assertNotIn("id-token", top, filename)
+            self.assertNotIn("attestations", top, filename)
+            permissions = job_permissions(text, job)
+            self.assertEqual(permissions.get("id-token"), "write", f"{filename}:{job}")
+            self.assertEqual(permissions.get("attestations"), "write", f"{filename}:{job}")
+            self.assertEqual(permissions.get("contents"), contents_permission, f"{filename}:{job}")
+
+        for filename, job in (
+            ("release.yml", "build-linux"),
+            ("release.yml", "build-windows"),
+            ("release-pypi.yml", "build-linux"),
+            ("release-crates.yml", "publish"),
+        ):
+            if filename == "release-crates.yml":
+                continue
+            permissions = job_permissions(read_workflow(filename), job)
+            self.assertNotIn("id-token", permissions, f"{filename}:{job}")
+            self.assertNotIn("attestations", permissions, f"{filename}:{job}")
 
     def test_workflow_secrets_are_not_written_to_logs(self) -> None:
         secret_value_output = re.compile(
@@ -180,6 +203,13 @@ class WorkflowSecurityTests(unittest.TestCase):
                     f"{workflow_path.name}:{line_number} may log a secret value",
                 )
                 self.assertNotRegex(line, r"(?i)^\s*set\s+-x\b")
+
+    def test_release_dispatch_checks_out_the_requested_tag(self) -> None:
+        release = read_workflow("release.yml")
+        self.assertIn(
+            "ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}",
+            release,
+        )
 
 
 if __name__ == "__main__":

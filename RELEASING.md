@@ -152,3 +152,73 @@ to avoid floating tool/container versions; update these pins deliberately and re
 workflow validation and all release artifact tests.
 Confirm these matrices are green on `main` before cutting a `v*` tag. Adding newer
 supported interpreters does not require raising the Python 3.10 minimum.
+
+## Release evidence, provenance, and recovery
+
+The crates.io, PyPI, and GitHub Release workflows first resolve the existing `v*`
+tag to a full commit SHA and require every build to use that exact source commit.
+Before any registry or GitHub Release publication, they generate a deterministic
+`release-manifest.json`, `SHA256SUMS`, and CycloneDX 1.5 `sbom.cdx.json`. The
+manifest records the tag, package version, source commit, and SHA-256/size of each
+distribution or release asset plus the SBOM. `SHA256SUMS` covers those files and
+the manifest; the checksum file itself is covered by the artifact attestation.
+
+The workflows create both a SLSA build-provenance attestation and an SBOM
+attestation with the pinned `actions/attest` action. Verify a downloaded GitHub
+Release asset or crate with GitHub CLI, for example:
+
+```bash
+gh attestation verify omega-cognitive-kernel-1.8.1.crate \
+  --repo 4jb5nkddkb-dot/omega-cognitive-kernel
+sha256sum --check SHA256SUMS
+```
+
+For Python, the PyPI publish job attests both the tested distributions and the
+manifest/checksum/SBOM files, then preserves the latter as the
+`pypi-release-evidence-<tag>` workflow artifact; the tested wheels and sdist
+remain separate `dist/` artifacts. Run `sha256sum --check
+release-metadata/SHA256SUMS` from the job workspace where both `dist/` and
+`release-metadata/` are present. GitHub Release assets include all three metadata
+files alongside the binaries. Official action details and verification options
+are in [GitHub's artifact-attestation guide](https://docs.github.com/en/actions/security-for-github-actions/using-artifact-attestations/using-artifact-attestations-to-establish-provenance-for-builds)
+and the [`actions/attest` README](https://github.com/actions/attest).
+
+The crate declares a docs.rs build profile enabling the `docsrs` feature. The
+crates.io workflow installs nightly for the docs.rs-equivalent `doc_cfg` build,
+then restores stable before packaging and publishing:
+
+```bash
+RUSTDOCFLAGS="--cfg docsrs" cargo doc --locked --no-deps --features docsrs
+```
+
+Publication is ordered so all builds, tests, checksums, SBOM generation, and
+attestations finish before the external publish step. GitHub Releases are created
+as Drafts, and the release helper verifies the exact uploaded asset-name set
+before making a release public. A failed new release attempt removes only its
+incomplete Draft Release (never its Git tag); a failed upload to an existing
+Draft remains unpublished. Existing published releases are never automatically
+overwritten. Recovery of an existing Draft requires explicit `--allow-existing`
+and review of the complete asset list before retrying.
+
+Crates.io and PyPI are not transactional across services. If a publish command
+returns an ambiguous error, inspect the registry version and uploaded files
+before retrying; do not blindly rerun a release. For crates.io, compare the
+published crate checksum with the generated manifest. For PyPI, compare every
+existing filename and digest first and upload only verified missing files; if a
+wrong file for that immutable version already exists, stop and use the project
+owner's version-recovery decision rather than attempting to overwrite it.
+
+
+To verify the CycloneDX SBOM attestation for an asset (the predicate type is
+not the default SLSA provenance type), run:
+
+```bash
+gh attestation verify omega-cognitive-kernel-1.8.1.crate \
+  --repo 4jb5nkddkb-dot/omega-cognitive-kernel \
+  --predicate-type https://cyclonedx.org/bom
+```
+
+The same CLI command verifies a provenance attestation by omitting
+`--predicate-type`; the default predicate is `https://slsa.dev/provenance/v1`.
+See the [GitHub CLI verification manual](https://cli.github.com/manual/gh_attestation_verify)
+for signer identity and source-ref constraints.

@@ -25,6 +25,10 @@ include = [
   "docs/**/*",
 ]
 
+[package.metadata.docs.rs]
+features = ["docsrs"]
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 default = ["std", "cli", "ureq", "toml"]
 # std feature: enables std support + core deps (serde, chrono, etc.).

@@ -16,14 +16,19 @@ permissions:
 
 jobs:
   publish:
-    name: Publish to crates.io
+    name: Verify and publish to crates.io
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
-      - name: Checkout repository
+      - name: Checkout requested source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
 
       - name: Install stable Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
@@ -33,55 +38,107 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Verify CARGO_REGISTRY_TOKEN secret is set
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        shell: bash
-        run: |
-          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
-            echo "::error::CARGO_REGISTRY_TOKEN secret is empty or not configured"
-            exit 1
-          fi
-
-      - name: Check tag matches Cargo.toml version
+      - name: Resolve and verify release tag source
+        id: release
         env:
           INPUT_TAG: ${{ inputs.tag }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         shell: bash
         run: |
+          set -euo pipefail
           TARGET_TAG="${INPUT_TAG:-}"
           if [[ -z "$TARGET_TAG" ]]; then
             if [[ "$REF_TYPE" != "tag" ]]; then
-              echo "::error::crates.io releases must run from a v* tag ref or specify the 'tag' input; got $REF_TYPE '$REF_NAME'"
+              echo "::error::crates.io releases must run from a v* tag ref or specify the 'tag' input"
               exit 1
             fi
             TARGET_TAG="$REF_NAME"
           fi
-          if [[ "$TARGET_TAG" != v* ]]; then
-            echo "::error::Release tag must start with 'v'; got '$TARGET_TAG'"
+          if [[ ! "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Unsupported release tag: $TARGET_TAG"
             exit 1
           fi
-          python3 scripts/check-release-version.py "$TARGET_TAG"
+          git fetch --force origin "refs/tags/${TARGET_TAG}:refs/tags/${TARGET_TAG}"
+          tag_sha="$(git rev-parse --verify "refs/tags/${TARGET_TAG}^{commit}")"
+          checkout_sha="$(git rev-parse HEAD)"
+          if [[ "$checkout_sha" != "$tag_sha" ]]; then
+            echo "::error::Checked-out source $checkout_sha does not match ${TARGET_TAG} target $tag_sha"
+            exit 1
+          fi
+          echo "tag=$TARGET_TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$tag_sha" >> "$GITHUB_OUTPUT"
+          echo "Verified ${TARGET_TAG} at ${tag_sha}"
+
+      - name: Check tag matches Cargo and Python package versions
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: python3 scripts/check-release-version.py "$RELEASE_TAG"
 
       - name: Validate crates.io metadata, dependencies, and README
         env:
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: python3 scripts/check-crates-release.py --version "${RELEASE_TAG#v}"
+
+      - name: Install nightly Rust toolchain for docs.rs parity
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: nightly
+
+      - name: Verify docs.rs documentation build
+        env:
+          RUSTDOCFLAGS: --cfg docsrs
+        run: cargo doc --locked --no-deps --features docsrs
+
+      - name: Restore stable Rust toolchain for package and publish checks
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: stable
+
+      - name: Package crate and verify publish contents
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
-          TARGET_TAG="${INPUT_TAG:-$REF_NAME}"
-          VERSION="${TARGET_TAG#v}"
-          python3 scripts/check-crates-release.py --version "$VERSION"
-
-      - name: Package crate and verify publish contents
-        run: cargo package --locked
+          cargo package --locked
+          version="${RELEASE_TAG#v}"
+          package="target/package/omega-cognitive-kernel-${version}.crate"
+          test -s "$package"
+          mkdir -p dist
+          cp "$package" dist/
 
       - name: Dry-run crates.io publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: cargo publish --locked --dry-run
+
+      - name: Generate and verify release manifest, checksum, and SBOM
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          SOURCE_COMMIT: ${{ steps.release.outputs.sha }}
+        run: |
+          python3 scripts/release_provenance.py prepare --artifacts-dir dist --tag "$RELEASE_TAG" --source-commit "$SOURCE_COMMIT"
+          python3 scripts/release_provenance.py verify --artifacts-dir dist --tag "$RELEASE_TAG" --source-commit "$SOURCE_COMMIT"
+
+      - name: Attest crates.io package provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: 'dist/*'
+
+      - name: Attest crates.io SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: 'dist/*'
+          sbom-path: dist/sbom.cdx.json
+
+      - name: Preserve release evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: crates-release-${{ steps.release.outputs.tag }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Publish crate to crates.io
         env:

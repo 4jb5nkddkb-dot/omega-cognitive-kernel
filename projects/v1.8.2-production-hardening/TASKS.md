@@ -100,7 +100,7 @@
 
 ### PH-042 Release provenance
 
-- **状态：** Planned
+- **状态：** In review（独立 PR 审查中；仅运行本地 dry-run，未触发 GitHub Release、crates.io 或 PyPI 正式发布）
 - **范围：** crates.io、PyPI、GitHub Release、docs.rs、checksum、manifest、SBOM/provenance。
 - **验收：** clean checkout 可复现 package；所有 artifact 与 tag/version 对齐；发布失败不会留下半完成状态。
 
