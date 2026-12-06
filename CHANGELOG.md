@@ -6,6 +6,20 @@
 - Restore applied execution receipts and persisted parameter bounds when reopening `AdaptiveGuard`, allowing post-restart feedback without silently removing safety limits.
 - Create multi-route guard state directories with owner-only permissions by default.
 
+## [1.8.1] - 2026-12-06
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v1.8.1.md) and [upgrade guide](docs/releases/UPGRADE_GUIDE_v1.8.1.md).
+
+### Fixed
+- Close HA leader-fencing and persistence bypasses across File, Memory, SQLite, async, scoped guard, and MCP write paths.
+- Make fenced file snapshots atomic and fail closed on stale revision or fencing epoch writes.
+- Fix lease renew/release cache races, Consul key encoding, and configured TTL propagation for etcd/Consul backends.
+- Make the OpenTelemetry `omega_adaptive_learning_updates_total` instrument a Counter with per-scope delta tracking.
+- Harden scheduled quality checks and crates.io publication with package and dry-run validation.
+
+### Changed
+- Bump the Rust crate and Python binding versions to `1.8.1`.
+
 ## [1.8.0] - 2026-12-04
 
 ### Added
