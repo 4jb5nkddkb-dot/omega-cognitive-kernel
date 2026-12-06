@@ -97,7 +97,7 @@
 
 ### PH-041 Workflow least privilege
 
-- **状态：** Planned
+- **状态：** In progress（工作流实现与测试就绪；`main` 尚未启用 branch protection/ruleset，本 PR 不修改仓库保护设置）
 - **范围：** auto-fmt、auto-commit、scheduled quality、release workflow。
 - **验收：** 默认只创建 PR；main 受保护；第三方 action 使用 reviewed SHA 或有升级审计；token 不写入日志。
 

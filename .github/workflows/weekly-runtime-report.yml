@@ -7,20 +7,26 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   report:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
 
       - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
       - name: Build release binary
         run: cargo build --locked --release --bin omega-kernel
@@ -40,8 +46,10 @@ jobs:
           echo "captured"
 
       - name: Compose weekly report
+        id: compose
         run: |
           WEEK=$(date -u +%Y-W%V)
+          echo "week=$WEEK" >> "$GITHUB_OUTPUT"
           mkdir -p reports
           {
             echo "# Omega Weekly Runtime Report — $WEEK"
@@ -70,14 +78,28 @@ jobs:
           } > "reports/weekly-$WEEK.md"
           ls -la reports/
 
-      - name: Commit report if changed
+      - name: Check report changes
+        id: changes
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add reports/
-          if git diff --cached --quiet; then
-            echo "No report changes"
+          if [ -z "$(git status --porcelain -- reports/)" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
           else
-            git commit -m "chore: weekly runtime report $(date -u +%Y-W%V)"
-            git push origin main
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Create pull request with weekly report
+        if: steps.changes.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          base: main
+          branch: automation/weekly-runtime-report
+          delete-branch: true
+          commit-message: "docs: weekly runtime report ${{ steps.compose.outputs.week }}"
+          title: "docs: weekly runtime report ${{ steps.compose.outputs.week }}"
+          body: "Automated runtime smoke-test report for week ${{ steps.compose.outputs.week }}. Review before merging."
+          add-paths: reports/
+
+      - name: No report changes
+        if: steps.changes.outputs.changed == 'false'
+        run: echo "No report changes."

@@ -9,13 +9,16 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   rustfmt:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
-      - name: Reject main branch
+      - name: Reject main, empty, or invalid branch
         env:
           TARGET_BRANCH: ${{ inputs.branch }}
         run: |
@@ -23,31 +26,47 @@ jobs:
             echo "Refusing to format main or empty branch."
             exit 1
           fi
+          if ! git check-ref-format --branch "$TARGET_BRANCH" >/dev/null; then
+            echo "Invalid target branch name."
+            exit 1
+          fi
 
       - name: Checkout target branch
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.branch }}
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Install Rust toolchain with rustfmt
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           components: rustfmt
 
       - name: Run cargo fmt
         run: cargo fmt --all
 
-      - name: Commit and push formatting changes
-        env:
-          TARGET_BRANCH: ${{ inputs.branch }}
+      - name: Check for formatting changes
+        id: changes
         run: |
           if git diff --quiet; then
-            echo "Code is already formatted."
-            exit 0
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -u
-          git commit -m "style: apply cargo fmt --all"
-          git push origin "HEAD:refs/heads/${TARGET_BRANCH}"
+
+      - name: Create pull request with formatting fixes
+        if: steps.changes.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          base: ${{ inputs.branch }}
+          branch: automation/rustfmt-${{ inputs.branch }}
+          delete-branch: true
+          commit-message: "style: apply cargo fmt --all"
+          title: "style: apply cargo fmt --all"
+          body: "Automated rustfmt changes for `${{ inputs.branch }}`. Review before merging."
+
+      - name: No formatting changes
+        if: steps.changes.outputs.changed == 'false'
+        run: echo "Code is already formatted."
