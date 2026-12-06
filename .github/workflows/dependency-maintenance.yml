@@ -8,8 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: dependency-maintenance
@@ -22,19 +21,23 @@ jobs:
   refresh:
     name: Refresh Rust dependencies
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     timeout-minutes: 45
     steps:
       - name: Checkout main
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: main
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install stable Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
 
       - name: Cache Cargo registry and build output
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
       - name: Refresh root lockfile
         run: cargo update --manifest-path Cargo.toml
@@ -52,14 +55,14 @@ jobs:
           cargo check --manifest-path portable/no_std_probe/Cargo.toml --locked
 
       - name: Check root dependency policies
-        uses: EmbarkStudios/cargo-deny-action@v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
         with:
           manifest-path: ./Cargo.toml
           arguments: --all-features --locked
           command-arguments: -W unmaintained
 
       - name: Check Python binding dependency policies
-        uses: EmbarkStudios/cargo-deny-action@v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
         with:
           manifest-path: ./bindings/python/Cargo.toml
           arguments: --all-features --locked
@@ -79,7 +82,7 @@ jobs:
 
       - name: Create or update dependency PR
         if: steps.changes.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@v7
+        uses: peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           base: main

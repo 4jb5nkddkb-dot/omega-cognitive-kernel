@@ -94,7 +94,7 @@
 
 ### PH-041 Workflow least privilege
 
-- **状态：** Planned
+- **状态：** In review（工作流代码与测试就绪；main branch protection 等待 Zhanying 明确确认，当前未设置）
 - **范围：** auto-fmt、auto-commit、scheduled quality、release workflow。
 - **验收：** 默认只创建 PR；main 受保护；第三方 action 使用 reviewed SHA 或有升级审计；token 不写入日志。
 
