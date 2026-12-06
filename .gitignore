@@ -36,8 +36,8 @@ bindings/python/wheelhouse/
 
 # Local smart-AC credentials, state directories, and raw scratch telemetry
 ac_keys.txt
-midea-devices.json
-midea-local.json
+ac-devices.json
+ac-local.json
 ac_telemetry.csv
 ac_active_telemetry.csv
 ac_active_*.csv
