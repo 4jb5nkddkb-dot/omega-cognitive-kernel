@@ -1,0 +1,119 @@
+# v1.8.2 修复任务清单
+
+状态约定：`Planned` → `In progress` → `In review` → `Done`。所有任务默认需要新增测试；如果不需要，必须在 PR 中说明理由。
+
+## P0 — 基线与门禁
+
+### PH-000 Baseline verification
+
+- **状态：** Planned
+- **范围：** 固定默认/all-features/MSRV/SQLite/Python/no-std/WASM 基线。
+- **产物：** CI artifact 或报告，记录 toolchain、命令、commit 和结果。
+- **验收：** clean checkout 可重复执行；失败能区分环境问题和产品回归。
+
+### PH-001 HA capability guard
+
+- **状态：** Planned
+- **范围：** 防止无 fenced capability 的自定义 StateStore 接入 HA session。
+- **候选实现：** `FencedStateStore` trait、capability object 或 HA-only constructor。
+- **验收：** 无 fenced capability 的 store 在构造阶段失败；官方 File/Memory/SQLite/Async adapter 通过；普通单实例 API 不回归。
+
+## P1 — 外部 lease transport
+
+### PH-010 LeaseTransportConfig
+
+- **状态：** Planned
+- **范围：** etcd/Consul transport timeout、TLS、auth、retry、endpoint validation。
+- **验收：** 所有请求有 global/connect timeout；TLS 证书错误和 auth 错误 fail-closed；重试有上限；敏感 token 不进入日志。
+
+### PH-011 Consul real integration
+
+- **状态：** Planned
+- **范围：** 真实 Consul service container/nightly fixture。
+- **验收：** 双 holder 竞争、renew、release、TTL、session destroy、ModifyIndex epoch、5xx、断连、TLS、ACL 全部有自动测试。
+
+### PH-012 etcd real integration
+
+- **状态：** Planned
+- **范围：** 真实 etcd v3 gateway/service fixture。
+- **验收：** transaction compare-and-put、lease keepalive/revoke、mod_revision epoch、crash recovery、TTL、断连和服务重启全部有自动测试。
+
+### PH-013 Lease error and cleanup semantics
+
+- **状态：** Planned
+- **范围：** release/revoke/session destroy 错误分类、日志、metric 和后台 cleanup。
+- **验收：** 能区分 lease 已失效与远端资源未清理；不会静默吞掉关键 cleanup error；重复 cleanup 幂等。
+
+## P1 — TTL 与持久化一致性
+
+### PH-020 Dynamic TTL consistency
+
+- **状态：** Planned
+- **范围：** `reload_ttl_from_toml()`、backend TTL、current/renew/ensure_leader。
+- **验收：** reload 后所有路径使用同一 TTL；并发 reload/renew 不会使用旧 TTL 覆盖新状态；降低 TTL 不会延长已失效 lease。
+
+### PH-021 Fenced snapshot crash matrix
+
+- **状态：** Planned
+- **范围：** File/SQLite fenced commit 的写入中断和损坏恢复。
+- **验收：** write/flush/sync/rename/parent-sync/kill/disk-full 场景均保留最后一个有效 snapshot；损坏 envelope fail-closed。
+
+### PH-022 Async fenced persistence parity
+
+- **状态：** Planned
+- **范围：** AsyncStateStore 与同步 store 的错误、revision、epoch 语义。
+- **验收：** async adapter、custom async implementation 和 Tokio blocking pool 均有 parity tests；阻塞操作不会在 async worker 上直接执行。
+
+## P2 — 可观测性与运维
+
+### PH-030 OTLP collector E2E
+
+- **状态：** Planned
+- **范围：** collector fixture、Counter 类型、headers、service.name、scope、flush、timeout。
+- **验收：** collector 能收到正确 Counter；不可达 collector 不阻塞主循环；认证失败有可见错误。
+
+### PH-031 Lease operational metrics
+
+- **状态：** Planned
+- **范围：** renew latency、lease loss、epoch change、fenced rejection、reconcile duration、cleanup pending。
+- **验收：** 指标名称、类型、labels 有文档；高基数 holder/key 不直接进入无界 labels；至少有一组告警规则。
+
+### PH-032 Recovery and operator runbook
+
+- **状态：** Planned
+- **范围：** leader crash、network partition、corrupt fenced file、SQLite lock、rollback、backup restore。
+- **验收：** 每个故障有检测信号、禁止操作、恢复命令、验证命令和回滚路径。
+
+## P2 — CI、供应链与发布
+
+### PH-040 Dependency audit PR gate
+
+- **状态：** Planned
+- **范围：** cargo-deny advisories/bans/licenses/sources 与 cargo-audit。
+- **验收：** PR 检查失败会阻断合并；exception 有 owner、原因和到期日期；不会在脚本中隐藏失败。
+
+### PH-041 Workflow least privilege
+
+- **状态：** Planned
+- **范围：** auto-fmt、auto-commit、scheduled quality、release workflow。
+- **验收：** 默认只创建 PR；main 受保护；第三方 action 使用 reviewed SHA 或有升级审计；token 不写入日志。
+
+### PH-042 Release provenance
+
+- **状态：** Planned
+- **范围：** crates.io、PyPI、GitHub Release、docs.rs、checksum、manifest、SBOM/provenance。
+- **验收：** clean checkout 可复现 package；所有 artifact 与 tag/version 对齐；发布失败不会留下半完成状态。
+
+## 发布验收任务
+
+### PH-050 v1.8.2 release candidate
+
+- **状态：** Planned
+- **依赖：** PH-000、PH-001、PH-010、PH-011、PH-012、PH-020、PH-021、PH-022。
+- **验收：** P1 任务全部 Done；P2 生产相关任务已完成或有明确 deferred decision；升级、故障恢复和回滚演练记录齐全。
+
+### PH-051 v1.8.2 production release
+
+- **状态：** Planned
+- **依赖：** PH-050、PH-040、PH-041、PH-042。
+- **验收：** GitHub Release、crates.io、PyPI、docs.rs、CHANGELOG、升级指南和运维 runbook 全部使用相同版本和 commit；发布后 smoke test 通过。

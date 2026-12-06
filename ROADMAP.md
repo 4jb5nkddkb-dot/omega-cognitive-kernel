@@ -18,6 +18,10 @@ The project is on the `v1.8.1` stable release line across GitHub Releases, crate
 
 The current implementation provides a generic `Kernel<O, D, E>` over observer, decision maker, and executor adapters, a default model-based predictor, case/strategy/CAS memory, L1 patch reflection and sandbox validation, L2 fixed-point scoring and bounded modulation, consequence feedback and defensive mode, schema-versioned snapshots, atomic saves, append-only audit events, byte-offset audit polling, trajectory replay, checkpoints, rollback, status JSON, strategy-weight nudges, TOML configuration, async adapters, Python bindings, examples, and a GUI dashboard.
 
+### v1.8.2 Production Hardening
+
+`v1.8.1` 已由用户确认正式发布，作为下一阶段生产加固的稳定基线。针对综合评估中剩余的外部 lease transport、真实 etcd/Consul 集成、动态 TTL、HA StateStore capability、OTLP E2E、远端 cleanup、供应链门禁和 workflow 权限问题，统一执行仓库内的 [v1.8.2 Production Hardening 项目](projects/v1.8.2-production-hardening/README.md)。项目按 Phase 0–5 分阶段实施，P1 任务先于 v1.8.2 release candidate，避免将跨边界修复一次性混入主线。
+
 ### Language and build compatibility
 
 - **Core Rust MSRV:** Core and non-GUI targets require Rust `1.89` ([Cargo.toml](Cargo.toml), [CI workflow](.github/workflows/ci.yml)); the optional `gui` feature (`eframe 0.37`) is validated separately on Rust `1.95`.

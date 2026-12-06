@@ -2,7 +2,7 @@
 
 **评估日期：** 2026-12-06  
 **评估基线：** `85e721d`（代码基线 `1ebc8a5`，文档提交 `85e721d`）  
-**当前版本：** 源码 `1.8.1`，Git tag 目前仍为 `v1.8.0`  
+**当前版本：** 源码 `1.8.1`；用户已确认 `1.8.1` 已正式发布，本报告后续修订以该事实为准
 **评估范围：** 核心架构、Adaptive Protocol v1、HA leader lease/fencing、持久化、异步 API、MCP/CLI、可观测性、CI/CD、发布与运维风险。
 
 ## 一、结论摘要
@@ -109,11 +109,11 @@ Consul release 路径对 KV release 和 session destroy 的部分 HTTP 错误采
 
 **建议：** 使用 otelcol test container 或最小 gRPC collector，在 CI/nightly 中验证：服务名、scope 属性、Counter 类型、header 认证、超时和 force_flush。
 
-### P2：1.8.1 源码已准备，但正式分发状态仍未闭合
+### 已关闭：1.8.1 正式分发状态
 
-当前源码和 manifests 已是 `1.8.1`，但仓库本地 tag 列表中最高仍为 `v1.8.0`，README 也明确 `1.8.1` 尚待发布。因此当前状态适合源码/Git revision 使用，不应对外宣称 crates.io、PyPI 和 GitHub Release 已完成同步发布。
+在本次综合评估时该段曾记录为待发布；随后用户已明确确认 `1.8.1` 正式发布。因此“发布 `1.8.1`”不再是本项目的未完成任务，后续发布治理只针对 `v1.8.2` 及之后的版本。
 
-**建议：** 发布前创建并推送 `v1.8.1` tag，确认 crates.io、PyPI、GitHub Release、docs.rs、wheel/sdist、checksum 和 provenance 均存在，再将 README 的“pending publication”改为正式发布描述。
+**后续处理：** 以 [v1.8.2 Production Hardening 项目](../projects/v1.8.2-production-hardening/README.md) 作为下一阶段执行入口，并在发布候选阶段重新校验 GitHub Release、crates.io、PyPI、docs.rs、wheel/sdist、checksum 和 provenance。
 
 ### P2：自动写权限 workflow 的治理面仍偏大
 
@@ -137,7 +137,7 @@ Consul release 路径对 KV release 和 session destroy 的部分 HTTP 错误采
 | API 写入口控制 | 8.2/10 | scoped/MCP 路径已收紧，trait 级 capability 仍可继续改进 |
 | 可观测性 | 7.8/10 | Prometheus/OTel 基础完善，缺 collector E2E 和运维告警闭环 |
 | 测试与 CI | 8.3/10 | feature/MSRV/Python/SQLite 覆盖好，外部依赖服务测试缺失 |
-| 发布与供应链 | 7.5/10 | package/dry-run/版本校验完善，但 1.8.1 尚未正式打 tag 发布，主 CI audit 可加强 |
+| 发布与供应链 | 7.5/10 | package/dry-run/版本校验完善，1.8.1 已正式发布，但主 CI audit 和下一版本权限治理仍可加强 |
 | 运维与故障恢复 | 7.2/10 | fail-closed 设计较好，网络分区、TLS、远端清理和灾备演练仍需增强 |
 
 ## 五、建议的后续路线图
@@ -155,7 +155,7 @@ Consul release 路径对 KV release 和 session destroy 的部分 HTTP 错误采
 2. 为 release 和 HA 增加故障注入、SIGKILL、磁盘满、fsync/rename 失败和远端 5xx 场景。
 3. 将 release/auto-fix workflow 的写权限改为 PR-first，并固定第三方 action SHA。
 4. 把 `cargo-deny`/`cargo-audit` 纳入 PR 强制检查。
-5. 完成 `v1.8.1` tag、crates.io、PyPI、docs.rs 和 GitHub Release 的正式发布闭环。
+5. 将以上工作纳入 [v1.8.2 Production Hardening 项目](../projects/v1.8.2-production-hardening/ROADMAP.md)，发布治理目标改为下一版本的可审计 release candidate 闭环。
 
 ### 中长期：P3
 
