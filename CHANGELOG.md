@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- Add shared `LeaseTransportConfig` for etcd/Consul with bounded connect/global timeouts and safe retries, HTTPS auth headers, optional CA/mTLS configuration, strict endpoint validation, disabled redirects/proxies, and redacted Debug output (`PH-010`, `#294`).
+
 ### Changed
 - Require an explicitly advertised fenced-persistence capability for HA; add `ScopedAdaptiveGuard::try_with_lease` while preserving the legacy `with_lease` signature with fail-closed behavior.
 - Verify leadership before persisting initial bounds for HA scopes, and write them with the active fencing epoch.

@@ -13,6 +13,7 @@
 - **任务清单：** [TASKS.md](./TASKS.md)
 - **架构决策：** [DECISIONS.md](./DECISIONS.md)
 - **前次评估：** [综合评估报告](../../reports/comprehensive-assessment-2026-12-06.md)
+- **Lease transport 配置指南：** [docs/LEASE_TRANSPORT.md](../../docs/LEASE_TRANSPORT.md)
 
 ## 项目目标
 
