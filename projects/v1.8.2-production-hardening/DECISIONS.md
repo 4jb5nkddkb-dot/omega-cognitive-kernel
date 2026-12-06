@@ -16,7 +16,7 @@
 
 ## ADR-004：HA 构造路径只接受可证明的 fenced store
 
-**状态：Proposed。** 普通 `StateStore::save_snapshot()` 继续服务单实例和兼容场景，但 HA session 不再仅凭该普通 trait 运行。推荐优先评估单独的 `FencedStateStore` capability；如果为了兼容需要 runtime capability，则必须在构造期拒绝未声明 capability，而不是在运行中静默绕过 fencing。
+**状态：Accepted（Tangseng 裁决，2026-12-06）。** 保留 `ScopedAdaptiveGuard::with_lease` 的现有返回类型以避免 patch 版本源码不兼容，并新增规范入口 `try_with_lease -> Result`。所有 HA 入口必须先检查每个已注册 store 的 fenced capability，再查询本地 lease 状态；未声明能力的自定义 store 仍可用于单实例，但不能用于 HA。旧入口在校验失败时保留签名、不 panic，并将配置错误固定为 sticky fail-closed 状态，使后续注册与写操作在联系 lease backend 或持久化之前失败。同步/异步 store capability 默认关闭，由内置实现显式声明。HA scope 的初始 bounds 必须在验证 leader 并安装 fencing epoch 后写入；standby 初始化 bounds 在任何 snapshot 写入前失败。每个 HA session 绑定共享 `LeaseManager`，每次 fenced commit 写入前都检查当前 active lease 与 session epoch 匹配；直接使用 `register` 返回 guard 的 mutator 在 lease 失效时 fail-closed，且不会自行重新获取 leadership。legacy capability 校验失败时，已有 guard 也标记为 HA-required，避免退回普通保存路径。
 
 ## ADR-005：真实协调服务测试分层执行
 

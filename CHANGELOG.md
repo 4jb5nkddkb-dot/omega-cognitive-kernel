@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+- Require an explicitly advertised fenced-persistence capability for HA; add `ScopedAdaptiveGuard::try_with_lease` while preserving the legacy `with_lease` signature with fail-closed behavior.
+- Verify leadership before persisting initial bounds for HA scopes, and write them with the active fencing epoch.
+- Revalidate the active lease and matching epoch before every HA commit, including writes made through a mutable guard returned by `register`.
+
 ## [1.8.1] - 2026-12-06
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v1.8.1.md) and [upgrade guide](docs/releases/UPGRADE_GUIDE_v1.8.1.md).

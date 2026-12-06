@@ -495,6 +495,15 @@ pub trait StateStore: Send + Sync {
     /// Persist a snapshot atomically to the backing store.
     fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()>;
 
+    /// Returns whether this store implements HA-safe fenced persistence.
+    ///
+    /// Custom stores must opt in only when [`Self::save_snapshot_fenced`]
+    /// enforces both the expected revision and fencing epoch. The default is
+    /// `false`, so ordinary snapshot stores cannot be attached to HA sessions.
+    fn supports_fenced_persistence(&self) -> bool {
+        false
+    }
+
     /// Persist a snapshot only if the previously observed revision and fencing
     /// epoch are still valid. Backends must override this method to opt into
     /// HA-protected writes; the default fails closed rather than silently
@@ -519,6 +528,10 @@ impl<T: StateStore + ?Sized> StateStore for std::sync::Arc<T> {
 
     fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
         (**self).save_snapshot(snapshot)
+    }
+
+    fn supports_fenced_persistence(&self) -> bool {
+        (**self).supports_fenced_persistence()
     }
 
     fn save_snapshot_fenced(
@@ -547,6 +560,14 @@ pub trait AsyncStateStore: Send + Sync {
 
     /// Persist a snapshot atomically to the backing store.
     fn save_snapshot<'a>(&'a self, snapshot: &'a KernelSnapshot) -> AsyncStateStoreFuture<'a, ()>;
+
+    /// Returns whether this store implements HA-safe fenced persistence.
+    ///
+    /// The default is `false`. Implementations may opt in only when
+    /// [`Self::save_snapshot_fenced`] enforces the expected revision and epoch.
+    fn supports_fenced_persistence(&self) -> bool {
+        false
+    }
 
     /// Persist a snapshot with revision and fencing-epoch compare-and-swap.
     fn save_snapshot_fenced<'a>(
@@ -636,6 +657,11 @@ impl AsyncStateStore for AsyncStateStoreAdapter {
                 })?
         })
     }
+
+    fn supports_fenced_persistence(&self) -> bool {
+        self.store.supports_fenced_persistence()
+    }
+
     fn save_snapshot_fenced<'a>(
         &'a self,
         snapshot: &'a KernelSnapshot,
@@ -710,6 +736,10 @@ impl StateStore for FileStateStore {
             ));
         }
         snapshot.save_to(&self.path)
+    }
+
+    fn supports_fenced_persistence(&self) -> bool {
+        true
     }
 
     fn save_snapshot_fenced(
@@ -823,6 +853,10 @@ impl StateStore for MemoryStateStore {
         }
         *guard = Some((snapshot.clone(), 0));
         Ok(())
+    }
+
+    fn supports_fenced_persistence(&self) -> bool {
+        true
     }
 
     fn save_snapshot_fenced(
@@ -1146,6 +1180,10 @@ impl StateStore for SqliteStateStore {
             .map_err(|error| sqlite_persist_error("commit SQLite snapshot transaction", error))
     }
 
+    fn supports_fenced_persistence(&self) -> bool {
+        true
+    }
+
     fn save_snapshot_fenced(
         &self,
         snapshot: &KernelSnapshot,
@@ -1231,6 +1269,41 @@ mod tests {
     use super::*;
     use crate::types::RuleEffect;
     use std::env::temp_dir;
+
+    #[derive(Default)]
+    struct SnapshotOnlyStore(MemoryStateStore);
+
+    impl StateStore for SnapshotOnlyStore {
+        fn load_snapshot(&self) -> Result<Option<KernelSnapshot>> {
+            self.0.load_snapshot()
+        }
+
+        fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
+            self.0.save_snapshot(snapshot)
+        }
+    }
+
+    #[test]
+    fn fenced_persistence_capability_is_explicit_for_all_builtin_adapters() {
+        assert!(!SnapshotOnlyStore::default().supports_fenced_persistence());
+        assert!(
+            FileStateStore::new(temp_dir().join("capability.json")).supports_fenced_persistence()
+        );
+        assert!(MemoryStateStore::new().supports_fenced_persistence());
+
+        #[cfg(feature = "sqlite")]
+        assert!(SqliteStateStore::open_in_memory()
+            .expect("open in-memory SQLite store")
+            .supports_fenced_persistence());
+
+        #[cfg(feature = "async")]
+        {
+            let fenced = AsyncStateStoreAdapter::new(MemoryStateStore::new());
+            let unfenced = AsyncStateStoreAdapter::new(SnapshotOnlyStore::default());
+            assert!(fenced.supports_fenced_persistence());
+            assert!(!unfenced.supports_fenced_persistence());
+        }
+    }
 
     #[test]
     fn new_snapshots_enable_l2_but_not_l1_self_modification() {

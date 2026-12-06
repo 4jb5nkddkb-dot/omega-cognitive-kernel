@@ -1057,18 +1057,30 @@ impl LeaseManager {
     /// Returns `true` if this node currently holds an unexpired leader lease verified
     /// against the coordination backend.
     pub fn is_leader(&self) -> bool {
-        let Ok(cfg) = self.config() else {
-            return false;
-        };
         let Ok(Some(local)) = self.local_lease() else {
             return false;
         };
-        if local.expires_at_ms <= self.backend.now_ms() {
+        self.is_active_lease(&local, local.epoch)
+    }
+
+    /// Returns whether `expected_epoch` is the locally cached, backend-verified active lease.
+    pub(crate) fn is_leader_at_epoch(&self, expected_epoch: u64) -> bool {
+        let Ok(Some(local)) = self.local_lease() else {
+            return false;
+        };
+        self.is_active_lease(&local, expected_epoch)
+    }
+
+    fn is_active_lease(&self, local: &LeaseState, expected_epoch: u64) -> bool {
+        let Ok(cfg) = self.config() else {
+            return false;
+        };
+        if local.epoch != expected_epoch || local.expires_at_ms <= self.backend.now_ms() {
             return false;
         }
         matches!(
             self.backend.current(&cfg.lease_key),
-            Ok(Some(active)) if active.holder_id == cfg.holder_id && active.epoch == local.epoch
+            Ok(Some(active)) if active.holder_id == cfg.holder_id && active.epoch == expected_epoch
         )
     }
 
@@ -1150,6 +1162,8 @@ mod tests {
             .expect("node-a becomes leader");
         assert_eq!(lease_a.epoch, 1);
         assert!(mgr_a.is_leader());
+        assert!(mgr_a.is_leader_at_epoch(lease_a.epoch));
+        assert!(!mgr_a.is_leader_at_epoch(lease_a.epoch + 1));
 
         assert!(mgr_b.try_acquire().expect("acquire b").is_none());
         assert!(!mgr_b.is_leader());
@@ -1168,6 +1182,8 @@ mod tests {
             .expect("node-b acquires expired lease");
         assert_eq!(lease_b.epoch, 2);
         assert!(mgr_b.is_leader());
+        assert!(mgr_b.is_leader_at_epoch(lease_b.epoch));
+        assert!(!mgr_a.is_leader_at_epoch(lease_a.epoch));
         assert!(mgr_a.renew().is_err());
     }
 

@@ -13,9 +13,9 @@
 
 ### PH-001 HA capability guard
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** 防止无 fenced capability 的自定义 StateStore 接入 HA session。
-- **候选实现：** `FencedStateStore` trait、capability object 或 HA-only constructor。
+- **实现：** store traits 默认关闭 capability；内置适配器显式声明；提供规范 `try_with_lease`，并让旧 `with_lease` fail-closed 且保持签名兼容；每次 HA fenced commit（包括可变 guard 直接调用）都复核 active lease 与 epoch。
 - **验收：** 无 fenced capability 的 store 在构造阶段失败；官方 File/Memory/SQLite/Async adapter 通过；普通单实例 API 不回归。
 
 ## P1 — 外部 lease transport
