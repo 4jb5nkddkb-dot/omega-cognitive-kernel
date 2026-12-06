@@ -6,9 +6,9 @@
 
 ## ADR-002：transport 安全配置必须显式、有限且 fail-closed
 
-**状态：Proposed。** etcd/Consul backend 使用 `LeaseTransportConfig` 统一表达 endpoint、connect/request timeout、TLS、客户端证书、认证和 retry/backoff。默认不能无限等待，也不能在证书或认证失败时降级到明文或匿名请求。重试只允许在明确的可重试错误上发生，并设置总次数和时间上限。
+**状态：Accepted。** etcd/Consul backend 使用 `LeaseTransportConfig` 统一表达 endpoint、connect/request timeout、TLS CA、客户端证书、认证和 retry/backoff。默认 connect timeout 为 2 秒、单次请求 global timeout 为 5 秒、最多重试 2 次；配置上限为 5 次。endpoint 必须是绝对 HTTP(S) URL，禁止 userinfo/query/fragment；认证或自定义 TLS 只允许 HTTPS。TLS 校验显式开启，redirect 与环境代理关闭，证书或认证失败不会降级到明文/匿名请求。
 
-选择统一配置而不是继续在两个 backend 中复制字段，是为了让超时、敏感字段脱敏、错误分类和测试 fixture 具有一致语义。现有简单构造器可以保留作为兼容入口，但应生成安全的显式默认配置，并在文档中说明其适用范围。
+选择统一配置而不是继续在两个 backend 中复制字段，是为了让超时、敏感字段脱敏、错误分类和测试 fixture 具有一致语义。现有简单构造器保留为默认配置入口；认证使用 backend-specific header，token/TLS 材料不进入 Debug。重试仅用于明确安全的读取/幂等操作与有限的瞬时状态/网络错误；etcd lease grant/txn 和 Consul session create 不重试，避免响应丢失导致重复创建。详细用法见 [`docs/LEASE_TRANSPORT.md`](../../docs/LEASE_TRANSPORT.md)。
 
 ## ADR-003：TTL 的有效值必须由单一共享来源决定
 

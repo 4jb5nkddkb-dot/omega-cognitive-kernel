@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- Add shared `LeaseTransportConfig` for etcd/Consul with bounded connect/global timeouts and safe retries, HTTPS auth headers, optional CA/mTLS configuration, strict endpoint validation, disabled redirects/proxies, and redacted Debug output (`PH-010`, `#294`).
+
 ## [1.8.1] - 2026-12-06
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v1.8.1.md) and [upgrade guide](docs/releases/UPGRADE_GUIDE_v1.8.1.md).
