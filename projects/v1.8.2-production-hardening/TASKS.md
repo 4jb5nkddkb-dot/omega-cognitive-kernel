@@ -117,3 +117,27 @@
 - **状态：** Planned
 - **依赖：** PH-050、PH-040、PH-041、PH-042。
 - **验收：** GitHub Release、crates.io、PyPI、docs.rs、CHANGELOG、升级指南和运维 runbook 全部使用相同版本和 commit；发布后 smoke test 通过。
+
+## GitHub Issue 映射
+
+以下 Issue 已按本清单任务创建，并绑定到对应的 v1.8.2 Phase Milestone：
+
+| 任务 | GitHub Issue | Milestone |
+| --- | --- | --- |
+| PH-000 | [#292](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/292) | Phase 0 |
+| PH-001 | [#293](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/293) | Phase 0 |
+| PH-010 | [#294](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/294) | Phase 1 |
+| PH-011 | [#295](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/295) | Phase 1 |
+| PH-012 | [#296](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/296) | Phase 1 |
+| PH-013 | [#297](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/297) | Phase 1 |
+| PH-020 | [#298](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/298) | Phase 2 |
+| PH-021 | [#299](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/299) | Phase 2 |
+| PH-022 | [#300](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/300) | Phase 2 |
+| PH-030 | [#301](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/301) | Phase 3 |
+| PH-031 | [#302](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/302) | Phase 3 |
+| PH-032 | [#303](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/303) | Phase 3 |
+| PH-040 | [#304](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/304) | Phase 4 |
+| PH-041 | [#305](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/305) | Phase 4 |
+| PH-042 | [#306](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/306) | Phase 4 |
+| PH-050 | [#307](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/307) | Phase 5 |
+| PH-051 | [#308](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/issues/308) | Phase 5 |
