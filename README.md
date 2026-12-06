@@ -66,6 +66,10 @@ Adaptive systems often require retraining/fine-tuning or allow unrestricted code
 
 The latest release is `v1.8.1`. Check the linked package registries and Releases page for published artifacts and checksums.
 
+## Project roadmap
+
+The repository's active multi-phase engineering work is catalogued in [`projects/README.md`](projects/README.md). The current `v1.8.2 Production Hardening` project uses `v1.8.1` as its stable baseline and tracks HA transport security, real coordinator integration, persistence capability boundaries, fault injection, observability, and release governance.
+
 ## Core concepts
 
 ### L0: world interaction
