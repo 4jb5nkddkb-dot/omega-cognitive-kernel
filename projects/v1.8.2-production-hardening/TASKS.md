@@ -60,7 +60,7 @@
 
 ### PH-022 Async fenced persistence parity
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** AsyncStateStore 与同步 store 的错误、revision、epoch 语义。
 - **验收：** async adapter、custom async implementation 和 Tokio blocking pool 均有 parity tests；阻塞操作不会在 async worker 上直接执行。
 

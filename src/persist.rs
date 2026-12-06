@@ -558,7 +558,7 @@ pub trait AsyncStateStore: Send + Sync {
         let _ = (snapshot, expected_revision, fencing_epoch);
         Box::pin(async {
             Err(OmegaError::Persist(
-                "async state store does not support fenced persistence".to_string(),
+                "state store does not support fenced persistence".to_string(),
             ))
         })
     }
