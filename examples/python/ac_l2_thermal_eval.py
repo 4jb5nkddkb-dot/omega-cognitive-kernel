@@ -1,13 +1,13 @@
 """Reproducible physical window-AC baseline analysis & calibrated L0 vs L0+L2 benchmark.
 
-Analyzes real 13.06-hour Midea-platform window AC telemetry logged locally via
+Analyzes real 13.06-hour residential window AC telemetry logged locally via
 `omega-cognitive-kernel` in Shadow mode, then compares three controllers on a
 plant calibrated to the measured room thermal dynamics:
   1. Stock ECO thermostat (wide hysteresis + uncompensated coil lag)
   2. Omega L0 Only (alpha-beta filter + AttributionTracker sensor-fault rejection)
   3. Omega L0 + L2 (Smith Predictor early cutoff + signed CUSUM + 2-param RLS)
 
-Independent third-party evaluation (unaffiliated with Midea; MIT AS-IS).
+Independent third-party evaluation (vendor-neutral, unaffiliated with any appliance manufacturer; MIT AS-IS).
 
 Usage:
     python3 examples/python/ac_l2_thermal_eval.py
@@ -21,7 +21,7 @@ import statistics
 from datetime import datetime
 from pathlib import Path
 
-DEFAULT_CSV = Path(__file__).resolve().parents[2] / "reports/data/midea-window-ac-13h-baseline-2026-12-05.csv"
+DEFAULT_CSV = Path(__file__).resolve().parents[2] / "reports/data/window-ac-13h-baseline-2026-12-05.csv"
 
 
 def analyze_real_csv(csv_path: Path) -> dict[str, float | int]:
