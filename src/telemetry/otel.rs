@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use opentelemetry::metrics::{Gauge, Meter, MeterProvider as _};
+use opentelemetry::metrics::{Counter, Gauge, Meter, MeterProvider as _};
 use opentelemetry::{global, KeyValue};
 use opentelemetry_otlp::{MetricExporter, WithExportConfig, WithTonicConfig};
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
@@ -131,7 +132,8 @@ pub struct OtelExporter {
     revision: Gauge<u64>,
     active_permission_granted: Gauge<u64>,
     reconciliation_required: Gauge<u64>,
-    learning_updates_total: Gauge<u64>,
+    learning_updates_total: Counter<u64>,
+    learning_updates_seen: Arc<Mutex<BTreeMap<String, u64>>>,
     retained_records: Gauge<u64>,
     param: Gauge<f64>,
 }
@@ -227,7 +229,7 @@ impl OtelExporter {
             )
             .build();
         let learning_updates_total = meter
-            .u64_gauge(METRIC_LEARNING_UPDATES_TOTAL)
+            .u64_counter(METRIC_LEARNING_UPDATES_TOTAL)
             .with_description("Total settled learning feedback updates")
             .build();
         let retained_records = meter
@@ -246,6 +248,7 @@ impl OtelExporter {
             active_permission_granted,
             reconciliation_required,
             learning_updates_total,
+            learning_updates_seen: Arc::new(Mutex::new(BTreeMap::new())),
             retained_records,
             param,
         }
@@ -263,8 +266,7 @@ impl OtelExporter {
             .record(u64::from(persisted.active_permission_granted), &base_attrs);
         self.reconciliation_required
             .record(u64::from(persisted.reconciliation_required), &base_attrs);
-        self.learning_updates_total
-            .record(persisted.learning_updates, &base_attrs);
+        self.record_learning_updates(scope, persisted.learning_updates, &base_attrs);
 
         let record_counts = [
             ("proposals", persisted.proposals.len() as u64),
@@ -299,8 +301,7 @@ impl OtelExporter {
             .record(u64::from(stats.active_permission_granted), &base_attrs);
         self.reconciliation_required
             .record(u64::from(stats.reconciliation_required), &base_attrs);
-        self.learning_updates_total
-            .record(stats.proposals_settled, &base_attrs);
+        self.record_learning_updates(scope, stats.proposals_settled, &base_attrs);
         for (name, value) in &stats.current_params {
             self.record_param(scope, name, *value);
         }
@@ -324,6 +325,19 @@ impl OtelExporter {
         let mut attrs = scope_attrs(scope);
         attrs.push(KeyValue::new("name", name.to_string()));
         self.param.record(value, &attrs);
+    }
+
+    fn record_learning_updates(&self, scope: Option<&str>, current: u64, attrs: &[KeyValue]) {
+        let key = scope.unwrap_or("").to_string();
+        let Ok(mut seen) = self.learning_updates_seen.lock() else {
+            return;
+        };
+        let previous = seen.get(&key).copied().unwrap_or(0);
+        let delta = current.saturating_sub(previous);
+        seen.insert(key, current);
+        if delta > 0 {
+            self.learning_updates_total.add(delta, attrs);
+        }
     }
 
     /// Forces an immediate flush of buffered metrics to the configured OTLP collector.

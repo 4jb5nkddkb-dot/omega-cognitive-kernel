@@ -2,7 +2,7 @@
 
 Practical guide for embedding the kernel in another process or service.
 
-Target source version: **v0.6.0**. See [crates.io](https://crates.io/crates/omega-cognitive-kernel) for the latest published release.
+Target source version: **v1.8.1**. See [crates.io](https://crates.io/crates/omega-cognitive-kernel) for the latest published release.
 
 **Recommended first run:** [examples/README.md](../examples/README.md) → `cargo run --example drop_inbox_loop` then open the dashboard.
 

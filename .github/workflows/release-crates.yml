@@ -75,6 +75,14 @@ jobs:
           VERSION="${TARGET_TAG#v}"
           python3 scripts/check-crates-release.py --version "$VERSION"
 
+      - name: Package crate and verify publish contents
+        run: cargo package --locked
+
+      - name: Dry-run crates.io publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked --dry-run
+
       - name: Publish crate to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

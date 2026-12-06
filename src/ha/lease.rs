@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -323,6 +324,7 @@ type LeaseHandleMap<T> = Arc<Mutex<BTreeMap<LeaseHandleKey, T>>>;
 #[derive(Debug, Clone)]
 pub struct EtcdLeaseBackend {
     endpoint: String,
+    ttl: Duration,
     lease_ids: LeaseHandleMap<i64>,
 }
 
@@ -330,14 +332,25 @@ pub struct EtcdLeaseBackend {
 impl EtcdLeaseBackend {
     /// Creates an etcd v3 HTTP gateway lease backend (for example `http://127.0.0.1:2379`).
     pub fn new(endpoint: impl Into<String>) -> Result<Self, LeaseError> {
+        Self::new_with_ttl(endpoint, DEFAULT_LEASE_TTL)
+    }
+
+    /// Creates an etcd backend with the configured lease TTL.
+    pub fn new_with_ttl(endpoint: impl Into<String>, ttl: Duration) -> Result<Self, LeaseError> {
         let endpoint = endpoint.into().trim_end_matches('/').to_string();
         if endpoint.is_empty() {
             return Err(LeaseError::InvalidConfig(
                 "etcd endpoint must not be empty".to_string(),
             ));
         }
+        if ttl.is_zero() {
+            return Err(LeaseError::InvalidConfig(
+                "etcd lease TTL must be greater than zero".to_string(),
+            ));
+        }
         Ok(Self {
             endpoint,
+            ttl,
             lease_ids: Arc::new(Mutex::new(BTreeMap::new())),
         })
     }
@@ -539,7 +552,7 @@ impl LeaseBackend for EtcdLeaseBackend {
         Ok(Some(LeaseState {
             holder_id,
             epoch,
-            expires_at_ms: system_now_ms().saturating_add(DEFAULT_LEASE_TTL.as_millis() as u64),
+            expires_at_ms: system_now_ms().saturating_add(self.ttl.as_millis() as u64),
         }))
     }
 }
@@ -550,6 +563,7 @@ impl LeaseBackend for EtcdLeaseBackend {
 #[derive(Debug, Clone)]
 pub struct ConsulLeaseBackend {
     endpoint: String,
+    ttl: Duration,
     sessions: LeaseHandleMap<String>,
 }
 
@@ -557,14 +571,25 @@ pub struct ConsulLeaseBackend {
 impl ConsulLeaseBackend {
     /// Creates a Consul HTTP API lease backend (for example `http://127.0.0.1:8500`).
     pub fn new(endpoint: impl Into<String>) -> Result<Self, LeaseError> {
+        Self::new_with_ttl(endpoint, DEFAULT_LEASE_TTL)
+    }
+
+    /// Creates a Consul backend with the configured lease TTL.
+    pub fn new_with_ttl(endpoint: impl Into<String>, ttl: Duration) -> Result<Self, LeaseError> {
         let endpoint = endpoint.into().trim_end_matches('/').to_string();
         if endpoint.is_empty() {
             return Err(LeaseError::InvalidConfig(
                 "Consul endpoint must not be empty".to_string(),
             ));
         }
+        if ttl.is_zero() {
+            return Err(LeaseError::InvalidConfig(
+                "Consul lease TTL must be greater than zero".to_string(),
+            ));
+        }
         Ok(Self {
             endpoint,
+            ttl,
             sessions: Arc::new(Mutex::new(BTreeMap::new())),
         })
     }
@@ -603,7 +628,8 @@ impl LeaseBackend for ConsulLeaseBackend {
             .ok_or_else(|| LeaseError::Backend("Consul session response missing ID".to_string()))?
             .to_string();
 
-        let acq_url = format!("{}/v1/kv/{key}?acquire={session_id}", self.endpoint);
+        let encoded_key = encode_consul_path(key);
+        let acq_url = format!("{}/v1/kv/{encoded_key}?acquire={session_id}", self.endpoint);
         let mut acq_resp = ureq::put(&acq_url)
             .send(holder_id)
             .map_err(|e| LeaseError::Backend(format!("Consul KV acquire failed: {e}")))?;
@@ -697,7 +723,8 @@ impl LeaseBackend for ConsulLeaseBackend {
             .ok()
             .and_then(|mut m| m.remove(&(key.to_string(), holder_id.to_string(), epoch)));
         if let Some(session_id) = session_id {
-            let rel_url = format!("{}/v1/kv/{key}?release={session_id}", self.endpoint);
+            let encoded_key = encode_consul_path(key);
+            let rel_url = format!("{}/v1/kv/{encoded_key}?release={session_id}", self.endpoint);
             let _ = ureq::put(&rel_url).send_empty();
             let destroy_url = format!("{}/v1/session/destroy/{session_id}", self.endpoint);
             let _ = ureq::put(&destroy_url).send_empty();
@@ -706,7 +733,8 @@ impl LeaseBackend for ConsulLeaseBackend {
     }
 
     fn current(&self, key: &str) -> Result<Option<LeaseState>, LeaseError> {
-        let url = format!("{}/v1/kv/{key}", self.endpoint);
+        let encoded_key = encode_consul_path(key);
+        let url = format!("{}/v1/kv/{encoded_key}", self.endpoint);
         let mut resp = match ureq::get(&url).call() {
             Ok(r) => r,
             Err(ureq::Error::StatusCode(404)) => return Ok(None),
@@ -720,12 +748,15 @@ impl LeaseBackend for ConsulLeaseBackend {
             .body_mut()
             .read_to_string()
             .map_err(|e| LeaseError::Backend(format!("Consul KV read failed: {e}")))?;
-        parse_consul_current_entry(&arr_text)
+        parse_consul_current_entry(&arr_text, self.ttl)
     }
 }
 
 #[cfg(feature = "ureq")]
-fn parse_consul_current_entry(arr_text: &str) -> Result<Option<LeaseState>, LeaseError> {
+fn parse_consul_current_entry(
+    arr_text: &str,
+    ttl: Duration,
+) -> Result<Option<LeaseState>, LeaseError> {
     let arr: serde_json::Value = serde_json::from_str(arr_text)
         .map_err(|e| LeaseError::Backend(format!("Consul KV read decode failed: {e}")))?;
     let Some(entry) = arr.as_array().and_then(|a| a.first()) else {
@@ -756,7 +787,7 @@ fn parse_consul_current_entry(arr_text: &str) -> Result<Option<LeaseState>, Leas
     Ok(Some(LeaseState {
         holder_id,
         epoch,
-        expires_at_ms: system_now_ms().saturating_add(DEFAULT_LEASE_TTL.as_millis() as u64),
+        expires_at_ms: system_now_ms().saturating_add(ttl.as_millis() as u64),
     }))
 }
 
@@ -819,12 +850,29 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+#[cfg(feature = "ureq")]
+fn encode_consul_path(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/') {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
 /// Coordinates single-active leader election, lease renewal, and fencing epochs.
 #[derive(Clone)]
 pub struct LeaseManager {
     backend: Arc<dyn LeaseBackend>,
     config: Arc<RwLock<LeaseConfig>>,
     local_lease: Arc<RwLock<Option<LeaseState>>>,
+    operation_generation: Arc<AtomicU64>,
 }
 
 impl fmt::Debug for LeaseManager {
@@ -845,6 +893,7 @@ impl LeaseManager {
             backend,
             config: Arc::new(RwLock::new(config)),
             local_lease: Arc::new(RwLock::new(None)),
+            operation_generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -862,7 +911,7 @@ impl LeaseManager {
     #[cfg(feature = "ureq")]
     #[cfg_attr(docsrs, doc(cfg(feature = "ureq")))]
     pub fn with_etcd(endpoint: impl Into<String>, config: LeaseConfig) -> Result<Self, LeaseError> {
-        let backend = EtcdLeaseBackend::new(endpoint)?;
+        let backend = EtcdLeaseBackend::new_with_ttl(endpoint, config.ttl)?;
         Ok(Self::new(Arc::new(backend), config))
     }
 
@@ -873,7 +922,7 @@ impl LeaseManager {
         endpoint: impl Into<String>,
         config: LeaseConfig,
     ) -> Result<Self, LeaseError> {
-        let backend = ConsulLeaseBackend::new(endpoint)?;
+        let backend = ConsulLeaseBackend::new_with_ttl(endpoint, config.ttl)?;
         Ok(Self::new(Arc::new(backend), config))
     }
 
@@ -922,10 +971,19 @@ impl LeaseManager {
 
     /// Attempts to acquire leadership for this node.
     pub fn try_acquire(&self) -> Result<Option<LeaseState>, LeaseError> {
+        let generation = self.operation_generation.fetch_add(1, Ordering::AcqRel) + 1;
         let cfg = self.config()?;
         let acquired = self
             .backend
             .try_acquire(&cfg.lease_key, &cfg.holder_id, cfg.ttl)?;
+        if self.operation_generation.load(Ordering::Acquire) != generation {
+            if let Some(state) = acquired.as_ref() {
+                let _ = self
+                    .backend
+                    .release(&cfg.lease_key, &cfg.holder_id, state.epoch);
+            }
+            return Ok(None);
+        }
         let mut local = self
             .local_lease
             .write()
@@ -936,6 +994,7 @@ impl LeaseManager {
 
     /// Renews the currently held leader lease. Returns `Err(LeaseError::Expired)` if lost.
     pub fn renew(&self) -> Result<LeaseState, LeaseError> {
+        let generation = self.operation_generation.load(Ordering::Acquire);
         let cfg = self.config()?;
         let cur = self.local_lease()?;
         let Some(cur) = cur else {
@@ -948,6 +1007,11 @@ impl LeaseManager {
             .local_lease
             .write()
             .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))?;
+        if self.operation_generation.load(Ordering::Acquire) != generation
+            || local.as_ref().map(|state| state.epoch) != Some(cur.epoch)
+        {
+            return Err(LeaseError::Expired);
+        }
         match renewed {
             Some(state) => {
                 *local = Some(state.clone());
@@ -962,12 +1026,14 @@ impl LeaseManager {
 
     /// Voluntarily releases this node's leader lease if currently held.
     pub fn release(&self) -> Result<(), LeaseError> {
+        self.operation_generation.fetch_add(1, Ordering::AcqRel);
         let cfg = self.config()?;
-        let mut local = self
+        let cur = self
             .local_lease
             .write()
-            .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))?;
-        if let Some(cur) = local.take() {
+            .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))?
+            .take();
+        if let Some(cur) = cur {
             self.backend
                 .release(&cfg.lease_key, &cfg.holder_id, cur.epoch)?;
         }
@@ -1052,7 +1118,7 @@ mod tests {
             "Value": encode_base64(b"node-a"),
             "ModifyIndex": 42
         }]);
-        let state = parse_consul_current_entry(&payload.to_string())
+        let state = parse_consul_current_entry(&payload.to_string(), Duration::from_secs(9))
             .expect("valid Consul KV response")
             .expect("active Consul session");
 

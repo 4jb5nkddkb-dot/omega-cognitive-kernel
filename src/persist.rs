@@ -547,6 +547,21 @@ pub trait AsyncStateStore: Send + Sync {
 
     /// Persist a snapshot atomically to the backing store.
     fn save_snapshot<'a>(&'a self, snapshot: &'a KernelSnapshot) -> AsyncStateStoreFuture<'a, ()>;
+
+    /// Persist a snapshot with revision and fencing-epoch compare-and-swap.
+    fn save_snapshot_fenced<'a>(
+        &'a self,
+        snapshot: &'a KernelSnapshot,
+        expected_revision: u64,
+        fencing_epoch: u64,
+    ) -> AsyncStateStoreFuture<'a, ()> {
+        let _ = (snapshot, expected_revision, fencing_epoch);
+        Box::pin(async {
+            Err(OmegaError::Persist(
+                "async state store does not support fenced persistence".to_string(),
+            ))
+        })
+    }
 }
 
 /// Runs a synchronous [`StateStore`] on Tokio's blocking thread pool.
@@ -621,6 +636,36 @@ impl AsyncStateStore for AsyncStateStoreAdapter {
                 })?
         })
     }
+    fn save_snapshot_fenced<'a>(
+        &'a self,
+        snapshot: &'a KernelSnapshot,
+        expected_revision: u64,
+        fencing_epoch: u64,
+    ) -> AsyncStateStoreFuture<'a, ()> {
+        let store = std::sync::Arc::clone(&self.store);
+        let snapshot = snapshot.clone();
+        Box::pin(async move {
+            let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
+                OmegaError::Persist(format!(
+                    "async state-store operation requires an active Tokio runtime: {error}"
+                ))
+            })?;
+            runtime
+                .spawn_blocking(move || {
+                    store.save_snapshot_fenced(&snapshot, expected_revision, fencing_epoch)
+                })
+                .await
+                .map_err(|error| {
+                    OmegaError::Persist(format!("async state-store worker failed: {error}"))
+                })?
+        })
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct FencedFileSnapshot {
+    fencing_epoch: u64,
+    snapshot: KernelSnapshot,
 }
 
 /// Local filesystem implementation of [`StateStore`] backed by [`KernelSnapshot::save_to`].
@@ -643,6 +688,14 @@ impl FileStateStore {
 
 impl StateStore for FileStateStore {
     fn load_snapshot(&self) -> Result<Option<KernelSnapshot>> {
+        let fenced_path = PathBuf::from(format!("{}.fenced", self.path.display()));
+        if fenced_path.exists() {
+            let bytes =
+                fs::read(&fenced_path).map_err(|error| OmegaError::Persist(error.to_string()))?;
+            let envelope: FencedFileSnapshot = serde_json::from_slice(&bytes)
+                .map_err(|error| OmegaError::Persist(format!("invalid fenced state: {error}")))?;
+            return Ok(Some(envelope.snapshot));
+        }
         if !self.path.exists() {
             return Ok(None);
         }
@@ -650,6 +703,12 @@ impl StateStore for FileStateStore {
     }
 
     fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
+        let fenced_path = PathBuf::from(format!("{}.fenced", self.path.display()));
+        if fenced_path.exists() {
+            return Err(OmegaError::Persist(
+                "unconditional save is disabled for a fenced file store".to_string(),
+            ));
+        }
         snapshot.save_to(&self.path)
     }
 
@@ -661,57 +720,66 @@ impl StateStore for FileStateStore {
     ) -> Result<()> {
         let lock_path = PathBuf::from(format!("{}.lock", self.path.display()));
         let _lock = StorageLock::acquire(lock_path)?;
-        let current = if self.path.exists() {
-            Some(KernelSnapshot::load_from(&self.path)?)
-        } else {
-            None
-        };
+        let current = self.load_snapshot()?;
         let current_revision = current
             .as_ref()
             .and_then(|snap| snap.adaptive_state.as_ref())
             .map(|state| state.revision)
             .unwrap_or(0);
-        if current.is_some() && current_revision != expected_revision {
+        if current_revision != expected_revision {
             return Err(OmegaError::Persist(format!(
                 "state revision conflict: expected {expected_revision}, found {current_revision}"
             )));
         }
-        if current.is_none() && expected_revision != 0 {
-            return Err(OmegaError::Persist(format!(
-                "state revision conflict: expected {expected_revision}, found 0"
-            )));
-        }
-        let fence_path = PathBuf::from(format!("{}.fence", self.path.display()));
-        let current_epoch = match fs::read_to_string(&fence_path) {
-            Ok(value) => value.trim().parse::<u64>().map_err(|error| {
-                OmegaError::Persist(format!("invalid state fencing epoch: {error}"))
-            })?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-            Err(error) => return Err(OmegaError::Persist(error.to_string())),
+        let fenced_path = PathBuf::from(format!("{}.fenced", self.path.display()));
+        let current_epoch = if fenced_path.exists() {
+            let bytes =
+                fs::read(&fenced_path).map_err(|error| OmegaError::Persist(error.to_string()))?;
+            let envelope: FencedFileSnapshot = serde_json::from_slice(&bytes)
+                .map_err(|error| OmegaError::Persist(format!("invalid fenced state: {error}")))?;
+            envelope.fencing_epoch
+        } else {
+            0
         };
         if current_epoch > fencing_epoch {
             return Err(OmegaError::Persist(format!(
                 "state fencing conflict: requested epoch {fencing_epoch}, current epoch {current_epoch}"
             )));
         }
-        snapshot.save_to(&self.path)?;
+        let envelope = FencedFileSnapshot {
+            fencing_epoch,
+            snapshot: snapshot.clone(),
+        };
         let temp = PathBuf::from(format!(
             "{}.{}.tmp",
-            fence_path.display(),
+            fenced_path.display(),
             crate::new_uuid()
         ));
         let result = (|| -> Result<()> {
-            use std::io::Write;
             let mut file = crate::private_fs::open_options()
                 .write(true)
                 .create_new(true)
                 .open(&temp)
-                .map_err(|error| OmegaError::Persist(format!("fence temp create: {error}")))?;
-            writeln!(file, "{fencing_epoch}")
+                .map_err(|error| {
+                    OmegaError::Persist(format!("fenced state temp create: {error}"))
+                })?;
+            serde_json::to_writer(&mut file, &envelope)
+                .map_err(|error| OmegaError::Persist(format!("fenced state serialize: {error}")))?;
+            use std::io::Write;
+            file.flush()
                 .and_then(|()| file.sync_all())
-                .map_err(|error| OmegaError::Persist(format!("fence write: {error}")))?;
-            fs::rename(&temp, &fence_path)
-                .map_err(|error| OmegaError::Persist(format!("fence atomic replace: {error}")))?;
+                .map_err(|error| OmegaError::Persist(format!("fenced state sync: {error}")))?;
+            fs::rename(&temp, &fenced_path).map_err(|error| {
+                OmegaError::Persist(format!("fenced state atomic replace: {error}"))
+            })?;
+            if let Some(parent) = fenced_path.parent() {
+                let dir = fs::File::open(parent).map_err(|error| {
+                    OmegaError::Persist(format!("fenced state directory open: {error}"))
+                })?;
+                dir.sync_all().map_err(|error| {
+                    OmegaError::Persist(format!("fenced state directory sync: {error}"))
+                })?;
+            }
             Ok(())
         })();
         if result.is_err() {
@@ -748,6 +816,11 @@ impl StateStore for MemoryStateStore {
             .slot
             .write()
             .map_err(|_| OmegaError::Persist(String::from("memory state store lock poisoned")))?;
+        if guard.as_ref().is_some_and(|(_, epoch)| *epoch > 0) {
+            return Err(OmegaError::Persist(
+                "unconditional save is disabled for a fenced memory store".to_string(),
+            ));
+        }
         *guard = Some((snapshot.clone(), 0));
         Ok(())
     }
@@ -1023,6 +1096,8 @@ impl StateStore for SqliteStateStore {
     }
 
     fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
+        use rusqlite::OptionalExtension;
+
         let mut persisted_snapshot = snapshot.clone();
         persisted_snapshot.version = CURRENT_SCHEMA_VERSION;
         let payload = serde_json::to_string(&persisted_snapshot)
@@ -1041,6 +1116,20 @@ impl StateStore for SqliteStateStore {
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| sqlite_persist_error("begin SQLite snapshot transaction", error))?;
+        let current_epoch: i64 = transaction
+            .query_row(
+                "SELECT fencing_epoch FROM omega_state WHERE singleton_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| sqlite_persist_error("read SQLite fencing state", error))?
+            .unwrap_or(0);
+        if current_epoch > 0 {
+            return Err(OmegaError::Persist(
+                "unconditional save is disabled for a fenced SQLite store".to_string(),
+            ));
+        }
         transaction
             .execute(
                 "INSERT INTO omega_state (singleton_id, schema_version, updated_at, payload)

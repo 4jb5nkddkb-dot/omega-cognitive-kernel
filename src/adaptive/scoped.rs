@@ -235,11 +235,6 @@ impl ScopedAdaptiveGuard {
         self.guards.get(scope)
     }
 
-    /// Returns a mutable reference to the guard registered under `scope`.
-    pub fn guard_mut(&mut self, scope: &str) -> Option<&mut AdaptiveGuard> {
-        self.guards.get_mut(scope)
-    }
-
     /// Removes and returns the guard registered under `scope`, if present.
     pub fn remove(&mut self, scope: &str) -> Option<AdaptiveGuard> {
         self.guards.remove(scope)
@@ -274,6 +269,7 @@ impl ScopedAdaptiveGuard {
         scope: &str,
         bounds: BTreeMap<String, ParameterBound>,
     ) -> Result<(), AdaptiveSessionError> {
+        self.prepare_leader_write()?;
         let guard = self.require_guard_mut(scope)?;
         guard.set_bounds(bounds)
     }
@@ -301,9 +297,9 @@ impl ScopedAdaptiveGuard {
 
     /// Verifies leadership and installs the current epoch on every durable guard.
     /// Returns whether the epoch changed since the last verified write.
-    fn prepare_leader_write(&mut self) -> Result<bool, AdaptiveSessionError> {
+    fn prepare_leader_write(&mut self) -> Result<Option<usize>, AdaptiveSessionError> {
         let Some(lease_mgr) = self.lease_manager.clone() else {
-            return Ok(false);
+            return Ok(None);
         };
         let lease = lease_mgr
             .ensure_leader()
@@ -314,9 +310,9 @@ impl ScopedAdaptiveGuard {
             guard.set_fencing_epoch(Some(lease.epoch));
         }
         if changed {
-            self.reconcile_inner()?;
+            return self.reconcile_inner().map(Some);
         }
-        Ok(changed)
+        Ok(None)
     }
 
     /// Returns the attached HA [`LeaseManager`], if configured.
@@ -334,7 +330,9 @@ impl ScopedAdaptiveGuard {
     ///
     /// When HA is configured, reconciliation itself is fenced to the active epoch.
     pub fn reconcile(&mut self) -> Result<usize, AdaptiveSessionError> {
-        self.prepare_leader_write()?;
+        if let Some(count) = self.prepare_leader_write()? {
+            return Ok(count);
+        }
         self.reconcile_inner()
     }
 

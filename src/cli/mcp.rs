@@ -255,46 +255,6 @@ impl NativeMcpServer {
         }
     }
 
-    fn resolve_guard_mut(
-        &mut self,
-        scope: Option<&str>,
-        auto_register_default: bool,
-    ) -> anyhow::Result<&mut AdaptiveGuard> {
-        match &mut self.backend {
-            McpBackend::Single(guard) => {
-                if let Some(name) = scope {
-                    anyhow::bail!(
-                        "scope '{name}' requested in single-guard mode; start mcp-serve with --state-dir for multi-route scopes"
-                    );
-                }
-                Ok(guard)
-            }
-            McpBackend::Scoped {
-                manager,
-                default_mode,
-                default_baseline,
-                default_bounds,
-            } => {
-                let target = scope.unwrap_or("default");
-                if auto_register_default && scope.is_none() && manager.guard(target).is_none() {
-                    return manager
-                        .register(
-                            target,
-                            default_baseline.clone(),
-                            *default_mode,
-                            default_bounds.clone(),
-                        )
-                        .map_err(anyhow::Error::from);
-                }
-                manager.guard_mut(target).ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "unregistered guard scope '{target}'; call omega_guard_register_scope first"
-                    )
-                })
-            }
-        }
-    }
-
     pub(crate) fn handle_request(&mut self, req: &Value) -> Option<Value> {
         let req_id = req.get("id").cloned();
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
@@ -409,8 +369,34 @@ impl NativeMcpServer {
                     .and_then(Value::as_str)
                     .map(String::from);
                 let clamp = args.get("clamp").and_then(Value::as_bool).unwrap_or(false);
-                let guard = self.resolve_guard_mut(scope, true)?;
-                let res = guard.propose_and_apply(Some(candidate), digest, clamp)?;
+                let res = match &mut self.backend {
+                    McpBackend::Single(guard) => {
+                        if scope.is_some() {
+                            anyhow::bail!("scope is not supported in single-guard mode");
+                        }
+                        guard.propose_and_apply(Some(candidate), digest, clamp)?
+                    }
+                    McpBackend::Scoped {
+                        manager,
+                        default_mode,
+                        default_baseline,
+                        default_bounds,
+                    } => {
+                        let target = scope.unwrap_or("default");
+                        if manager.guard(target).is_none() {
+                            if scope.is_some() {
+                                anyhow::bail!("unregistered guard scope '{target}'");
+                            }
+                            manager.register(
+                                target,
+                                default_baseline.clone(),
+                                *default_mode,
+                                default_bounds.clone(),
+                            )?;
+                        }
+                        manager.propose_and_apply(target, Some(candidate), digest, clamp)?
+                    }
+                };
                 serde_json::to_string(&res)?
             }
             "omega_guard_record_outcome" => {
@@ -422,23 +408,43 @@ impl NativeMcpServer {
                     .get("unknown")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                let guard = self.resolve_guard_mut(scope, false)?;
-                let receipt = if unknown {
-                    guard.record_unknown(pid)?
-                } else {
-                    let reward = args
-                        .get("reward")
-                        .and_then(Value::as_f64)
-                        .ok_or_else(|| anyhow::anyhow!("missing numeric reward"))?;
-                    let error_delta = args
-                        .get("error_delta")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    let risk_delta = args
-                        .get("risk_delta")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    guard.record_outcome(pid, reward, error_delta, risk_delta)?
+                let reward = args.get("reward").and_then(Value::as_f64).unwrap_or(0.0);
+                let error_delta = args
+                    .get("error_delta")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let risk_delta = args
+                    .get("risk_delta")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let receipt = match &mut self.backend {
+                    McpBackend::Single(guard) => {
+                        if scope.is_some() {
+                            anyhow::bail!("scope is not supported in single-guard mode");
+                        }
+                        if unknown {
+                            guard.record_unknown(pid)?
+                        } else {
+                            if !args.get("reward").and_then(Value::as_f64).is_some() {
+                                anyhow::bail!("missing numeric reward");
+                            }
+                            guard.record_outcome(pid, reward, error_delta, risk_delta)?
+                        }
+                    }
+                    McpBackend::Scoped { manager, .. } => {
+                        let target = scope.unwrap_or("default");
+                        if manager.guard(target).is_none() {
+                            anyhow::bail!("unregistered guard scope '{target}'");
+                        }
+                        if unknown {
+                            manager.record_unknown(target, pid)?
+                        } else {
+                            if !args.get("reward").and_then(Value::as_f64).is_some() {
+                                anyhow::bail!("missing numeric reward");
+                            }
+                            manager.record_outcome(target, pid, reward, error_delta, risk_delta)?
+                        }
+                    }
                 };
                 serde_json::to_string(&receipt)?
             }

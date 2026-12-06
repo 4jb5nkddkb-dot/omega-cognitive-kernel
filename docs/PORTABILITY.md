@@ -2,7 +2,7 @@
 > **语言与基准说明**：本文档为可移植性中文摘要，权威矩阵与最新平台测试状态以英文 [`HOST_PORTABILITY.md`](HOST_PORTABILITY.md) 为准。
 
 **Last updated:** 2026-11-26
-**Target source version:** 0.6.0
+**Target source version:** 1.8.1
 
 本文档是中文概览；权威构建命令和验证矩阵见 [HOST_PORTABILITY.md](./HOST_PORTABILITY.md)。
 

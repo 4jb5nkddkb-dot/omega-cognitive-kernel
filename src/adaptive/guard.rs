@@ -207,7 +207,7 @@ impl AdaptiveGuard {
     }
 
     /// Sets the fencing epoch used by subsequent durable commits.
-    pub fn set_fencing_epoch(&mut self, epoch: Option<u64>) {
+    pub(crate) fn set_fencing_epoch(&mut self, epoch: Option<u64>) {
         self.session.set_fencing_epoch(epoch);
     }
 
