@@ -80,9 +80,11 @@
 
 ### PH-032 Recovery and operator runbook
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** leader crash、network partition、corrupt fenced file、SQLite lock、rollback、backup restore。
 - **验收：** 每个故障有检测信号、禁止操作、恢复命令、验证命令和回滚路径。
+- **当前产物：** [预发布运维与恢复手册](../../docs/operations/RECOVERY_RUNBOOK_v1.8.2.md)、[升级指南草稿](../../docs/releases/UPGRADE_GUIDE_v1.8.2.md)、[发布说明草稿](../../docs/releases/RELEASE_NOTES_v1.8.2.md)。
+- **未完成/阻塞：** PH-021/#299 与 PH-031/#302 仍为 Open；真实 HA leader/分区/损坏恢复/备份恢复演练未执行。当前没有可证明保持 epoch 单调的通用 `.fenced` restore 命令。依赖落地后须补入实际信号、获批命令和演练证据，方可标记 Done。
 
 ## P2 — CI、供应链与发布
 

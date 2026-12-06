@@ -375,6 +375,7 @@ Current behavior is documented in the files below. `docs/releases/RELEASE_NOTES_
 | [`docs/HOST_PORTABILITY.md`](docs/HOST_PORTABILITY.md) | Host/no_std/WASM and snapshot verification matrix |
 | [`docs/L2_BENCHMARK.md`](docs/L2_BENCHMARK.md) | Reproducible L2 baseline comparison |
 | [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) | Installation and runtime troubleshooting |
+| [`docs/operations/RECOVERY_RUNBOOK_v1.8.2.md`](docs/operations/RECOVERY_RUNBOOK_v1.8.2.md) | v1.8.2 pre-release recovery and operator runbook (draft; not RC acceptance) |
 | [`CHANGELOG.md`](CHANGELOG.md) | Release history and unreleased changes |
 | [`memory-bank/`](memory-bank/README.md) | Source-grounded project continuity context |
 | [`ROADMAP.md`](ROADMAP.md) | Next development phases, priorities, and exit criteria |
