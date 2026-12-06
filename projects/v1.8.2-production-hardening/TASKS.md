@@ -49,8 +49,9 @@
 
 ### PH-020 Dynamic TTL consistency
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** `reload_ttl_from_toml()`、backend TTL、current/renew/ensure_leader。
+- **实现：** 新增 `LeaseBackend::set_ttl()` 并将 `EtcdLeaseBackend` / `ConsulLeaseBackend` TTL 改为原子更新；`LeaseManager` 引入 `ttl_generation` 与 `update_ttl()`，reload 时立即同步 backend TTL、收紧在途租约截止时间且绝不延长已失效租约；并发 `reload`/`renew`/`try_acquire` 检测到代际变化后以最新 TTL 重算并限幅，避免旧 TTL 覆盖新状态；`current_leader`/`is_active_lease`/`ensure_leader` 统一使用最新 TTL 上限与过期校验。
 - **验收：** reload 后所有路径使用同一 TTL；并发 reload/renew 不会使用旧 TTL 覆盖新状态；降低 TTL 不会延长已失效 lease。
 
 ### PH-021 Fenced snapshot crash matrix
