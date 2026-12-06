@@ -822,7 +822,7 @@ impl StateStore for FileStateStore {
 /// Thread-safe in-memory [`StateStore`] for tests and ephemeral runtimes.
 #[derive(Debug, Default)]
 pub struct MemoryStateStore {
-    slot: std::sync::RwLock<Option<(KernelSnapshot, u64)>>,
+    slot: std::sync::RwLock<Option<(KernelSnapshot, Option<u64>)>>,
 }
 
 impl MemoryStateStore {
@@ -846,12 +846,12 @@ impl StateStore for MemoryStateStore {
             .slot
             .write()
             .map_err(|_| OmegaError::Persist(String::from("memory state store lock poisoned")))?;
-        if guard.as_ref().is_some_and(|(_, epoch)| *epoch > 0) {
+        if guard.as_ref().is_some_and(|(_, epoch)| epoch.is_some()) {
             return Err(OmegaError::Persist(
                 "unconditional save is disabled for a fenced memory store".to_string(),
             ));
         }
-        *guard = Some((snapshot.clone(), 0));
+        *guard = Some((snapshot.clone(), None));
         Ok(())
     }
 
@@ -879,14 +879,14 @@ impl StateStore for MemoryStateStore {
                 "state revision conflict: expected {expected_revision}, found {current_revision}"
             )));
         }
-        if let Some((_, current_epoch)) = guard.as_ref() {
+        if let Some((_, Some(current_epoch))) = guard.as_ref() {
             if *current_epoch > fencing_epoch {
                 return Err(OmegaError::Persist(format!(
                     "state fencing conflict: requested epoch {fencing_epoch}, current epoch {current_epoch}"
                 )));
             }
         }
-        *guard = Some((snapshot.clone(), fencing_epoch));
+        *guard = Some((snapshot.clone(), Some(fencing_epoch)));
         Ok(())
     }
 }
@@ -1027,7 +1027,8 @@ impl SqliteStateStore {
                      schema_version INTEGER NOT NULL,
                      updated_at TEXT NOT NULL,
                      payload TEXT NOT NULL,
-                     fencing_epoch INTEGER NOT NULL DEFAULT 0
+                     fencing_epoch INTEGER NOT NULL DEFAULT 0,
+                     fenced INTEGER NOT NULL DEFAULT 0
                  );",
             )
             .map_err(|error| sqlite_persist_error("initialize SQLite state schema", error))?;
@@ -1045,6 +1046,31 @@ impl SqliteStateStore {
                     [],
                 )
                 .map_err(|error| sqlite_persist_error("migrate SQLite fencing schema", error))?;
+        }
+        let has_fenced_marker: bool = connection
+            .prepare("PRAGMA table_info(omega_state)")
+            .and_then(|mut statement| {
+                let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+                Ok(rows.flatten().any(|name| name == "fenced"))
+            })
+            .map_err(|error| sqlite_persist_error("inspect SQLite fenced-state schema", error))?;
+        if !has_fenced_marker {
+            connection
+                .execute(
+                    "ALTER TABLE omega_state ADD COLUMN fenced INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(|error| {
+                    sqlite_persist_error("migrate SQLite fenced-state schema", error)
+                })?;
+            connection
+                .execute(
+                    "UPDATE omega_state SET fenced = 1 WHERE fencing_epoch > 0",
+                    [],
+                )
+                .map_err(|error| {
+                    sqlite_persist_error("restore SQLite fenced-state markers", error)
+                })?;
         }
 
         Ok(Self {
@@ -1150,16 +1176,16 @@ impl StateStore for SqliteStateStore {
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| sqlite_persist_error("begin SQLite snapshot transaction", error))?;
-        let current_epoch: i64 = transaction
+        let current_fenced: i64 = transaction
             .query_row(
-                "SELECT fencing_epoch FROM omega_state WHERE singleton_id = 1",
+                "SELECT fenced FROM omega_state WHERE singleton_id = 1",
                 [],
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|error| sqlite_persist_error("read SQLite fencing state", error))?
+            .map_err(|error| sqlite_persist_error("read SQLite fenced-state marker", error))?
             .unwrap_or(0);
-        if current_epoch > 0 {
+        if current_fenced != 0 {
             return Err(OmegaError::Persist(
                 "unconditional save is disabled for a fenced SQLite store".to_string(),
             ));
@@ -1236,7 +1262,7 @@ impl StateStore for SqliteStateStore {
             }
             transaction
                 .execute(
-                    "UPDATE omega_state SET schema_version = ?1, updated_at = ?2, payload = ?3, fencing_epoch = ?4 WHERE singleton_id = 1 AND fencing_epoch <= ?4",
+                    "UPDATE omega_state SET schema_version = ?1, updated_at = ?2, payload = ?3, fencing_epoch = ?4, fenced = 1 WHERE singleton_id = 1 AND fencing_epoch <= ?4",
                     rusqlite::params![i64::from(CURRENT_SCHEMA_VERSION), updated_at, payload, fencing_epoch as i64],
                 )
                 .map_err(|error| sqlite_persist_error("write SQLite fenced snapshot", error))?;
@@ -1248,7 +1274,7 @@ impl StateStore for SqliteStateStore {
             }
             transaction
                 .execute(
-                    "INSERT INTO omega_state (singleton_id, schema_version, updated_at, payload, fencing_epoch) VALUES (1, ?1, ?2, ?3, ?4)",
+                    "INSERT INTO omega_state (singleton_id, schema_version, updated_at, payload, fencing_epoch, fenced) VALUES (1, ?1, ?2, ?3, ?4, 1)",
                     rusqlite::params![i64::from(CURRENT_SCHEMA_VERSION), updated_at, payload, fencing_epoch as i64],
                 )
                 .map_err(|error| sqlite_persist_error("insert SQLite fenced snapshot", error))?;
@@ -1613,6 +1639,32 @@ mod tests {
         let ext = loaded.external_loop.expect("external loop state");
         assert_eq!(ext.last_external_step_id, Some(7));
         assert_eq!(ext.current_params.expect("params")["temperature"], 0.55);
+    }
+
+    #[test]
+    fn memory_state_store_rejects_unconditional_save_after_fenced_epoch_zero() {
+        let store = MemoryStateStore::new();
+        let fenced = KernelSnapshot {
+            total_steps: 41,
+            ..KernelSnapshot::default()
+        };
+        store
+            .save_snapshot_fenced(&fenced, 0, 0)
+            .expect("fenced epoch zero snapshot should be stored");
+
+        let ordinary = KernelSnapshot {
+            total_steps: 99,
+            ..KernelSnapshot::default()
+        };
+        assert!(store.save_snapshot(&ordinary).is_err());
+        assert_eq!(
+            store
+                .load_snapshot()
+                .expect("load fenced state")
+                .expect("fenced state remains")
+                .total_steps,
+            41
+        );
     }
 
     #[test]
