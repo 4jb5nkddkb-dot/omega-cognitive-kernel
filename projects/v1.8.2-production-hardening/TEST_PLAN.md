@@ -37,6 +37,20 @@ PR smoke 只使用短、确定性的场景；重启、注入延迟、反复 lead
 
 这些负向用例是每次 PR 的组件测试；fail-closed 路径不得通过普通保存、legacy 回退或重置 epoch 恢复成功。
 
+#### PH-021 本轮故障覆盖与边界
+
+| 故障路径 | 测试方式与断言 |
+| --- | --- |
+| File fenced partial write、`StorageFull`、flush、file-sync、rename | test-only 阶段 failpoint；写入失败后断言旧 envelope 和 epoch 保持有效，临时文件已清理。`StorageFull` 为注入的 `std::io::ErrorKind::StorageFull`，不是实际磁盘耗尽。 |
+| File fenced parent-sync | 在 rename 成功后注入目录同步错误；断言新 envelope 完整可读且 epoch 已更新。此结果不证明突然断电后的目录项持久性。 |
+| File fenced kill | 隔离子进程在部分临时写入后由父测试以 SIGKILL 终止；断言原已提交 envelope 和 epoch 可读。 |
+| File 临时文件清理失败 | 独立回归断言 cleanup 错误不会被吞掉，并与原始写入错误一并报告。 |
+| SQLite fenced update 与 BEGIN/BUSY | trigger 在 fenced update 阶段中断事务；另一连接持有 `BEGIN IMMEDIATE` 写锁造成真实 busy/begin 错误；两者均断言旧 snapshot/epoch 不变。 |
+| SQLite fenced `SQLITE_FULL` | 在专用临时数据库连接上将 `max_page_count` 设为当前页数，较大的 fenced 更新触发 SQLite full 错误；断言旧 snapshot/epoch 不变。没有耗尽主机文件系统。 |
+| 损坏状态下普通保存 | File 损坏 `.fenced` 和 SQLite 损坏 fenced payload 均断言 `load_snapshot()`、fenced save 与普通 `save_snapshot()` 拒绝，不覆盖损坏状态或回退到旧状态。 |
+
+以上 File 阶段 failpoint 是测试代码注入，不等同于每个底层 syscall 都遭遇真实 I/O 故障；共享环境中没有执行真实文件系统 disk-full 演练。SQLite 独立 COMMIT 失败尚未覆盖。上述未覆盖场景不能记为通过；PH-021 仍保持 `In progress`，PR #317 应用 `Refs #299` 等非关闭引用。
+
 ## OTLP collector E2E
 
 使用最小 collector 配置接收 OTLP/gRPC，断言 resource 的 `service.name`、scope、metric 名称和类型。至少验证 `learning_updates_total` 为 Counter，headers/auth metadata 正确，force flush/shutdown 能发送已记录数据，collector 不可达时业务线程在限定时间内返回。
