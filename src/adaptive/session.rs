@@ -21,6 +21,8 @@ pub struct DurableAdaptiveSession {
     machine: AdaptiveStateMachine,
     snapshot: KernelSnapshot,
     fencing_epoch: Option<u64>,
+    fencing_required: bool,
+    lease_manager: Option<crate::ha::LeaseManager>,
 }
 
 impl DurableAdaptiveSession {
@@ -113,6 +115,8 @@ impl DurableAdaptiveSession {
             machine,
             snapshot,
             fencing_epoch: None,
+            fencing_required: false,
+            lease_manager: None,
         })
     }
 
@@ -121,9 +125,28 @@ impl DurableAdaptiveSession {
         &self.machine
     }
 
-    /// Sets the fencing epoch used by subsequent durable commits.
-    pub(crate) fn set_fencing_epoch(&mut self, epoch: Option<u64>) {
+    pub(crate) fn supports_fenced_persistence(&self) -> bool {
+        self.store.supports_fenced_persistence()
+    }
+
+    pub(crate) fn set_lease_manager(&mut self, lease_manager: crate::ha::LeaseManager) {
+        self.fencing_required = true;
+        self.lease_manager = Some(lease_manager);
+    }
+
+    /// Enables fenced writes and sets the epoch used by subsequent durable commits.
+    ///
+    /// Setting `None` means that this HA session has no active lease yet; commits remain
+    /// fail-closed until a verified epoch is installed.
+    pub(crate) fn set_fencing_epoch(&mut self, epoch: Option<u64>) -> Result<()> {
+        if !self.supports_fenced_persistence() {
+            return Err(OmegaError::Persist(
+                "HA requires state store fenced persistence capability".to_string(),
+            ));
+        }
+        self.fencing_required = true;
         self.fencing_epoch = epoch;
+        Ok(())
     }
 
     /// Returns the loaded/migrated [`KernelSnapshot`] schema version.
@@ -225,10 +248,31 @@ impl DurableAdaptiveSession {
         let mut next_snapshot = self.snapshot.clone();
         next_snapshot.version = CURRENT_SCHEMA_VERSION;
         next_snapshot.adaptive_state = Some(next_machine.export_state());
+        if self.fencing_required && !self.supports_fenced_persistence() {
+            return Err(AdaptiveSessionError::Storage(
+                "HA requires state store fenced persistence capability".to_string(),
+            ));
+        }
         if let Some(fencing_epoch) = self.fencing_epoch {
+            if self.fencing_required {
+                let lease_is_active = self
+                    .lease_manager
+                    .as_ref()
+                    .is_some_and(|lease_manager| lease_manager.is_leader_at_epoch(fencing_epoch));
+                if !lease_is_active {
+                    return Err(AdaptiveSessionError::Storage(
+                        "HA requires an active leader lease matching the fencing epoch before writes"
+                            .to_string(),
+                    ));
+                }
+            }
             self.store
                 .save_snapshot_fenced(&next_snapshot, self.machine.revision(), fencing_epoch)
                 .map_err(|e| AdaptiveSessionError::Storage(e.to_string()))?;
+        } else if self.fencing_required {
+            return Err(AdaptiveSessionError::Storage(
+                "HA requires an active fencing epoch before writes".to_string(),
+            ));
         } else {
             self.store
                 .save_snapshot(&next_snapshot)
@@ -266,3 +310,40 @@ impl std::fmt::Display for AdaptiveSessionError {
 }
 
 impl std::error::Error for AdaptiveSessionError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::persist::MemoryStateStore;
+    use std::collections::BTreeMap;
+
+    struct SnapshotOnlyStore(MemoryStateStore);
+
+    impl StateStore for SnapshotOnlyStore {
+        fn load_snapshot(&self) -> Result<Option<KernelSnapshot>> {
+            self.0.load_snapshot()
+        }
+
+        fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
+            self.0.save_snapshot(snapshot)
+        }
+    }
+
+    #[test]
+    fn custom_unfenced_store_remains_valid_standalone_but_cannot_enable_ha() {
+        let mut session = DurableAdaptiveSession::open_keep(
+            Box::new(SnapshotOnlyStore(MemoryStateStore::new())),
+            PolicySnapshot::new(0, BTreeMap::new()).expect("valid baseline policy"),
+        )
+        .expect("open standalone session");
+
+        session
+            .record_expired_tombstone("standalone-request")
+            .expect("ordinary standalone save remains supported");
+
+        let error = session
+            .set_fencing_epoch(Some(1))
+            .expect_err("HA fencing must reject a store without fenced capability");
+        assert!(error.to_string().contains("fenced persistence"), "{error}");
+    }
+}

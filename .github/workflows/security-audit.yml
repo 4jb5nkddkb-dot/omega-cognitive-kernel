@@ -11,7 +11,6 @@ on:
 
 permissions:
   contents: read
-  checks: write
 
 jobs:
   security-audit:
@@ -22,13 +21,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Run RustSec security audit
-        uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify advisory exception metadata
+        run: python3 scripts/test-dependency-audit-gate.py
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked --version 0.23.0
+
+      - name: Audit Rust dependency lockfiles
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo audit --file Cargo.lock
+          cargo audit --file bindings/python/Cargo.lock
 
       - name: Check root Rust dependency policies
-        if: ${{ !cancelled() }}
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: ./Cargo.toml
@@ -36,7 +45,6 @@ jobs:
           command-arguments: -W unmaintained
 
       - name: Check Python binding dependency policies
-        if: ${{ !cancelled() }}
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: ./bindings/python/Cargo.toml

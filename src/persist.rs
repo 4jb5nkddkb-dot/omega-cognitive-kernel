@@ -512,6 +512,15 @@ pub trait StateStore: Send + Sync {
     /// Persist a snapshot atomically to the backing store.
     fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()>;
 
+    /// Returns whether this store implements HA-safe fenced persistence.
+    ///
+    /// Custom stores must opt in only when [`Self::save_snapshot_fenced`]
+    /// enforces both the expected revision and fencing epoch. The default is
+    /// `false`, so ordinary snapshot stores cannot be attached to HA sessions.
+    fn supports_fenced_persistence(&self) -> bool {
+        false
+    }
+
     /// Persist a snapshot only if the previously observed revision and fencing
     /// epoch are still valid. Backends must override this method to opt into
     /// HA-protected writes; the default fails closed rather than silently
@@ -536,6 +545,10 @@ impl<T: StateStore + ?Sized> StateStore for std::sync::Arc<T> {
 
     fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
         (**self).save_snapshot(snapshot)
+    }
+
+    fn supports_fenced_persistence(&self) -> bool {
+        (**self).supports_fenced_persistence()
     }
 
     fn save_snapshot_fenced(
@@ -565,6 +578,14 @@ pub trait AsyncStateStore: Send + Sync {
     /// Persist a snapshot atomically to the backing store.
     fn save_snapshot<'a>(&'a self, snapshot: &'a KernelSnapshot) -> AsyncStateStoreFuture<'a, ()>;
 
+    /// Returns whether this store implements HA-safe fenced persistence.
+    ///
+    /// The default is `false`. Implementations may opt in only when
+    /// [`Self::save_snapshot_fenced`] enforces the expected revision and epoch.
+    fn supports_fenced_persistence(&self) -> bool {
+        false
+    }
+
     /// Persist a snapshot with revision and fencing-epoch compare-and-swap.
     fn save_snapshot_fenced<'a>(
         &'a self,
@@ -575,7 +596,7 @@ pub trait AsyncStateStore: Send + Sync {
         let _ = (snapshot, expected_revision, fencing_epoch);
         Box::pin(async {
             Err(OmegaError::Persist(
-                "async state store does not support fenced persistence".to_string(),
+                "state store does not support fenced persistence".to_string(),
             ))
         })
     }
@@ -653,6 +674,11 @@ impl AsyncStateStore for AsyncStateStoreAdapter {
                 })?
         })
     }
+
+    fn supports_fenced_persistence(&self) -> bool {
+        self.store.supports_fenced_persistence()
+    }
+
     fn save_snapshot_fenced<'a>(
         &'a self,
         snapshot: &'a KernelSnapshot,
@@ -772,6 +798,10 @@ impl StateStore for FileStateStore {
             ));
         }
         snapshot.save_to(&self.path)
+    }
+
+    fn supports_fenced_persistence(&self) -> bool {
+        true
     }
 
     fn save_snapshot_fenced(
@@ -919,7 +949,7 @@ impl StateStore for FileStateStore {
 /// Thread-safe in-memory [`StateStore`] for tests and ephemeral runtimes.
 #[derive(Debug, Default)]
 pub struct MemoryStateStore {
-    slot: std::sync::RwLock<Option<(KernelSnapshot, u64)>>,
+    slot: std::sync::RwLock<Option<(KernelSnapshot, Option<u64>)>>,
 }
 
 impl MemoryStateStore {
@@ -943,13 +973,17 @@ impl StateStore for MemoryStateStore {
             .slot
             .write()
             .map_err(|_| OmegaError::Persist(String::from("memory state store lock poisoned")))?;
-        if guard.as_ref().is_some_and(|(_, epoch)| *epoch > 0) {
+        if guard.as_ref().is_some_and(|(_, epoch)| epoch.is_some()) {
             return Err(OmegaError::Persist(
                 "unconditional save is disabled for a fenced memory store".to_string(),
             ));
         }
-        *guard = Some((snapshot.clone(), 0));
+        *guard = Some((snapshot.clone(), None));
         Ok(())
+    }
+
+    fn supports_fenced_persistence(&self) -> bool {
+        true
     }
 
     fn save_snapshot_fenced(
@@ -972,14 +1006,14 @@ impl StateStore for MemoryStateStore {
                 "state revision conflict: expected {expected_revision}, found {current_revision}"
             )));
         }
-        if let Some((_, current_epoch)) = guard.as_ref() {
+        if let Some((_, Some(current_epoch))) = guard.as_ref() {
             if *current_epoch > fencing_epoch {
                 return Err(OmegaError::Persist(format!(
                     "state fencing conflict: requested epoch {fencing_epoch}, current epoch {current_epoch}"
                 )));
             }
         }
-        *guard = Some((snapshot.clone(), fencing_epoch));
+        *guard = Some((snapshot.clone(), Some(fencing_epoch)));
         Ok(())
     }
 }
@@ -1120,7 +1154,8 @@ impl SqliteStateStore {
                      schema_version INTEGER NOT NULL,
                      updated_at TEXT NOT NULL,
                      payload TEXT NOT NULL,
-                     fencing_epoch INTEGER NOT NULL DEFAULT 0
+                     fencing_epoch INTEGER NOT NULL DEFAULT 0,
+                     fenced INTEGER NOT NULL DEFAULT 0
                  );",
             )
             .map_err(|error| sqlite_persist_error("initialize SQLite state schema", error))?;
@@ -1138,6 +1173,31 @@ impl SqliteStateStore {
                     [],
                 )
                 .map_err(|error| sqlite_persist_error("migrate SQLite fencing schema", error))?;
+        }
+        let has_fenced_marker: bool = connection
+            .prepare("PRAGMA table_info(omega_state)")
+            .and_then(|mut statement| {
+                let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+                Ok(rows.flatten().any(|name| name == "fenced"))
+            })
+            .map_err(|error| sqlite_persist_error("inspect SQLite fenced-state schema", error))?;
+        if !has_fenced_marker {
+            connection
+                .execute(
+                    "ALTER TABLE omega_state ADD COLUMN fenced INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(|error| {
+                    sqlite_persist_error("migrate SQLite fenced-state schema", error)
+                })?;
+            connection
+                .execute(
+                    "UPDATE omega_state SET fenced = 1 WHERE fencing_epoch > 0",
+                    [],
+                )
+                .map_err(|error| {
+                    sqlite_persist_error("restore SQLite fenced-state markers", error)
+                })?;
         }
 
         Ok(Self {
@@ -1243,16 +1303,16 @@ impl StateStore for SqliteStateStore {
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| sqlite_persist_error("begin SQLite snapshot transaction", error))?;
-        let current_epoch: i64 = transaction
+        let current_fenced: i64 = transaction
             .query_row(
-                "SELECT fencing_epoch FROM omega_state WHERE singleton_id = 1",
+                "SELECT fenced FROM omega_state WHERE singleton_id = 1",
                 [],
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|error| sqlite_persist_error("read SQLite fencing state", error))?
+            .map_err(|error| sqlite_persist_error("read SQLite fenced-state marker", error))?
             .unwrap_or(0);
-        if current_epoch > 0 {
+        if current_fenced != 0 {
             return Err(OmegaError::Persist(
                 "unconditional save is disabled for a fenced SQLite store".to_string(),
             ));
@@ -1271,6 +1331,10 @@ impl StateStore for SqliteStateStore {
         transaction
             .commit()
             .map_err(|error| sqlite_persist_error("commit SQLite snapshot transaction", error))
+    }
+
+    fn supports_fenced_persistence(&self) -> bool {
+        true
     }
 
     fn save_snapshot_fenced(
@@ -1325,7 +1389,7 @@ impl StateStore for SqliteStateStore {
             }
             transaction
                 .execute(
-                    "UPDATE omega_state SET schema_version = ?1, updated_at = ?2, payload = ?3, fencing_epoch = ?4 WHERE singleton_id = 1 AND fencing_epoch <= ?4",
+                    "UPDATE omega_state SET schema_version = ?1, updated_at = ?2, payload = ?3, fencing_epoch = ?4, fenced = 1 WHERE singleton_id = 1 AND fencing_epoch <= ?4",
                     rusqlite::params![i64::from(CURRENT_SCHEMA_VERSION), updated_at, payload, fencing_epoch as i64],
                 )
                 .map_err(|error| sqlite_persist_error("write SQLite fenced snapshot", error))?;
@@ -1337,7 +1401,7 @@ impl StateStore for SqliteStateStore {
             }
             transaction
                 .execute(
-                    "INSERT INTO omega_state (singleton_id, schema_version, updated_at, payload, fencing_epoch) VALUES (1, ?1, ?2, ?3, ?4)",
+                    "INSERT INTO omega_state (singleton_id, schema_version, updated_at, payload, fencing_epoch, fenced) VALUES (1, ?1, ?2, ?3, ?4, 1)",
                     rusqlite::params![i64::from(CURRENT_SCHEMA_VERSION), updated_at, payload, fencing_epoch as i64],
                 )
                 .map_err(|error| sqlite_persist_error("insert SQLite fenced snapshot", error))?;
@@ -1358,6 +1422,41 @@ mod tests {
     use super::*;
     use crate::types::RuleEffect;
     use std::env::temp_dir;
+
+    #[derive(Default)]
+    struct SnapshotOnlyStore(MemoryStateStore);
+
+    impl StateStore for SnapshotOnlyStore {
+        fn load_snapshot(&self) -> Result<Option<KernelSnapshot>> {
+            self.0.load_snapshot()
+        }
+
+        fn save_snapshot(&self, snapshot: &KernelSnapshot) -> Result<()> {
+            self.0.save_snapshot(snapshot)
+        }
+    }
+
+    #[test]
+    fn fenced_persistence_capability_is_explicit_for_all_builtin_adapters() {
+        assert!(!SnapshotOnlyStore::default().supports_fenced_persistence());
+        assert!(
+            FileStateStore::new(temp_dir().join("capability.json")).supports_fenced_persistence()
+        );
+        assert!(MemoryStateStore::new().supports_fenced_persistence());
+
+        #[cfg(feature = "sqlite")]
+        assert!(SqliteStateStore::open_in_memory()
+            .expect("open in-memory SQLite store")
+            .supports_fenced_persistence());
+
+        #[cfg(feature = "async")]
+        {
+            let fenced = AsyncStateStoreAdapter::new(MemoryStateStore::new());
+            let unfenced = AsyncStateStoreAdapter::new(SnapshotOnlyStore::default());
+            assert!(fenced.supports_fenced_persistence());
+            assert!(!unfenced.supports_fenced_persistence());
+        }
+    }
 
     #[test]
     fn new_snapshots_enable_l2_but_not_l1_self_modification() {
@@ -1953,6 +2052,32 @@ mod tests {
         );
         let _ = store.save_snapshot_fenced(&KernelSnapshot::default(), 0, 8);
         panic!("kill child failpoint unexpectedly returned");
+    }
+
+    #[test]
+    fn memory_state_store_rejects_unconditional_save_after_fenced_epoch_zero() {
+        let store = MemoryStateStore::new();
+        let fenced = KernelSnapshot {
+            total_steps: 41,
+            ..KernelSnapshot::default()
+        };
+        store
+            .save_snapshot_fenced(&fenced, 0, 0)
+            .expect("fenced epoch zero snapshot should be stored");
+
+        let ordinary = KernelSnapshot {
+            total_steps: 99,
+            ..KernelSnapshot::default()
+        };
+        assert!(store.save_snapshot(&ordinary).is_err());
+        assert_eq!(
+            store
+                .load_snapshot()
+                .expect("load fenced state")
+                .expect("fenced state remains")
+                .total_steps,
+            41
+        );
     }
 
     #[test]

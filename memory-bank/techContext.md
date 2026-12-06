@@ -18,6 +18,8 @@ The default features are `std`, `cli`, `ureq`, and `toml`. `gui` enables eframe/
 
 The crate also exports standalone body-channel, goal, planning, reactor, LLM-proposal, entropy-watchdog, critic, and hybrid-world-model utilities. Most are independent integration surfaces rather than components of the default `Kernel` loop; see `src/lib.rs` re-exports.
 
+`src/persist.rs` exposes synchronous and asynchronous fenced-persistence capability declarations. Both trait defaults are `false`; built-in File, Memory, SQLite, and async adapter implementations explicitly advertise support. HA attachment through `ScopedAdaptiveGuard::try_with_lease` validates all registered stores before consulting lease state; initial bounds for HA scopes require a verified lease and are persisted only after installing its fencing epoch. Each HA commit revalidates the active lease and matching epoch, including public mutators on the mutable guard returned by `register`; stale direct calls fail closed and do not reacquire leadership. The source-compatible `with_lease` entry point records a sticky error and fails closed on later writes when validation fails.
+
 ## On-disk artifacts
 
 The default state file is `.omega/state.json`. Audit and trajectory files are placed beside it as `audit.jsonl` and `trajectory.jsonl`; checkpoint snapshots are stored under a sibling `checkpoints/` directory. The state schema is `CURRENT_SCHEMA_VERSION = 6` and includes total steps, biases, constraints, CAS metrics, `RuleEffect`, cases, strategies, active modules, patch history, L1 state, the resident L2 controller, bounded Meta-Cache, online Dayan residual, validated pending/applied policy snapshots, UCB explanations, and a per-instance case-replay cursor.

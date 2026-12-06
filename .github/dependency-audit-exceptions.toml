@@ -1,0 +1,10 @@
+# Dependency audit exceptions are intentionally empty at this baseline.
+# If an advisory must be temporarily ignored, add one record here and mirror
+# its ID in deny.toml and/or .cargo/audit.toml. CI rejects missing metadata,
+# unused entries, malformed dates, and expired exceptions.
+#
+# [[exception]]
+# id = "RUSTSEC-YYYY-NNNN"
+# owner = "team-or-person"
+# reason = "Specific, bounded reason the dependency cannot yet be upgraded"
+# expires = "YYYY-MM-DD"

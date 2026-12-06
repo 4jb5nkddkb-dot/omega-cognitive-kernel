@@ -6,25 +6,26 @@
 
 ### PH-000 Baseline verification
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** 固定默认/all-features/MSRV/SQLite/Python/no-std/WASM 基线。
-- **产物：** CI artifact 或报告，记录 toolchain、命令、commit 和结果。
+- **产物：** [PH-000 基线验证报告](./reports/PH-000-baseline-2026-12-06.md)，记录 toolchain、命令、commit 和结果。
 - **验收：** clean checkout 可重复执行；失败能区分环境问题和产品回归。
 
 ### PH-001 HA capability guard
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** 防止无 fenced capability 的自定义 StateStore 接入 HA session。
-- **候选实现：** `FencedStateStore` trait、capability object 或 HA-only constructor。
+- **实现：** store traits 默认关闭 capability；内置适配器显式声明；提供规范 `try_with_lease`，并让旧 `with_lease` fail-closed 且保持签名兼容；每次 HA fenced commit（包括可变 guard 直接调用）都复核 active lease 与 epoch。
 - **验收：** 无 fenced capability 的 store 在构造阶段失败；官方 File/Memory/SQLite/Async adapter 通过；普通单实例 API 不回归。
 
 ## P1 — 外部 lease transport
 
 ### PH-010 LeaseTransportConfig
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** etcd/Consul transport timeout、TLS、auth、retry、endpoint validation。
 - **验收：** 所有请求有 global/connect timeout；TLS 证书错误和 auth 错误 fail-closed；重试有上限；敏感 token 不进入日志。
+- **实现：** 共享 transport 配置、HTTPS-only auth/custom TLS、CA/mTLS 支持、严格 endpoint 校验、有限安全重试与脱敏 Debug；PR 等待 review 与 CI。
 
 ### PH-011 Consul real integration
 
@@ -62,7 +63,7 @@
 
 ### PH-022 Async fenced persistence parity
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** AsyncStateStore 与同步 store 的错误、revision、epoch 语义。
 - **验收：** async adapter、custom async implementation 和 Tokio blocking pool 均有 parity tests；阻塞操作不会在 async worker 上直接执行。
 
@@ -90,7 +91,7 @@
 
 ### PH-040 Dependency audit PR gate
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** cargo-deny advisories/bans/licenses/sources 与 cargo-audit。
 - **验收：** PR 检查失败会阻断合并；exception 有 owner、原因和到期日期；不会在脚本中隐藏失败。
 

@@ -136,6 +136,32 @@ fn in_memory_store_completes_kernel_save_and_reopen_cycle() {
 }
 
 #[test]
+fn sqlite_rejects_unconditional_save_after_fenced_epoch_zero() {
+    let store = SqliteStateStore::open_in_memory().expect("open in-memory SQLite store");
+    let fenced = KernelSnapshot {
+        total_steps: 41,
+        ..KernelSnapshot::default()
+    };
+    store
+        .save_snapshot_fenced(&fenced, 0, 0)
+        .expect("fenced epoch zero snapshot should be stored");
+
+    let ordinary = KernelSnapshot {
+        total_steps: 99,
+        ..KernelSnapshot::default()
+    };
+    assert!(store.save_snapshot(&ordinary).is_err());
+    assert_eq!(
+        store
+            .load_snapshot()
+            .expect("load fenced state")
+            .expect("fenced state remains")
+            .total_steps,
+        41
+    );
+}
+
+#[test]
 fn corrupted_payload_and_invalid_schema_versions_fail_closed() {
     let (directory, path) = test_database_path("invalid-state");
     let store = open_store(&path);
