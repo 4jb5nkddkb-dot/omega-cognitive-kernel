@@ -1,16 +1,33 @@
-#构建产物，体积大且没有参考价值
+# Build outputs, wheels, and virtualenvs (huge, zero coding value)
 target/
+bindings/python/target/
+bindings/python/wheelhouse/
+dist/
+build/
+.venv/
+__pycache__/
+.pytest_cache/
+*.whl
+*.tar.gz
 
-#git 内部数据
+# Git internal metadata
 .git/
 
-#不要整个.omega/ 一刀切，只忽略确定没有用的子目录
+# Runtime caches, SQLite WAL files, and scratch logs
 .omega/cache/
 .omega/tmp/
-
-
-#只忽略大体积的数据文件，保留小的样例或配置
-data/*.jsonl
-
-#运行时日志
 *.log
+*.db
+*.db-wal
+*.db-shm
+
+# Large lockfiles (auto-managed by cargo update, huge token/index footprint)
+Cargo.lock
+bindings/python/Cargo.lock
+
+# Large archived datasets & historical release logs (not needed for daily coding)
+reports/data/
+data/*.jsonl
+*.csv
+docs/releases/
+CHANGELOG.md
