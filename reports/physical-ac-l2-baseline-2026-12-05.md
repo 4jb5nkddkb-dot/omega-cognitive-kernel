@@ -32,3 +32,9 @@ Prior stationary synthetic benchmarks showed no consistent gain from L2 modulati
 ## 4. Phase 2 (Pending Real Active Hardware Run)
 
 Phase 2 will append overnight real-hardware `Active` mode telemetry (bounded setpoint modulation within `[19.0 °C, 23.5 °C]`, `min_cmd_interval = 180 s`, silent `prompt_tone = False`) to validate the simulated Before vs. After gain directly on the physical AC unit.
+
+## 5. Independence, Scope & Safety Notice
+
+- **No Manufacturer Affiliation:** This is an independent third-party open-source evaluation and is not affiliated with, sponsored by, or endorsed by Midea or any appliance manufacturer. All product and brand names are trademarks of their respective owners.
+- **Single-Unit Empirical Scope:** All figures reflect measurements taken on a single residential unit in one room under the stated operating conditions (`ECO` enabled during baseline) and do not constitute general claims about other models or installations.
+- **AS-IS & Hardware Safety:** Scripts and datasets are provided under the repository's MIT License on an "AS-IS" basis. Users controlling personal hardware do so at their own risk; keep default `Shadow` mode and hard safety bounds (`ParameterBound`, minimum dwell time) enabled when testing, never expose mains wiring, and note that any physical hardware modification may affect manufacturer warranty.

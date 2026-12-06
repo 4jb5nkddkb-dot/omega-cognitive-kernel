@@ -33,3 +33,13 @@ bindings/python/wheelhouse/
 # Editor backups
 *.bak
 .cloudbase/
+
+# Local smart-AC credentials, state directories, and raw scratch telemetry
+ac_keys.txt
+midea-devices.json
+midea-local.json
+ac_telemetry.csv
+ac_active_telemetry.csv
+ac_active_*.csv
+omega-ac-state/
+omega-ac-active-state/
