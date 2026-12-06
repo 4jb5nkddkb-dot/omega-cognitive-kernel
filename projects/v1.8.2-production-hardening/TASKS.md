@@ -88,7 +88,7 @@
 
 ### PH-040 Dependency audit PR gate
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** cargo-deny advisories/bans/licenses/sources 与 cargo-audit。
 - **验收：** PR 检查失败会阻断合并；exception 有 owner、原因和到期日期；不会在脚本中隐藏失败。
 
