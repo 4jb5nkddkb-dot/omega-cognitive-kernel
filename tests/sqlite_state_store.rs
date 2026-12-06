@@ -214,6 +214,183 @@ fn corrupted_payload_and_invalid_schema_versions_fail_closed() {
 }
 
 #[test]
+fn corrupted_fenced_sqlite_payload_fails_closed_without_overwrite() {
+    let (directory, path) = test_database_path("corrupt-fenced-state");
+    let store = open_store(&path);
+    let committed = KernelSnapshot {
+        total_steps: 41,
+        ..KernelSnapshot::default()
+    };
+    store
+        .save_snapshot_fenced(&committed, 0, 7)
+        .expect("write initial fenced snapshot");
+
+    let connection = open_connection(&path);
+    let corrupted_payload = "{not valid json";
+    connection
+        .execute(
+            "UPDATE omega_state SET payload = ?1 WHERE singleton_id = 1",
+            [corrupted_payload],
+        )
+        .expect("corrupt fenced snapshot payload");
+
+    assert!(
+        store.load_snapshot().is_err(),
+        "corrupt fenced payload must not be treated as an empty or default snapshot"
+    );
+    let replacement = KernelSnapshot {
+        total_steps: 99,
+        ..KernelSnapshot::default()
+    };
+    assert!(
+        store.save_snapshot_fenced(&replacement, 0, 8).is_err(),
+        "fenced writes must reject a corrupt existing snapshot"
+    );
+    assert!(
+        store.save_snapshot(&replacement).is_err(),
+        "ordinary writes must not bypass a corrupt fenced row"
+    );
+
+    let (persisted_payload, persisted_epoch): (String, i64) = connection
+        .query_row(
+            "SELECT payload, fencing_epoch FROM omega_state WHERE singleton_id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read unchanged fenced row");
+    assert_eq!(persisted_payload, corrupted_payload);
+    assert_eq!(persisted_epoch, 7);
+
+    drop(connection);
+    drop(store);
+    let reopened = open_store(&path);
+    assert!(
+        reopened.load_snapshot().is_err(),
+        "reopening must not repair or hide the corrupt fenced snapshot"
+    );
+    drop(reopened);
+    fs::remove_dir_all(&directory).expect("remove temporary test directory");
+}
+
+#[test]
+fn fenced_sqlite_write_failure_rolls_back_last_committed_row() {
+    let (directory, path) = test_database_path("fenced-write-failure");
+    let store = open_store(&path);
+    let initial = KernelSnapshot {
+        total_steps: 41,
+        ..KernelSnapshot::default()
+    };
+    store
+        .save_snapshot_fenced(&initial, 0, 7)
+        .expect("write initial fenced SQLite snapshot");
+
+    let connection = open_connection(&path);
+    let initial_row: (String, i64) = connection
+        .query_row(
+            "SELECT payload, fencing_epoch FROM omega_state WHERE singleton_id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read initial fenced row");
+    connection
+        .execute_batch(
+            "CREATE TRIGGER reject_fenced_state_update
+             BEFORE UPDATE ON omega_state
+             BEGIN
+                 SELECT RAISE(ABORT, 'forced fenced write failure');
+             END;",
+        )
+        .expect("install deterministic fenced-write failure trigger");
+    drop(connection);
+
+    let replacement = KernelSnapshot {
+        total_steps: 99,
+        ..KernelSnapshot::default()
+    };
+    let error = store
+        .save_snapshot_fenced(&replacement, 0, 8)
+        .expect_err("trigger must reject the fenced update");
+    assert!(
+        error.to_string().contains("write SQLite fenced snapshot"),
+        "{error}"
+    );
+
+    let loaded = store
+        .load_snapshot()
+        .expect("load should retain the previous committed row")
+        .expect("previous snapshot remains present");
+    assert_eq!(loaded.total_steps, 41);
+    let connection = open_connection(&path);
+    let persisted_row: (String, i64) = connection
+        .query_row(
+            "SELECT payload, fencing_epoch FROM omega_state WHERE singleton_id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read fenced row after rejected update");
+    assert_eq!(persisted_row, initial_row);
+
+    drop(connection);
+    drop(store);
+    fs::remove_dir_all(&directory).expect("remove temporary test directory");
+}
+
+#[test]
+fn fenced_sqlite_busy_begin_preserves_last_committed_row() {
+    let (directory, path) = test_database_path("fenced-busy-begin");
+    let store = SqliteStateStore::open_with_busy_timeout(&path, Duration::from_millis(100))
+        .expect("open SQLite store with short busy timeout");
+    let initial = KernelSnapshot {
+        total_steps: 41,
+        ..KernelSnapshot::default()
+    };
+    store
+        .save_snapshot_fenced(&initial, 0, 7)
+        .expect("write initial fenced SQLite snapshot");
+
+    let blocker = open_connection(&path);
+    blocker
+        .execute_batch("BEGIN IMMEDIATE;")
+        .expect("hold SQLite writer lock");
+    let replacement = KernelSnapshot {
+        total_steps: 99,
+        ..KernelSnapshot::default()
+    };
+    let error = store
+        .save_snapshot_fenced(&replacement, 0, 8)
+        .expect_err("busy writer lock must reject fenced transaction begin");
+    assert!(
+        error
+            .to_string()
+            .contains("begin SQLite fenced transaction"),
+        "{error}"
+    );
+    blocker
+        .execute_batch("ROLLBACK;")
+        .expect("release SQLite writer lock");
+    drop(blocker);
+
+    let loaded = store
+        .load_snapshot()
+        .expect("load should retain the previous committed row")
+        .expect("previous snapshot remains present");
+    assert_eq!(loaded.total_steps, 41);
+    let connection = open_connection(&path);
+    let persisted_epoch: i64 = connection
+        .query_row(
+            "SELECT fencing_epoch FROM omega_state WHERE singleton_id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("read fencing epoch after busy failure");
+    assert_eq!(persisted_epoch, 7);
+
+    drop(connection);
+    drop(store);
+    fs::remove_dir_all(&directory).expect("remove temporary test directory");
+}
+
+#[test]
 fn concurrent_sessions_replace_whole_snapshots_with_barrier_synchronization() {
     const SESSION_COUNT: usize = 8;
 

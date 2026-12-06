@@ -419,10 +419,27 @@ impl KernelSnapshot {
                 .map_err(|e| OmegaError::Persist(format!("state atomic replace: {e}")))?;
             Ok(())
         })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temp_path);
+        Self::finish_temp_write(result, &temp_path, |path| fs::remove_file(path))
+    }
+
+    fn finish_temp_write(
+        result: Result<()>,
+        temp_path: &Path,
+        remove_file: impl FnOnce(&Path) -> std::io::Result<()>,
+    ) -> Result<()> {
+        match result {
+            Ok(()) => Ok(()),
+            Err(write_error) => match remove_file(temp_path) {
+                Ok(()) => Err(write_error),
+                Err(cleanup_error) if cleanup_error.kind() == std::io::ErrorKind::NotFound => {
+                    Err(write_error)
+                }
+                Err(cleanup_error) => Err(OmegaError::Persist(format!(
+                    "{write_error}; temporary state cleanup failed for {}: {cleanup_error}",
+                    temp_path.display()
+                ))),
+            },
         }
-        result
     }
 
     /// Loads from.
@@ -694,21 +711,66 @@ struct FencedFileSnapshot {
     snapshot: KernelSnapshot,
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FencedSaveFailpoint {
+    PartialWrite,
+    StorageFull,
+    Flush,
+    Sync,
+    Rename,
+    ParentSync,
+    KillAfterPartialWrite,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone)]
+struct FencedSaveTestControl {
+    failpoint: FencedSaveFailpoint,
+    ready_marker: Option<PathBuf>,
+}
+
 /// Local filesystem implementation of [`StateStore`] backed by [`KernelSnapshot::save_to`].
 #[derive(Debug, Clone)]
 pub struct FileStateStore {
     path: PathBuf,
+    #[cfg(test)]
+    test_control: Option<FencedSaveTestControl>,
 }
 
 impl FileStateStore {
     /// Creates a file-backed store that reads and writes snapshots at `path`.
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            #[cfg(test)]
+            test_control: None,
+        }
     }
 
     /// Returns the path used for the persisted snapshot.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    #[cfg(test)]
+    fn with_test_failure(
+        path: impl Into<PathBuf>,
+        failpoint: FencedSaveFailpoint,
+        ready_marker: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            path: path.into(),
+            test_control: Some(FencedSaveTestControl {
+                failpoint,
+                ready_marker,
+            }),
+        }
+    }
+
+    #[cfg(test)]
+    fn test_failure_is(&self, failpoint: FencedSaveFailpoint) -> bool {
+        self.test_control.as_ref().map(|control| control.failpoint) == Some(failpoint)
     }
 }
 
@@ -793,12 +855,74 @@ impl StateStore for FileStateStore {
                 .map_err(|error| {
                     OmegaError::Persist(format!("fenced state temp create: {error}"))
                 })?;
+            use std::io::Write;
+            #[cfg(test)]
+            match self.test_control.as_ref().map(|control| control.failpoint) {
+                Some(FencedSaveFailpoint::PartialWrite) => {
+                    file.write_all(b"{").map_err(|error| {
+                        OmegaError::Persist(format!("injected partial write setup: {error}"))
+                    })?;
+                    return Err(OmegaError::Persist(String::from(
+                        "injected fenced state partial write failure",
+                    )));
+                }
+                Some(FencedSaveFailpoint::StorageFull) => {
+                    file.write_all(b"{").map_err(|error| {
+                        OmegaError::Persist(format!("injected disk-full setup: {error}"))
+                    })?;
+                    let error =
+                        std::io::Error::new(std::io::ErrorKind::StorageFull, "injected ENOSPC");
+                    return Err(OmegaError::Persist(format!("fenced state write: {error}")));
+                }
+                Some(FencedSaveFailpoint::KillAfterPartialWrite) => {
+                    file.write_all(b"{").map_err(|error| {
+                        OmegaError::Persist(format!("injected kill setup write: {error}"))
+                    })?;
+                    file.flush().map_err(|error| {
+                        OmegaError::Persist(format!("injected kill setup flush: {error}"))
+                    })?;
+                    let marker = self
+                        .test_control
+                        .as_ref()
+                        .and_then(|control| control.ready_marker.as_ref())
+                        .ok_or_else(|| {
+                            OmegaError::Persist(String::from(
+                                "kill failpoint requires a child-ready marker",
+                            ))
+                        })?;
+                    fs::write(marker, b"ready").map_err(|error| {
+                        OmegaError::Persist(format!("write kill-ready marker: {error}"))
+                    })?;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                }
+                _ => {}
+            }
             serde_json::to_writer(&mut file, &envelope)
                 .map_err(|error| OmegaError::Persist(format!("fenced state serialize: {error}")))?;
-            use std::io::Write;
+            #[cfg(test)]
+            if self.test_failure_is(FencedSaveFailpoint::Flush) {
+                return Err(OmegaError::Persist(String::from(
+                    "injected fenced state flush failure",
+                )));
+            }
             file.flush()
-                .and_then(|()| file.sync_all())
+                .map_err(|error| OmegaError::Persist(format!("fenced state flush: {error}")))?;
+            #[cfg(test)]
+            if self.test_failure_is(FencedSaveFailpoint::Sync) {
+                return Err(OmegaError::Persist(String::from(
+                    "injected fenced state file sync failure",
+                )));
+            }
+            file.sync_all()
                 .map_err(|error| OmegaError::Persist(format!("fenced state sync: {error}")))?;
+            #[cfg(test)]
+            if self.test_failure_is(FencedSaveFailpoint::Rename) {
+                return Err(OmegaError::Persist(String::from(
+                    "injected fenced state rename failure",
+                )));
+            }
             fs::rename(&temp, &fenced_path).map_err(|error| {
                 OmegaError::Persist(format!("fenced state atomic replace: {error}"))
             })?;
@@ -806,16 +930,19 @@ impl StateStore for FileStateStore {
                 let dir = fs::File::open(parent).map_err(|error| {
                     OmegaError::Persist(format!("fenced state directory open: {error}"))
                 })?;
+                #[cfg(test)]
+                if self.test_failure_is(FencedSaveFailpoint::ParentSync) {
+                    return Err(OmegaError::Persist(String::from(
+                        "injected fenced state parent-sync failure",
+                    )));
+                }
                 dir.sync_all().map_err(|error| {
                     OmegaError::Persist(format!("fenced state directory sync: {error}"))
                 })?;
             }
             Ok(())
         })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temp);
-        }
-        result
+        KernelSnapshot::finish_temp_write(result, &temp, |path| fs::remove_file(path))
     }
 }
 
@@ -1390,6 +1517,93 @@ mod tests {
     }
 
     #[test]
+    fn temp_file_cleanup_failure_is_reported_with_primary_write_error() {
+        let error = KernelSnapshot::finish_temp_write(
+            Err(OmegaError::Persist(String::from("injected write failure"))),
+            Path::new("state.tmp"),
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "injected cleanup failure",
+                ))
+            },
+        )
+        .expect_err("cleanup failure must be surfaced");
+        let message = error.to_string();
+        assert!(message.contains("injected write failure"), "{message}");
+        assert!(message.contains("injected cleanup failure"), "{message}");
+    }
+
+    #[test]
+    #[cfg(feature = "sqlite")]
+    fn sqlite_full_page_limit_preserves_last_committed_fenced_row() {
+        let directory = temp_dir().join(format!("omega-sqlite-full-{}", crate::new_uuid()));
+        fs::create_dir_all(&directory).expect("create temporary SQLite directory");
+        let path = directory.join("state.sqlite");
+        let store =
+            SqliteStateStore::open_with_busy_timeout(&path, std::time::Duration::from_secs(1))
+                .expect("open SQLite state store");
+        let initial = KernelSnapshot {
+            total_steps: 41,
+            ..KernelSnapshot::default()
+        };
+        store
+            .save_snapshot_fenced(&initial, 0, 7)
+            .expect("write initial fenced SQLite snapshot");
+
+        let connection = store
+            .connection
+            .lock()
+            .expect("lock SQLite connection for page limit");
+        let page_count: i64 = connection
+            .query_row("PRAGMA page_count", [], |row| row.get(0))
+            .expect("read current SQLite page count");
+        connection
+            .execute_batch(&format!("PRAGMA max_page_count = {page_count};"))
+            .expect("set isolated database page limit");
+        let max_page_count: i64 = connection
+            .query_row("PRAGMA max_page_count", [], |row| row.get(0))
+            .expect("read configured SQLite page limit");
+        assert_eq!(max_page_count, page_count);
+        drop(connection);
+
+        let mut replacement = KernelSnapshot {
+            total_steps: 99,
+            ..KernelSnapshot::default()
+        };
+        replacement
+            .active_modules
+            .insert(String::from("large"), "x".repeat(16 * 1024));
+        let error = store
+            .save_snapshot_fenced(&replacement, 0, 8)
+            .expect_err("page limit must reject the larger fenced update");
+        assert!(
+            error.to_string().to_ascii_lowercase().contains("full"),
+            "{error}"
+        );
+
+        let loaded = store
+            .load_snapshot()
+            .expect("load should retain the previous committed row")
+            .expect("previous snapshot remains present");
+        assert_eq!(loaded.total_steps, 41);
+        let persisted_epoch: i64 = store
+            .connection
+            .lock()
+            .expect("lock SQLite connection to read fencing epoch")
+            .query_row(
+                "SELECT fencing_epoch FROM omega_state WHERE singleton_id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read fencing epoch after SQLITE_FULL");
+        assert_eq!(persisted_epoch, 7);
+
+        drop(store);
+        fs::remove_dir_all(&directory).expect("remove temporary SQLite directory");
+    }
+
+    #[test]
     #[cfg(unix)]
     fn failed_atomic_replace_preserves_previous_state() {
         let dir = temp_dir().join(format!("omega-atomic-{}", crate::new_uuid()));
@@ -1639,6 +1853,205 @@ mod tests {
         let ext = loaded.external_loop.expect("external loop state");
         assert_eq!(ext.last_external_step_id, Some(7));
         assert_eq!(ext.current_params.expect("params")["temperature"], 0.55);
+    }
+
+    #[test]
+    fn corrupted_fenced_file_envelope_fails_closed_without_legacy_fallback() {
+        let dir = temp_dir().join(format!("omega-corrupt-fenced-{}", crate::new_uuid()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("state.json");
+        let fenced_path = PathBuf::from(format!("{}.fenced", path.display()));
+        let legacy_snapshot = KernelSnapshot {
+            total_steps: 11,
+            ..KernelSnapshot::default()
+        };
+        legacy_snapshot
+            .save_to(&path)
+            .expect("write legacy snapshot");
+        let corrupt_envelope = b"{not valid json";
+        fs::write(&fenced_path, corrupt_envelope).expect("write corrupt fenced envelope");
+
+        let store = FileStateStore::new(path.clone());
+        let load_error = store
+            .load_snapshot()
+            .expect_err("corrupt fenced envelope must not fall back to legacy state");
+        assert!(
+            load_error.to_string().contains("invalid fenced state"),
+            "{load_error}"
+        );
+
+        let ordinary_save_error = store
+            .save_snapshot(&KernelSnapshot::default())
+            .expect_err("ordinary save must not bypass damaged fenced state");
+        assert!(
+            ordinary_save_error
+                .to_string()
+                .contains("unconditional save is disabled"),
+            "{ordinary_save_error}"
+        );
+
+        let save_error = store
+            .save_snapshot_fenced(&KernelSnapshot::default(), 0, 1)
+            .expect_err("fenced writes must reject corrupt persisted envelopes");
+        assert!(
+            save_error.to_string().contains("invalid fenced state"),
+            "{save_error}"
+        );
+        assert_eq!(
+            fs::read(&fenced_path).expect("read envelope"),
+            corrupt_envelope
+        );
+        assert_eq!(
+            KernelSnapshot::load_from(&path)
+                .expect("legacy snapshot remains intact")
+                .total_steps,
+            11
+        );
+
+        fs::remove_dir_all(&dir).expect("remove temp dir");
+    }
+
+    #[test]
+    fn fenced_file_commit_fault_matrix_preserves_a_valid_snapshot() {
+        let cases = [
+            (
+                FencedSaveFailpoint::PartialWrite,
+                "partial write failure",
+                7,
+                41,
+            ),
+            (FencedSaveFailpoint::StorageFull, "injected ENOSPC", 7, 41),
+            (FencedSaveFailpoint::Flush, "flush failure", 7, 41),
+            (FencedSaveFailpoint::Sync, "file sync failure", 7, 41),
+            (FencedSaveFailpoint::Rename, "rename failure", 7, 41),
+            (
+                FencedSaveFailpoint::ParentSync,
+                "parent-sync failure",
+                8,
+                99,
+            ),
+        ];
+
+        for (failpoint, error_marker, expected_epoch, expected_steps) in cases {
+            let dir = temp_dir().join(format!("omega-fenced-fault-{}", crate::new_uuid()));
+            fs::create_dir_all(&dir).expect("create temp dir");
+            let path = dir.join("state.json");
+            let fenced_path = PathBuf::from(format!("{}.fenced", path.display()));
+            let initial = KernelSnapshot {
+                total_steps: 41,
+                ..KernelSnapshot::default()
+            };
+            FileStateStore::new(path.clone())
+                .save_snapshot_fenced(&initial, 0, 7)
+                .expect("write initial fenced snapshot");
+
+            let replacement = KernelSnapshot {
+                total_steps: 99,
+                ..KernelSnapshot::default()
+            };
+            let store = FileStateStore::with_test_failure(path, failpoint, None);
+            let error = store
+                .save_snapshot_fenced(&replacement, 0, 8)
+                .expect_err("injected fenced commit failure must be returned");
+            assert!(
+                error.to_string().contains(error_marker),
+                "failpoint {failpoint:?}: {error}"
+            );
+
+            let persisted: FencedFileSnapshot = serde_json::from_slice(
+                &fs::read(&fenced_path).expect("read last committed fenced snapshot"),
+            )
+            .expect("last committed envelope remains valid");
+            assert_eq!(persisted.fencing_epoch, expected_epoch, "{failpoint:?}");
+            assert_eq!(
+                persisted.snapshot.total_steps, expected_steps,
+                "{failpoint:?}"
+            );
+            assert!(
+                fs::read_dir(&dir)
+                    .expect("list state directory")
+                    .filter_map(std::result::Result::ok)
+                    .all(|entry| !entry.file_name().to_string_lossy().ends_with(".tmp")),
+                "temporary file should be removed after {failpoint:?}"
+            );
+            fs::remove_dir_all(&dir).expect("remove temp dir");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fenced_file_kill_during_partial_temp_write_preserves_last_commit() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        let dir = temp_dir().join(format!("omega-fenced-kill-{}", crate::new_uuid()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("state.json");
+        let fenced_path = PathBuf::from(format!("{}.fenced", path.display()));
+        let marker = dir.join("child-ready");
+        let initial = KernelSnapshot {
+            total_steps: 41,
+            ..KernelSnapshot::default()
+        };
+        FileStateStore::new(path.clone())
+            .save_snapshot_fenced(&initial, 0, 7)
+            .expect("write initial fenced snapshot");
+
+        let executable = std::env::current_exe().expect("locate unit-test executable");
+        let mut child = Command::new(executable)
+            .arg("--exact")
+            .arg("persist::tests::fenced_file_kill_child")
+            .arg("--nocapture")
+            .env("OMEGA_PH021_KILL_CHILD_PATH", &path)
+            .env("OMEGA_PH021_KILL_CHILD_MARKER", &marker)
+            .spawn()
+            .expect("spawn isolated persistence test child");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if marker.exists() {
+                break;
+            }
+            if let Some(status) = child.try_wait().expect("poll child test") {
+                panic!("child exited before reaching partial write: {status}");
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("child did not reach partial-write kill point before timeout");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        child.kill().expect("SIGKILL isolated test child");
+        let status = child.wait().expect("wait for killed child");
+        assert_eq!(status.signal(), Some(9), "child must terminate by SIGKILL");
+
+        let persisted: FencedFileSnapshot = serde_json::from_slice(
+            &fs::read(&fenced_path).expect("read last committed fenced snapshot"),
+        )
+        .expect("last committed envelope remains valid after child kill");
+        assert_eq!(persisted.fencing_epoch, 7);
+        assert_eq!(persisted.snapshot.total_steps, 41);
+        fs::remove_dir_all(&dir).expect("remove child test directory");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fenced_file_kill_child() {
+        let (Some(path), Some(marker)) = (
+            std::env::var_os("OMEGA_PH021_KILL_CHILD_PATH"),
+            std::env::var_os("OMEGA_PH021_KILL_CHILD_MARKER"),
+        ) else {
+            return;
+        };
+        let store = FileStateStore::with_test_failure(
+            PathBuf::from(path),
+            FencedSaveFailpoint::KillAfterPartialWrite,
+            Some(PathBuf::from(marker)),
+        );
+        let _ = store.save_snapshot_fenced(&KernelSnapshot::default(), 0, 8);
+        panic!("kill child failpoint unexpectedly returned");
     }
 
     #[test]
