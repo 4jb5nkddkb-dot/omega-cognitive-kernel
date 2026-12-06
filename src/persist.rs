@@ -1543,6 +1543,52 @@ mod tests {
     }
 
     #[test]
+    fn corrupted_fenced_file_envelope_fails_closed_without_legacy_fallback() {
+        let dir = temp_dir().join(format!("omega-corrupt-fenced-{}", crate::new_uuid()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("state.json");
+        let fenced_path = PathBuf::from(format!("{}.fenced", path.display()));
+        let legacy_snapshot = KernelSnapshot {
+            total_steps: 11,
+            ..KernelSnapshot::default()
+        };
+        legacy_snapshot
+            .save_to(&path)
+            .expect("write legacy snapshot");
+        let corrupt_envelope = b"{not valid json";
+        fs::write(&fenced_path, corrupt_envelope).expect("write corrupt fenced envelope");
+
+        let store = FileStateStore::new(path.clone());
+        let load_error = store
+            .load_snapshot()
+            .expect_err("corrupt fenced envelope must not fall back to legacy state");
+        assert!(
+            load_error.to_string().contains("invalid fenced state"),
+            "{load_error}"
+        );
+
+        let save_error = store
+            .save_snapshot_fenced(&KernelSnapshot::default(), 0, 1)
+            .expect_err("fenced writes must reject corrupt persisted envelopes");
+        assert!(
+            save_error.to_string().contains("invalid fenced state"),
+            "{save_error}"
+        );
+        assert_eq!(
+            fs::read(&fenced_path).expect("read envelope"),
+            corrupt_envelope
+        );
+        assert_eq!(
+            KernelSnapshot::load_from(&path)
+                .expect("legacy snapshot remains intact")
+                .total_steps,
+            11
+        );
+
+        fs::remove_dir_all(&dir).expect("remove temp dir");
+    }
+
+    #[test]
     fn file_state_store_round_trip() {
         let dir = std::env::temp_dir().join(format!(
             "omega-file-store-test-{}-{}",

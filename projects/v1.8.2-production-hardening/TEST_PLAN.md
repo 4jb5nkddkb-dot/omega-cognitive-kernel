@@ -28,6 +28,15 @@ PR smoke 只使用短、确定性的场景；重启、注入延迟、反复 lead
 
 每个故障场景都要断言四项结果：对外错误类别、最后有效 snapshot、当前 fencing epoch、是否允许继续作为 leader。测试结束必须清理临时目录、容器和待清理 lease，并在 cleanup 失败时使 job 失败。
 
+### PH-021 File/SQLite fenced corruption matrix
+
+| Store | Corruption fixture | Operations | Required result |
+| --- | --- | --- | --- |
+| File | 保留有效 legacy `.json` snapshot，同时把对应 `.fenced` envelope 写成不可解析 JSON | `load_snapshot()`、随后 `save_snapshot_fenced()` | 两者均返回持久化错误；不得回退到 legacy snapshot 或覆盖 envelope；损坏 envelope 字节与 legacy 文件保持不变 |
+| SQLite | 先写入 `fencing_epoch > 0` 的 fenced 行，再将该行 `payload` 改成不可解析 JSON | `load_snapshot()`、随后 `save_snapshot_fenced()`、重新打开后读取 | 读取和 fenced 写入均失败；payload 与 epoch 原样保留；重新打开仍报错，不得伪造默认状态或静默修复 |
+
+这些负向用例是每次 PR 的组件测试；fail-closed 路径不得通过普通保存、legacy 回退或重置 epoch 恢复成功。
+
 ## OTLP collector E2E
 
 使用最小 collector 配置接收 OTLP/gRPC，断言 resource 的 `service.name`、scope、metric 名称和类型。至少验证 `learning_updates_total` 为 Counter，headers/auth metadata 正确，force flush/shutdown 能发送已记录数据，collector 不可达时业务线程在限定时间内返回。

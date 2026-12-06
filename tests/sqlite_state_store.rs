@@ -188,6 +188,61 @@ fn corrupted_payload_and_invalid_schema_versions_fail_closed() {
 }
 
 #[test]
+fn corrupted_fenced_sqlite_payload_fails_closed_without_overwrite() {
+    let (directory, path) = test_database_path("corrupt-fenced-state");
+    let store = open_store(&path);
+    let committed = KernelSnapshot {
+        total_steps: 41,
+        ..KernelSnapshot::default()
+    };
+    store
+        .save_snapshot_fenced(&committed, 0, 7)
+        .expect("write initial fenced snapshot");
+
+    let connection = open_connection(&path);
+    let corrupted_payload = "{not valid json";
+    connection
+        .execute(
+            "UPDATE omega_state SET payload = ?1 WHERE singleton_id = 1",
+            [corrupted_payload],
+        )
+        .expect("corrupt fenced snapshot payload");
+
+    assert!(
+        store.load_snapshot().is_err(),
+        "corrupt fenced payload must not be treated as an empty or default snapshot"
+    );
+    let replacement = KernelSnapshot {
+        total_steps: 99,
+        ..KernelSnapshot::default()
+    };
+    assert!(
+        store.save_snapshot_fenced(&replacement, 0, 8).is_err(),
+        "fenced writes must reject a corrupt existing snapshot"
+    );
+
+    let (persisted_payload, persisted_epoch): (String, i64) = connection
+        .query_row(
+            "SELECT payload, fencing_epoch FROM omega_state WHERE singleton_id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read unchanged fenced row");
+    assert_eq!(persisted_payload, corrupted_payload);
+    assert_eq!(persisted_epoch, 7);
+
+    drop(connection);
+    drop(store);
+    let reopened = open_store(&path);
+    assert!(
+        reopened.load_snapshot().is_err(),
+        "reopening must not repair or hide the corrupt fenced snapshot"
+    );
+    drop(reopened);
+    fs::remove_dir_all(&directory).expect("remove temporary test directory");
+}
+
+#[test]
 fn concurrent_sessions_replace_whole_snapshots_with_barrier_synchronization() {
     const SESSION_COUNT: usize = 8;
 

@@ -54,9 +54,9 @@
 
 ### PH-021 Fenced snapshot crash matrix
 
-- **状态：** Planned
-- **范围：** File/SQLite fenced commit 的写入中断和损坏恢复。
-- **验收：** write/flush/sync/rename/parent-sync/kill/disk-full 场景均保留最后一个有效 snapshot；损坏 envelope fail-closed。
+- **状态：** In progress
+- **范围：** File/SQLite fenced commit 的写入中断和损坏恢复；覆盖损坏 `.fenced` envelope 与已 fenced SQLite 行的 payload 损坏。
+- **验收：** write/flush/sync/rename/parent-sync/kill/disk-full 场景保留最后一个有效 snapshot；File 读取或 fenced 写入遇到损坏 `.fenced` envelope 时拒绝并且不回退到旧普通 snapshot；SQLite 已 fenced 行 payload 损坏时读取和后续 fenced 写入均拒绝且不改写该行。
 
 ### PH-022 Async fenced persistence parity
 
