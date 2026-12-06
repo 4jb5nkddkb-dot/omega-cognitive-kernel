@@ -7,6 +7,8 @@ plant calibrated to the measured room thermal dynamics:
   2. Omega L0 Only (alpha-beta filter + AttributionTracker sensor-fault rejection)
   3. Omega L0 + L2 (Smith Predictor early cutoff + signed CUSUM + 2-param RLS)
 
+Independent third-party evaluation (unaffiliated with Midea; MIT AS-IS).
+
 Usage:
     python3 examples/python/ac_l2_thermal_eval.py
 """
