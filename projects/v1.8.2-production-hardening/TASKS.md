@@ -22,9 +22,10 @@
 
 ### PH-010 LeaseTransportConfig
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** etcd/Consul transport timeout、TLS、auth、retry、endpoint validation。
 - **验收：** 所有请求有 global/connect timeout；TLS 证书错误和 auth 错误 fail-closed；重试有上限；敏感 token 不进入日志。
+- **实现：** 共享 transport 配置、HTTPS-only auth/custom TLS、CA/mTLS 支持、严格 endpoint 校验、有限安全重试与脱敏 Debug；PR 等待 review 与 CI。
 
 ### PH-011 Consul real integration
 
