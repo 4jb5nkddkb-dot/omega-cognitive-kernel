@@ -6,9 +6,9 @@
 
 ### PH-000 Baseline verification
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** 固定默认/all-features/MSRV/SQLite/Python/no-std/WASM 基线。
-- **产物：** CI artifact 或报告，记录 toolchain、命令、commit 和结果。
+- **产物：** [PH-000 基线验证报告](./reports/PH-000-baseline-2026-12-06.md)，记录 toolchain、命令、commit 和结果。
 - **验收：** clean checkout 可重复执行；失败能区分环境问题和产品回归。
 
 ### PH-001 HA capability guard
