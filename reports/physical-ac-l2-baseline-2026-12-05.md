@@ -2,13 +2,13 @@
 
 - **Date:** 2026-12-05
 - **Kernel Version:** `v1.8.0`
-- **Raw Dataset:** [midea-window-ac-13h-baseline-2026-12-05.csv](data/midea-window-ac-13h-baseline-2026-12-05.csv)
+- **Raw Dataset:** [window-ac-13h-baseline-2026-12-05.csv](data/window-ac-13h-baseline-2026-12-05.csv)
 - **Dataset SHA-256:** `b2e223f37e41581e513ac2805dec0326b1af183497be530f241eac2371a8bcbf`
 - **Reproduce Command:** `python3 examples/python/ac_l2_thermal_eval.py`
 
 ## 1. Real Hardware Baseline (13.06 Hours, Shadow Mode)
 
-Collected from a residential Midea-platform V3 window air conditioner over local LAN (port `6444`, zero cloud runtime) using a 20-second keep-alive heartbeat and `omega-cognitive-kernel` in read-only `Shadow` mode:
+Collected from a residential window air conditioner over a local-network telemetry loop (zero cloud runtime) using a 20-second keep-alive heartbeat and `omega-cognitive-kernel` in read-only `Shadow` mode:
 
 - **Samples & Reliability:** `2,323` continuous readings across `13.06` hours (`2026-12-04 22:59:30` to `2026-12-05 12:03:04`), median interval `20.0 s`, max interval `26.0 s`, **0 Wi-Fi dropouts** (>2 min).
 - **Measured Stock ECO Oscillation:** `27` full compressor sawtooth cycles (median period `24.1 min`; `2.75 cycles/hr` overnight `01:00–05:00`, `2.00 cycles/hr` morning `08:00–11:30`).
@@ -29,6 +29,12 @@ Using a thermal plant calibrated to the measured room dynamics plus diurnal ambi
 
 Prior stationary synthetic benchmarks showed no consistent gain from L2 modulation over L0 because actions had immediate feedback and stationary dynamics. On a physical thermal loop with **evaporator-coil inertia lag** and **non-stationary diurnal drift**, L2's slow-timescale adaptation (signed CUSUM + 2-parameter RLS adjusting Smith Predictor shutoff lead) cuts residual temperature standard deviation by **58%** relative to L0-only (`0.38 °C -> 0.16 °C`) while maintaining **0** false triggers on sensor glitches.
 
-## 4. Phase 2 (Pending Real Active Hardware Run)
+## 4. Conclusion & Scope Boundary
 
-Phase 2 will append overnight real-hardware `Active` mode telemetry (bounded setpoint modulation within `[19.0 °C, 23.5 °C]`, `min_cmd_interval = 180 s`, silent `prompt_tone = False`) to validate the simulated Before vs. After gain directly on the physical AC unit.
+This residential thermal baseline accomplished its primary research goal: identifying the concrete boundary condition where slow-timescale L2 adaptation (Smith Predictor + signed CUSUM + online RLS) outperforms L0-only reactive control on systems with physical inertia and non-stationary drift. Hardware-specific appliance testing is concluded here to keep `omega-cognitive-kernel` strictly vendor-neutral and focused on core `no_std` control primitives.
+
+## 5. Independence, Scope & Safety Notice
+
+- **No Manufacturer Affiliation:** This is an independent third-party open-source evaluation and is not affiliated with, sponsored by, or endorsed by any appliance manufacturer. All product and brand names are trademarks of their respective owners.
+- **Single-Unit Empirical Scope:** All figures reflect measurements taken on a single residential unit in one room under the stated operating conditions (`ECO` enabled during baseline) and do not constitute general claims about other models or installations.
+- **AS-IS & Hardware Safety:** Scripts and datasets are provided under the repository's MIT License on an "AS-IS" basis. Users controlling personal hardware do so at their own risk; keep default `Shadow` mode and hard safety bounds (`ParameterBound`, minimum dwell time) enabled when testing, never expose mains wiring, and note that any physical hardware modification may affect manufacturer warranty.

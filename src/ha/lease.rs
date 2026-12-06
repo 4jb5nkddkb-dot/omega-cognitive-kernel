@@ -318,12 +318,486 @@ type LeaseHandleKey = (String, String, u64);
 #[cfg(feature = "ureq")]
 type LeaseHandleMap<T> = Arc<Mutex<BTreeMap<LeaseHandleKey, T>>>;
 
+#[cfg(feature = "ureq")]
+const MAX_LEASE_TRANSPORT_RETRIES: u8 = 5;
+
+#[cfg(feature = "ureq")]
+#[derive(Clone)]
+enum LeaseTransportAuth {
+    ConsulAclToken(String),
+    EtcdAuthorization(String),
+}
+
+#[cfg(feature = "ureq")]
+#[derive(Clone, Default)]
+struct LeaseTlsOptions {
+    root_certs: Option<ureq::tls::RootCerts>,
+    client_cert: Option<ureq::tls::ClientCert>,
+}
+
+/// Shared timeout, TLS, authentication, and bounded retry policy for etcd/Consul HTTP backends.
+///
+/// Tokens are sent only in backend-specific HTTP headers over HTTPS. Debug output intentionally
+/// redacts authentication and TLS material. The default policy uses a 2-second connect timeout,
+/// a 5-second per-request global timeout, and at most two retries for explicitly safe requests.
+#[cfg(feature = "ureq")]
+#[cfg_attr(docsrs, doc(cfg(feature = "ureq")))]
+#[derive(Clone)]
+pub struct LeaseTransportConfig {
+    connect_timeout: Duration,
+    global_timeout: Duration,
+    max_retries: u8,
+    retry_backoff: Duration,
+    auth: Option<LeaseTransportAuth>,
+    tls: LeaseTlsOptions,
+}
+
+#[cfg(feature = "ureq")]
+impl Default for LeaseTransportConfig {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(2),
+            global_timeout: Duration::from_secs(5),
+            max_retries: 2,
+            retry_backoff: Duration::from_millis(25),
+            auth: None,
+            tls: LeaseTlsOptions::default(),
+        }
+    }
+}
+
+#[cfg(feature = "ureq")]
+impl fmt::Debug for LeaseTransportConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LeaseTransportConfig")
+            .field("connect_timeout", &self.connect_timeout)
+            .field("global_timeout", &self.global_timeout)
+            .field("max_retries", &self.max_retries)
+            .field("retry_backoff", &self.retry_backoff)
+            .field("auth_configured", &self.auth.is_some())
+            .field(
+                "tls_configured",
+                &(self.tls.root_certs.is_some() || self.tls.client_cert.is_some()),
+            )
+            .finish()
+    }
+}
+
+#[cfg(feature = "ureq")]
+impl LeaseTransportConfig {
+    /// Sets connect and per-request global timeouts. Both must be non-zero and connect must not
+    /// exceed the global timeout.
+    pub fn with_timeouts(
+        mut self,
+        connect_timeout: Duration,
+        global_timeout: Duration,
+    ) -> Result<Self, LeaseError> {
+        if connect_timeout.is_zero()
+            || global_timeout.is_zero()
+            || connect_timeout > global_timeout
+            || self.retry_backoff > global_timeout
+        {
+            return Err(LeaseError::InvalidConfig(
+                "transport timeouts must be non-zero, connect <= global, and backoff <= global"
+                    .to_string(),
+            ));
+        }
+        self.connect_timeout = connect_timeout;
+        self.global_timeout = global_timeout;
+        Ok(self)
+    }
+
+    /// Sets the maximum number of retries for explicitly idempotent/read-only requests.
+    pub fn with_max_retries(mut self, max_retries: u8) -> Result<Self, LeaseError> {
+        if max_retries > MAX_LEASE_TRANSPORT_RETRIES {
+            return Err(LeaseError::InvalidConfig(format!(
+                "transport retries must be <= {MAX_LEASE_TRANSPORT_RETRIES}"
+            )));
+        }
+        self.max_retries = max_retries;
+        Ok(self)
+    }
+
+    /// Sets the fixed delay between eligible retries; the delay cannot exceed the global timeout.
+    pub fn with_retry_backoff(mut self, retry_backoff: Duration) -> Result<Self, LeaseError> {
+        if retry_backoff > self.global_timeout {
+            return Err(LeaseError::InvalidConfig(
+                "transport retry backoff must not exceed the global timeout".to_string(),
+            ));
+        }
+        self.retry_backoff = retry_backoff;
+        Ok(self)
+    }
+
+    /// Adds a Consul ACL token. Backends reject this configuration for non-HTTPS endpoints.
+    pub fn with_consul_acl_token(mut self, token: impl Into<String>) -> Result<Self, LeaseError> {
+        self.set_auth(LeaseTransportAuth::ConsulAclToken(token.into()))?;
+        Ok(self)
+    }
+
+    /// Adds an etcd `Authorization` header value. Backends reject this configuration for
+    /// non-HTTPS endpoints.
+    pub fn with_etcd_authorization(
+        mut self,
+        authorization: impl Into<String>,
+    ) -> Result<Self, LeaseError> {
+        self.set_auth(LeaseTransportAuth::EtcdAuthorization(authorization.into()))?;
+        Ok(self)
+    }
+
+    /// Adds PEM-encoded trust roots. The provided roots replace, rather than silently supplement,
+    /// the built-in WebPKI roots.
+    pub fn with_ca_certificates_pem(mut self, pem: &[u8]) -> Result<Self, LeaseError> {
+        let mut certificates = Vec::new();
+        for item in ureq::tls::parse_pem(pem) {
+            let item = item.map_err(|_| {
+                LeaseError::InvalidConfig("invalid TLS CA certificate PEM".to_string())
+            })?;
+            if let ureq::tls::PemItem::Certificate(certificate) = item {
+                certificates.push(certificate);
+            }
+        }
+        if certificates.is_empty() {
+            return Err(LeaseError::InvalidConfig(
+                "TLS CA PEM must contain at least one certificate".to_string(),
+            ));
+        }
+        self.tls.root_certs = Some(ureq::tls::RootCerts::new_with_certs(&certificates));
+        Ok(self)
+    }
+
+    /// Adds a PEM-encoded client certificate chain and unencrypted private key for mTLS.
+    pub fn with_client_identity_pem(
+        mut self,
+        certificate_chain_pem: &[u8],
+        private_key_pem: &[u8],
+    ) -> Result<Self, LeaseError> {
+        let mut certificates = Vec::new();
+        for item in ureq::tls::parse_pem(certificate_chain_pem) {
+            let item = item.map_err(|_| {
+                LeaseError::InvalidConfig("invalid TLS client certificate PEM".to_string())
+            })?;
+            if let ureq::tls::PemItem::Certificate(certificate) = item {
+                certificates.push(certificate);
+            }
+        }
+        if certificates.is_empty() {
+            return Err(LeaseError::InvalidConfig(
+                "TLS client certificate PEM must contain a certificate".to_string(),
+            ));
+        }
+        let private_key = ureq::tls::PrivateKey::from_pem(private_key_pem).map_err(|_| {
+            LeaseError::InvalidConfig("invalid TLS client private key PEM".to_string())
+        })?;
+        use rustls::pki_types::pem::PemObject;
+        let rustls_certificates = certificates
+            .iter()
+            .map(|certificate| {
+                rustls::pki_types::CertificateDer::from(certificate.der()).into_owned()
+            })
+            .collect();
+        let rustls_private_key = rustls::pki_types::PrivateKeyDer::from_pem_slice(private_key_pem)
+            .map_err(|_| {
+                LeaseError::InvalidConfig("invalid TLS client private key PEM".to_string())
+            })?;
+        rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_protocol_versions(rustls::ALL_VERSIONS)
+        .map_err(|_| LeaseError::InvalidConfig("unsupported TLS client identity".to_string()))?
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_client_auth_cert(rustls_certificates, rustls_private_key)
+        .map_err(|_| {
+            LeaseError::InvalidConfig(
+                "TLS client certificate and private key do not match or use unsupported algorithms"
+                    .to_string(),
+            )
+        })?;
+        self.tls.client_cert = Some(ureq::tls::ClientCert::new_with_certs(
+            &certificates,
+            private_key,
+        ));
+        Ok(self)
+    }
+
+    fn set_auth(&mut self, auth: LeaseTransportAuth) -> Result<(), LeaseError> {
+        if self.auth.is_some() {
+            return Err(LeaseError::InvalidConfig(
+                "only one lease transport auth method may be configured".to_string(),
+            ));
+        }
+        let value = match &auth {
+            LeaseTransportAuth::ConsulAclToken(value)
+            | LeaseTransportAuth::EtcdAuthorization(value) => value,
+        };
+        if value.is_empty() || !value.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) {
+            return Err(LeaseError::InvalidConfig(
+                "lease transport auth value must be non-empty printable ASCII".to_string(),
+            ));
+        }
+        self.auth = Some(auth);
+        Ok(())
+    }
+}
+
+#[cfg(feature = "ureq")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeaseBackendKind {
+    Etcd,
+    Consul,
+}
+
+#[cfg(feature = "ureq")]
+struct LeaseHttpResponse {
+    status: u16,
+    body: String,
+}
+
+#[cfg(feature = "ureq")]
+impl LeaseHttpResponse {
+    fn require_success(self, service: &str) -> Result<String, LeaseError> {
+        if !(200..300).contains(&self.status) {
+            return Err(LeaseError::Backend(format!(
+                "{service} returned HTTP status {}",
+                self.status
+            )));
+        }
+        Ok(self.body)
+    }
+}
+
+#[cfg(feature = "ureq")]
+#[derive(Clone)]
+struct LeaseTransport {
+    endpoint: String,
+    kind: LeaseBackendKind,
+    config: LeaseTransportConfig,
+    agent: ureq::Agent,
+}
+
+#[cfg(feature = "ureq")]
+impl fmt::Debug for LeaseTransport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LeaseTransport")
+            .field("endpoint", &self.endpoint)
+            .field("auth_configured", &self.config.auth.is_some())
+            .field(
+                "tls_configured",
+                &(self.config.tls.root_certs.is_some() || self.config.tls.client_cert.is_some()),
+            )
+            .field("connect_timeout", &self.config.connect_timeout)
+            .field("global_timeout", &self.config.global_timeout)
+            .field("max_retries", &self.config.max_retries)
+            .finish()
+    }
+}
+
+#[cfg(feature = "ureq")]
+impl LeaseTransport {
+    fn new(
+        endpoint: impl Into<String>,
+        config: LeaseTransportConfig,
+        kind: LeaseBackendKind,
+    ) -> Result<Self, LeaseError> {
+        let (endpoint, is_https) = validate_lease_endpoint(&endpoint.into())?;
+        if !is_https
+            && (config.auth.is_some()
+                || config.tls.root_certs.is_some()
+                || config.tls.client_cert.is_some())
+        {
+            return Err(LeaseError::InvalidConfig(
+                "lease transport auth and custom TLS require an HTTPS endpoint".to_string(),
+            ));
+        }
+        match (&config.auth, kind) {
+            (Some(LeaseTransportAuth::ConsulAclToken(_)), LeaseBackendKind::Etcd)
+            | (Some(LeaseTransportAuth::EtcdAuthorization(_)), LeaseBackendKind::Consul) => {
+                return Err(LeaseError::InvalidConfig(
+                    "lease transport auth method does not match backend".to_string(),
+                ));
+            }
+            _ => {}
+        }
+
+        let mut tls_builder = ureq::tls::TlsConfig::builder()
+            .disable_verification(false)
+            .use_sni(true);
+        if let Some(root_certs) = &config.tls.root_certs {
+            tls_builder = tls_builder.root_certs(root_certs.clone());
+        }
+        if let Some(client_cert) = &config.tls.client_cert {
+            tls_builder = tls_builder.client_cert(Some(client_cert.clone()));
+        }
+        let http_config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .https_only(is_https)
+            .max_redirects(0)
+            .proxy(None)
+            .timeout_connect(Some(config.connect_timeout))
+            .timeout_global(Some(config.global_timeout))
+            .tls_config(tls_builder.build())
+            .build();
+
+        Ok(Self {
+            endpoint,
+            kind,
+            config,
+            agent: ureq::Agent::new_with_config(http_config),
+        })
+    }
+
+    fn auth_header(&self) -> Option<(&'static str, &str)> {
+        match &self.config.auth {
+            Some(LeaseTransportAuth::ConsulAclToken(token)) => {
+                Some(("X-Consul-Token", token.as_str()))
+            }
+            Some(LeaseTransportAuth::EtcdAuthorization(value)) => {
+                Some(("Authorization", value.as_str()))
+            }
+            None => None,
+        }
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+        content_type: Option<&str>,
+        retry_safe: bool,
+    ) -> Result<LeaseHttpResponse, LeaseError> {
+        let url = format!("{}{}", self.endpoint, path);
+        let retries = if retry_safe {
+            self.config.max_retries
+        } else {
+            0
+        };
+        for attempt in 0..=retries {
+            let mut request = ureq::http::Request::builder().method(method).uri(&url);
+            if let Some((name, value)) = self.auth_header() {
+                request = request.header(name, value);
+            }
+            if let Some(content_type) = content_type {
+                request = request.header("Content-Type", content_type);
+            }
+            let request = request.body(body.unwrap_or("")).map_err(|_| {
+                LeaseError::Backend("failed to build lease transport request".to_string())
+            })?;
+            let result = self.agent.run(request);
+            match result {
+                Ok(mut response) => {
+                    let status = response.status().as_u16();
+                    let body = response.body_mut().read_to_string().map_err(|_| {
+                        LeaseError::Backend(format!(
+                            "{} response body read failed",
+                            self.service_name()
+                        ))
+                    })?;
+                    if retry_safe && retryable_status(status) && attempt < retries {
+                        std::thread::sleep(self.config.retry_backoff);
+                        continue;
+                    }
+                    return Ok(LeaseHttpResponse { status, body });
+                }
+                Err(error) => {
+                    if retry_safe && retryable_transport_error(&error) && attempt < retries {
+                        std::thread::sleep(self.config.retry_backoff);
+                        continue;
+                    }
+                    return Err(LeaseError::Backend(format!(
+                        "{} transport request failed ({})",
+                        self.service_name(),
+                        safe_transport_error_class(&error)
+                    )));
+                }
+            }
+        }
+        Err(LeaseError::Backend(format!(
+            "{} transport retry budget exhausted",
+            self.service_name()
+        )))
+    }
+
+    fn service_name(&self) -> &'static str {
+        match self.kind {
+            LeaseBackendKind::Etcd => "etcd",
+            LeaseBackendKind::Consul => "Consul",
+        }
+    }
+}
+
+#[cfg(feature = "ureq")]
+fn validate_lease_endpoint(endpoint: &str) -> Result<(String, bool), LeaseError> {
+    let parsed = url::Url::parse(endpoint).map_err(|_| {
+        LeaseError::InvalidConfig(
+            "lease endpoint must be an absolute HTTP or HTTPS URL without userinfo, query, or fragment"
+            .to_string(),
+        )
+    })?;
+    let has_userinfo = endpoint
+        .split_once("://")
+        .and_then(|(_, remainder)| remainder.split(['/', '?', '#']).next())
+        .is_some_and(|authority| authority.contains('@'));
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || has_userinfo
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(LeaseError::InvalidConfig(
+            "lease endpoint must be an absolute HTTP or HTTPS URL without userinfo, query, or fragment"
+                .to_string(),
+        ));
+    }
+    let is_https = parsed.scheme() == "https";
+    Ok((parsed.as_str().trim_end_matches('/').to_string(), is_https))
+}
+
+#[cfg(feature = "ureq")]
+fn retryable_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+}
+
+#[cfg(feature = "ureq")]
+fn retryable_transport_error(error: &ureq::Error) -> bool {
+    match error {
+        // Rustls may surface a failed handshake as a generic I/O reset/EOF. Retry
+        // only connection-establishment errors whose kind excludes that ambiguity.
+        ureq::Error::Io(error) => matches!(
+            error.kind(),
+            std::io::ErrorKind::ConnectionRefused
+                | std::io::ErrorKind::NotConnected
+                | std::io::ErrorKind::AddrNotAvailable
+                | std::io::ErrorKind::NetworkDown
+                | std::io::ErrorKind::NetworkUnreachable
+                | std::io::ErrorKind::HostUnreachable
+                | std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::WouldBlock
+        ),
+        ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => true,
+        _ => false,
+    }
+}
+
+#[cfg(feature = "ureq")]
+fn safe_transport_error_class(error: &ureq::Error) -> &'static str {
+    match error {
+        ureq::Error::Timeout(_) => "timeout",
+        ureq::Error::Tls(_) => "TLS failure",
+        ureq::Error::Io(_) => "I/O failure",
+        ureq::Error::HostNotFound => "name resolution failure",
+        _ => "transport failure",
+    }
+}
+
 /// Minimal etcd v3 HTTP JSON gateway [`LeaseBackend`] (`/v3/lease/*` & `/v3/kv/*`).
 #[cfg(feature = "ureq")]
 #[cfg_attr(docsrs, doc(cfg(feature = "ureq")))]
 #[derive(Debug, Clone)]
 pub struct EtcdLeaseBackend {
-    endpoint: String,
+    transport: LeaseTransport,
     ttl: Duration,
     lease_ids: LeaseHandleMap<i64>,
 }
@@ -337,19 +811,22 @@ impl EtcdLeaseBackend {
 
     /// Creates an etcd backend with the configured lease TTL.
     pub fn new_with_ttl(endpoint: impl Into<String>, ttl: Duration) -> Result<Self, LeaseError> {
-        let endpoint = endpoint.into().trim_end_matches('/').to_string();
-        if endpoint.is_empty() {
-            return Err(LeaseError::InvalidConfig(
-                "etcd endpoint must not be empty".to_string(),
-            ));
-        }
+        Self::new_with_transport(endpoint, ttl, LeaseTransportConfig::default())
+    }
+
+    /// Creates an etcd backend with an explicit timeout, TLS, auth, and retry policy.
+    pub fn new_with_transport(
+        endpoint: impl Into<String>,
+        ttl: Duration,
+        transport_config: LeaseTransportConfig,
+    ) -> Result<Self, LeaseError> {
         if ttl.is_zero() {
             return Err(LeaseError::InvalidConfig(
                 "etcd lease TTL must be greater than zero".to_string(),
             ));
         }
         Ok(Self {
-            endpoint,
+            transport: LeaseTransport::new(endpoint, transport_config, LeaseBackendKind::Etcd)?,
             ttl,
             lease_ids: Arc::new(Mutex::new(BTreeMap::new())),
         })
@@ -359,18 +836,18 @@ impl EtcdLeaseBackend {
         &self,
         path: &str,
         body: &serde_json::Value,
+        retry_safe: bool,
     ) -> Result<serde_json::Value, LeaseError> {
-        let url = format!("{}{path}", self.endpoint);
         let payload = serde_json::to_string(body)
             .map_err(|e| LeaseError::Backend(format!("etcd JSON encode {path} failed: {e}")))?;
-        let mut resp = ureq::post(&url)
-            .header("Content-Type", "application/json")
-            .send(payload)
-            .map_err(|e| LeaseError::Backend(format!("etcd POST {path} failed: {e}")))?;
-        let text = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| LeaseError::Backend(format!("etcd response read {path} failed: {e}")))?;
+        let response = self.transport.request(
+            "POST",
+            path,
+            Some(&payload),
+            Some("application/json"),
+            retry_safe,
+        )?;
+        let text = response.require_success("etcd")?;
         serde_json::from_str(&text)
             .map_err(|e| LeaseError::Backend(format!("etcd JSON decode {path} failed: {e}")))
     }
@@ -385,7 +862,11 @@ impl LeaseBackend for EtcdLeaseBackend {
         ttl: Duration,
     ) -> Result<Option<LeaseState>, LeaseError> {
         let ttl_secs = ttl.as_secs().max(1) as i64;
-        let grant = self.post_json("/v3/lease/grant", &serde_json::json!({ "TTL": ttl_secs }))?;
+        let grant = self.post_json(
+            "/v3/lease/grant",
+            &serde_json::json!({ "TTL": ttl_secs }),
+            false,
+        )?;
         let lease_id: i64 = grant
             .get("ID")
             .and_then(|v| {
@@ -413,6 +894,7 @@ impl LeaseBackend for EtcdLeaseBackend {
                     }
                 }]
             }),
+            false,
         )?;
 
         if !txn
@@ -423,6 +905,7 @@ impl LeaseBackend for EtcdLeaseBackend {
             let _ = self.post_json(
                 "/v3/lease/revoke",
                 &serde_json::json!({ "ID": lease_id.to_string() }),
+                true,
             );
             return Ok(None);
         }
@@ -442,6 +925,7 @@ impl LeaseBackend for EtcdLeaseBackend {
             let _ = self.post_json(
                 "/v3/lease/revoke",
                 &serde_json::json!({ "ID": lease_id.to_string() }),
+                true,
             );
             return Err(LeaseError::Backend(
                 "etcd transaction returned an invalid zero revision".to_string(),
@@ -475,6 +959,7 @@ impl LeaseBackend for EtcdLeaseBackend {
         let resp = self.post_json(
             "/v3/lease/keepalive",
             &serde_json::json!({ "ID": lease_id.to_string() }),
+            true,
         )?;
         let new_ttl = resp
             .get("result")
@@ -511,6 +996,7 @@ impl LeaseBackend for EtcdLeaseBackend {
             let _ = self.post_json(
                 "/v3/lease/revoke",
                 &serde_json::json!({ "ID": lease_id.to_string() }),
+                true,
             )?;
         }
         Ok(())
@@ -520,6 +1006,7 @@ impl LeaseBackend for EtcdLeaseBackend {
         let resp = self.post_json(
             "/v3/kv/range",
             &serde_json::json!({ "key": encode_base64(key.as_bytes()) }),
+            true,
         )?;
         let Some(kv) = resp
             .get("kvs")
@@ -562,7 +1049,7 @@ impl LeaseBackend for EtcdLeaseBackend {
 #[cfg_attr(docsrs, doc(cfg(feature = "ureq")))]
 #[derive(Debug, Clone)]
 pub struct ConsulLeaseBackend {
-    endpoint: String,
+    transport: LeaseTransport,
     ttl: Duration,
     sessions: LeaseHandleMap<String>,
 }
@@ -576,19 +1063,22 @@ impl ConsulLeaseBackend {
 
     /// Creates a Consul backend with the configured lease TTL.
     pub fn new_with_ttl(endpoint: impl Into<String>, ttl: Duration) -> Result<Self, LeaseError> {
-        let endpoint = endpoint.into().trim_end_matches('/').to_string();
-        if endpoint.is_empty() {
-            return Err(LeaseError::InvalidConfig(
-                "Consul endpoint must not be empty".to_string(),
-            ));
-        }
+        Self::new_with_transport(endpoint, ttl, LeaseTransportConfig::default())
+    }
+
+    /// Creates a Consul backend with an explicit timeout, TLS, auth, and retry policy.
+    pub fn new_with_transport(
+        endpoint: impl Into<String>,
+        ttl: Duration,
+        transport_config: LeaseTransportConfig,
+    ) -> Result<Self, LeaseError> {
         if ttl.is_zero() {
             return Err(LeaseError::InvalidConfig(
                 "Consul lease TTL must be greater than zero".to_string(),
             ));
         }
         Ok(Self {
-            endpoint,
+            transport: LeaseTransport::new(endpoint, transport_config, LeaseBackendKind::Consul)?,
             ttl,
             sessions: Arc::new(Mutex::new(BTreeMap::new())),
         })
@@ -604,7 +1094,6 @@ impl LeaseBackend for ConsulLeaseBackend {
         ttl: Duration,
     ) -> Result<Option<LeaseState>, LeaseError> {
         let ttl_str = format!("{}s", ttl.as_secs().max(10));
-        let create_url = format!("{}/v1/session/create", self.endpoint);
         let create_payload = serde_json::to_string(&serde_json::json!({
             "Name": format!("omega-lease-{holder_id}"),
             "TTL": ttl_str,
@@ -612,14 +1101,16 @@ impl LeaseBackend for ConsulLeaseBackend {
             "LockDelay": "0s"
         }))
         .map_err(|e| LeaseError::Backend(format!("Consul session JSON encode failed: {e}")))?;
-        let mut create_resp = ureq::put(&create_url)
-            .header("Content-Type", "application/json")
-            .send(create_payload)
-            .map_err(|e| LeaseError::Backend(format!("Consul session create failed: {e}")))?;
-        let create_text = create_resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| LeaseError::Backend(format!("Consul session read failed: {e}")))?;
+        let create_text = self
+            .transport
+            .request(
+                "PUT",
+                "/v1/session/create",
+                Some(&create_payload),
+                Some("application/json"),
+                false,
+            )?
+            .require_success("Consul")?;
         let create_json: serde_json::Value = serde_json::from_str(&create_text)
             .map_err(|e| LeaseError::Backend(format!("Consul session JSON decode failed: {e}")))?;
         let session_id = create_json
@@ -629,20 +1120,19 @@ impl LeaseBackend for ConsulLeaseBackend {
             .to_string();
 
         let encoded_key = encode_consul_path(key);
-        let acq_url = format!("{}/v1/kv/{encoded_key}?acquire={session_id}", self.endpoint);
-        let mut acq_resp = ureq::put(&acq_url)
-            .send(holder_id)
-            .map_err(|e| LeaseError::Backend(format!("Consul KV acquire failed: {e}")))?;
-        let acq_text = acq_resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| LeaseError::Backend(format!("Consul KV acquire read failed: {e}")))?;
+        let acq_path = format!("/v1/kv/{encoded_key}?acquire={session_id}");
+        let acq_text = self
+            .transport
+            .request("PUT", &acq_path, Some(holder_id), None, true)?
+            .require_success("Consul")?;
         let acquired: bool = serde_json::from_str(acq_text.trim())
             .map_err(|e| LeaseError::Backend(format!("Consul KV acquire decode failed: {e}")))?;
 
         if !acquired {
-            let destroy_url = format!("{}/v1/session/destroy/{session_id}", self.endpoint);
-            let _ = ureq::put(&destroy_url).send_empty();
+            let destroy_path = format!("/v1/session/destroy/{session_id}");
+            let _ = self
+                .transport
+                .request("PUT", &destroy_path, None, None, true);
             return Ok(None);
         }
 
@@ -652,23 +1142,29 @@ impl LeaseBackend for ConsulLeaseBackend {
         // restart or whenever another Consul KV write advances the index.
         let current = self.current(key)?;
         let Some(current) = current else {
-            let destroy_url = format!("{}/v1/session/destroy/{session_id}", self.endpoint);
-            let _ = ureq::put(&destroy_url).send_empty();
+            let destroy_path = format!("/v1/session/destroy/{session_id}");
+            let _ = self
+                .transport
+                .request("PUT", &destroy_path, None, None, true);
             return Err(LeaseError::Backend(
                 "Consul acquired a lease but the KV fencing index could not be read".to_string(),
             ));
         };
         if current.holder_id != holder_id {
-            let destroy_url = format!("{}/v1/session/destroy/{session_id}", self.endpoint);
-            let _ = ureq::put(&destroy_url).send_empty();
+            let destroy_path = format!("/v1/session/destroy/{session_id}");
+            let _ = self
+                .transport
+                .request("PUT", &destroy_path, None, None, true);
             return Err(LeaseError::Backend(
                 "Consul KV lease holder changed during acquisition".to_string(),
             ));
         }
         let epoch = current.epoch;
         if epoch == 0 {
-            let destroy_url = format!("{}/v1/session/destroy/{session_id}", self.endpoint);
-            let _ = ureq::put(&destroy_url).send_empty();
+            let destroy_path = format!("/v1/session/destroy/{session_id}");
+            let _ = self
+                .transport
+                .request("PUT", &destroy_path, None, None, true);
             return Err(LeaseError::Backend(
                 "Consul KV lease is missing a fencing ModifyIndex".to_string(),
             ));
@@ -697,23 +1193,25 @@ impl LeaseBackend for ConsulLeaseBackend {
         let Some(session_id) = session_id else {
             return Ok(None);
         };
-        let url = format!("{}/v1/session/renew/{session_id}", self.endpoint);
-        match ureq::put(&url).send_empty() {
-            Ok(_) => {
-                let Some(active) = self.current(key)? else {
-                    return Ok(None);
-                };
-                if active.holder_id != holder_id || active.epoch != epoch {
-                    return Ok(None);
-                }
-                Ok(Some(LeaseState {
-                    holder_id: holder_id.to_string(),
-                    epoch,
-                    expires_at_ms: system_now_ms().saturating_add(ttl.as_millis() as u64),
-                }))
-            }
-            Err(_) => Ok(None),
+        let renew_path = format!("/v1/session/renew/{session_id}");
+        let response = self
+            .transport
+            .request("PUT", &renew_path, None, None, true)?;
+        if response.status == 404 {
+            return Ok(None);
         }
+        response.require_success("Consul")?;
+        let Some(active) = self.current(key)? else {
+            return Ok(None);
+        };
+        if active.holder_id != holder_id || active.epoch != epoch {
+            return Ok(None);
+        }
+        Ok(Some(LeaseState {
+            holder_id: holder_id.to_string(),
+            epoch,
+            expires_at_ms: system_now_ms().saturating_add(ttl.as_millis() as u64),
+        }))
     }
 
     fn release(&self, key: &str, holder_id: &str, epoch: u64) -> Result<(), LeaseError> {
@@ -724,30 +1222,26 @@ impl LeaseBackend for ConsulLeaseBackend {
             .and_then(|mut m| m.remove(&(key.to_string(), holder_id.to_string(), epoch)));
         if let Some(session_id) = session_id {
             let encoded_key = encode_consul_path(key);
-            let rel_url = format!("{}/v1/kv/{encoded_key}?release={session_id}", self.endpoint);
-            let _ = ureq::put(&rel_url).send_empty();
-            let destroy_url = format!("{}/v1/session/destroy/{session_id}", self.endpoint);
-            let _ = ureq::put(&destroy_url).send_empty();
+            let release_path = format!("/v1/kv/{encoded_key}?release={session_id}");
+            let _ = self
+                .transport
+                .request("PUT", &release_path, None, None, true);
+            let destroy_path = format!("/v1/session/destroy/{session_id}");
+            let _ = self
+                .transport
+                .request("PUT", &destroy_path, None, None, true);
         }
         Ok(())
     }
 
     fn current(&self, key: &str) -> Result<Option<LeaseState>, LeaseError> {
         let encoded_key = encode_consul_path(key);
-        let url = format!("{}/v1/kv/{encoded_key}", self.endpoint);
-        let mut resp = match ureq::get(&url).call() {
-            Ok(r) => r,
-            Err(ureq::Error::StatusCode(404)) => return Ok(None),
-            Err(error) => {
-                return Err(LeaseError::Backend(format!(
-                    "Consul KV read failed: {error}"
-                )))
-            }
-        };
-        let arr_text = resp
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| LeaseError::Backend(format!("Consul KV read failed: {e}")))?;
+        let path = format!("/v1/kv/{encoded_key}");
+        let response = self.transport.request("GET", &path, None, None, true)?;
+        if response.status == 404 {
+            return Ok(None);
+        }
+        let arr_text = response.require_success("Consul")?;
         parse_consul_current_entry(&arr_text, self.ttl)
     }
 }
@@ -1057,18 +1551,30 @@ impl LeaseManager {
     /// Returns `true` if this node currently holds an unexpired leader lease verified
     /// against the coordination backend.
     pub fn is_leader(&self) -> bool {
-        let Ok(cfg) = self.config() else {
-            return false;
-        };
         let Ok(Some(local)) = self.local_lease() else {
             return false;
         };
-        if local.expires_at_ms <= self.backend.now_ms() {
+        self.is_active_lease(&local, local.epoch)
+    }
+
+    /// Returns whether `expected_epoch` is the locally cached, backend-verified active lease.
+    pub(crate) fn is_leader_at_epoch(&self, expected_epoch: u64) -> bool {
+        let Ok(Some(local)) = self.local_lease() else {
+            return false;
+        };
+        self.is_active_lease(&local, expected_epoch)
+    }
+
+    fn is_active_lease(&self, local: &LeaseState, expected_epoch: u64) -> bool {
+        let Ok(cfg) = self.config() else {
+            return false;
+        };
+        if local.epoch != expected_epoch || local.expires_at_ms <= self.backend.now_ms() {
             return false;
         }
         matches!(
             self.backend.current(&cfg.lease_key),
-            Ok(Some(active)) if active.holder_id == cfg.holder_id && active.epoch == local.epoch
+            Ok(Some(active)) if active.holder_id == cfg.holder_id && active.epoch == expected_epoch
         )
     }
 
@@ -1150,6 +1656,8 @@ mod tests {
             .expect("node-a becomes leader");
         assert_eq!(lease_a.epoch, 1);
         assert!(mgr_a.is_leader());
+        assert!(mgr_a.is_leader_at_epoch(lease_a.epoch));
+        assert!(!mgr_a.is_leader_at_epoch(lease_a.epoch + 1));
 
         assert!(mgr_b.try_acquire().expect("acquire b").is_none());
         assert!(!mgr_b.is_leader());
@@ -1168,6 +1676,8 @@ mod tests {
             .expect("node-b acquires expired lease");
         assert_eq!(lease_b.epoch, 2);
         assert!(mgr_b.is_leader());
+        assert!(mgr_b.is_leader_at_epoch(lease_b.epoch));
+        assert!(!mgr_a.is_leader_at_epoch(lease_a.epoch));
         assert!(mgr_a.renew().is_err());
     }
 
@@ -1185,5 +1695,501 @@ mod tests {
         assert_eq!(updated.ttl, Duration::from_secs(30));
         assert_eq!(updated.renew_interval, Duration::from_secs(5));
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn transport_endpoints_reject_unsupported_schemes_and_credentials() {
+        assert!(EtcdLeaseBackend::new("ftp://127.0.0.1:2379").is_err());
+        assert!(ConsulLeaseBackend::new("http://user:secret@127.0.0.1:8500").is_err());
+        assert!(ConsulLeaseBackend::new("http://@127.0.0.1:8500").is_err());
+        assert!(ConsulLeaseBackend::new("http://127.0.0.1:8500?token=secret").is_err());
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn transport_config_redacts_auth_and_rejects_auth_over_http() {
+        let token = "consul-secret-do-not-print";
+        let config = LeaseTransportConfig::default()
+            .with_consul_acl_token(token)
+            .expect("valid token");
+        let backend = ConsulLeaseBackend::new_with_transport(
+            "https://127.0.0.1:8500",
+            DEFAULT_LEASE_TTL,
+            config.clone(),
+        )
+        .expect("HTTPS endpoint with Consul token");
+
+        assert_eq!(
+            backend.transport.auth_header(),
+            Some(("X-Consul-Token", token))
+        );
+        assert!(!format!("{config:?}").contains(token));
+        assert!(!format!("{backend:?}").contains(token));
+
+        assert!(ConsulLeaseBackend::new_with_transport(
+            "http://127.0.0.1:8500",
+            DEFAULT_LEASE_TTL,
+            config,
+        )
+        .is_err());
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn client_identity_rejects_mismatched_certificate_and_private_key() {
+        const MISMATCHED_KEY_PEM: &[u8] = br#"-----BEGIN PRIVATE KEY-----
+MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQDFth8uDKVMeicq
+jxzA8z/2pJzLG09eh0TcnNpMY9GLZPw7IjHbGg7e5YB6WnWBlrvwV8tWr0I4wJ5k
+RB56VpmmtFzfXHctU3SA8AKgmsrWUkAzKS+Zyk65lIdCiQsUUgbOTATcgJJRhar3
+Nh18m6BzzKLXQylNmELQzu/DjfIKtS6EIdaiqqP0Sc9JKuYlMu9ptAZP0aVkUhYe
+0TrVszOxxGiGHbX4Ap52q90APc4M7BnYLvjaBb3llgJdIVNjG3TgldFMJ3iSLRw6
+O8nFOM/ihDtWNnhwiJUiY6F+7Z8PoQP3HIQ25qjBfxNMHoAawFw6GS92hFSnrf3M
+6NV9k74rAgMBAAECggEABOK8v4MRfKPSHvOdZsk8DejAdSZuHixij78Sh+u5jGPI
+9d8g80SgFHMAa0Wb/MFQUJ6iyDgZf1SHNXwXcrd8IYn4d46N5WFYEi2cKwLYO1aZ
+/omogvjkXCKm+wZu7ygdwfBP+HD27KvMb0J3lRI1c1cduQsQVLoMAKP0edUio5AO
+ciPZSDIwEja/UlwiFHLiePe7uY0E/+iDPdS8k4/b1desxdK6pWk185HC/pN82eGj
+xB7/XLsEGZivIbofQW5MeIwEj8MyHyx2DsL8/PcYauF5YWbrO5wS5K7/a4q4nZS4
+7A8K0mJ837RgrnghW30Gp4Rd1nOYY8cR40xhU4gRaQKBgQD5X8o6EtdeRVwu6BH6
+mIvRlFWMBYa7ufTaN3eDDFtvjjgJi368e3SOETlWH43ycsLPOcG9AhC1tHLynPVY
+HEKsp88/BYMSdYV/WQYNmbIsB8qMPauI1mbise6xyPqzEDZvspspB6djE1g6aAwd
+igi6eGWQ3KxrXGmi7tp6ZVEIowKBgQDK9u228/g4GsNWEVs90FBYvTr1s190Tq38
+YgTY2w6sZWJiYLx1ygiXve9Q15m9MZjeN9/W9Odiq9YLLjrX3CN8xB6FqjATORhI
+Wq6fK7/10bt15JF5hETeL1kFH5lE8gF1twkAinxTo63cJ9YHQlTQOTOumFowXj4B
+f2gfMumk2QKBgEWQjS9KFj48Bw0mu+02JLrgMEURPZact0swcexixBcIi2VOPpqB
+re/7qgz2XHinvuRj7kG1k8e8gNxhIKflqkvTvCKOfRPnKMhvoxqkJ2nU+pHImlNf
+y++tRzLdJ+JPwX/DSTlW40DmIpSYddi/qtOpxlt007xXWTiUfOnr3YEVAoGAfru1
+L1ojkhTUB/gKewyKPv7Zw/XfEqbWaRNjZ21ROkCMMFWrF/mxZ97Hgjk93C8N/yPw
+dy6xFKGro4uYXpUs64kibeAY6Mfr67ID+4u772ionzK7y57Vyc7SzSov8CcU1kYW
+LupKO4em1iNht2KpxuMQ7GJhXnZaTWEayPBnh/ECgYB1lgGDmttIPcl1vcoJ7rZm
+4B9yXaORYojremCAOp2+dF7CxxghUTCHW2/pWt4pZe4Bvt16n9y/NqbNVudtJIg/
+DWnpmucgVh3t4iTO1MZ6d/8x7IklcdO+dE/WP3x1V1XH+uutRUQa/SZ1Z+mqPM0g
+        t3SVAR2mwP9WRw4Q1gN0Lw==
+-----END PRIVATE KEY-----
+"#;
+
+        assert!(LeaseTransportConfig::default()
+            .with_client_identity_pem(TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM)
+            .is_ok());
+        let result = LeaseTransportConfig::default()
+            .with_client_identity_pem(TEST_TLS_CERT_PEM, MISMATCHED_KEY_PEM);
+        assert!(matches!(result, Err(LeaseError::InvalidConfig(_))));
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn transport_retries_transient_statuses_only_up_to_the_configured_limit() {
+        let (endpoint, server) = spawn_http_server(
+            vec![http_response("503 Service Unavailable", ""); 3],
+            Duration::ZERO,
+        );
+        let config = LeaseTransportConfig::default()
+            .with_timeouts(Duration::from_millis(100), Duration::from_secs(1))
+            .expect("timeouts")
+            .with_max_retries(2)
+            .expect("bounded retries")
+            .with_retry_backoff(Duration::from_millis(1))
+            .expect("backoff");
+        let backend = ConsulLeaseBackend::new_with_transport(endpoint, DEFAULT_LEASE_TTL, config)
+            .expect("backend");
+
+        assert!(backend.current("lease-key").is_err());
+        let requests = server.join().expect("server thread");
+        assert_eq!(requests.len(), 3);
+        assert!(requests
+            .iter()
+            .all(|request| request.starts_with("GET /v1/kv/lease-key ")));
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn transport_preserves_endpoint_path_prefix() {
+        let (endpoint, server) =
+            spawn_http_server(vec![http_response("200 OK", "[]")], Duration::ZERO);
+        let backend = ConsulLeaseBackend::new_with_transport(
+            format!("{endpoint}/consul-prefix"),
+            DEFAULT_LEASE_TTL,
+            LeaseTransportConfig::default(),
+        )
+        .expect("backend with reverse-proxy path prefix");
+
+        assert!(backend
+            .current("lease-key")
+            .expect("current lease")
+            .is_none());
+        let requests = server.join().expect("server thread");
+        assert!(requests[0].starts_with("GET /consul-prefix/v1/kv/lease-key "));
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn etcd_lease_grant_is_not_retried_after_a_transient_status() {
+        let (endpoint, server) = spawn_http_server(
+            vec![http_response("503 Service Unavailable", ""); 4],
+            Duration::ZERO,
+        );
+        let config = LeaseTransportConfig::default()
+            .with_max_retries(3)
+            .expect("bounded retries");
+        let backend = EtcdLeaseBackend::new_with_transport(endpoint, DEFAULT_LEASE_TTL, config)
+            .expect("backend");
+
+        assert!(backend
+            .try_acquire("lease-key", "node-a", Duration::from_secs(5))
+            .is_err());
+        let requests = server.join().expect("server thread");
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].starts_with("POST /v3/lease/grant "));
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn transport_auth_status_is_fail_closed_without_retry() {
+        let (endpoint, server) = spawn_http_server(
+            vec![http_response("401 Unauthorized", ""); 4],
+            Duration::ZERO,
+        );
+        let config = LeaseTransportConfig::default()
+            .with_max_retries(3)
+            .expect("bounded retries");
+        let backend = ConsulLeaseBackend::new_with_transport(endpoint, DEFAULT_LEASE_TTL, config)
+            .expect("backend");
+
+        assert!(backend.current("lease-key").is_err());
+        let requests = server.join().expect("server thread");
+        assert_eq!(requests.len(), 1);
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn transport_global_timeout_bounds_a_slow_response() {
+        let (endpoint, server) = spawn_http_server(
+            vec![http_response("200 OK", "[]")],
+            Duration::from_millis(250),
+        );
+        let config = LeaseTransportConfig::default()
+            .with_timeouts(Duration::from_millis(50), Duration::from_millis(80))
+            .expect("timeouts")
+            .with_max_retries(0)
+            .expect("one request attempt");
+        let backend = ConsulLeaseBackend::new_with_transport(endpoint, DEFAULT_LEASE_TTL, config)
+            .expect("backend");
+
+        let started = std::time::Instant::now();
+        assert!(backend.current("lease-key").is_err());
+        assert!(
+            started.elapsed() < Duration::from_millis(200),
+            "global timeout took {:?}",
+            started.elapsed()
+        );
+        let _ = server.join().expect("server thread");
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn tls_handshake_failure_is_not_retried_or_downgraded() {
+        let (endpoint, server) = spawn_plain_tcp_server();
+        let config = LeaseTransportConfig::default()
+            .with_max_retries(3)
+            .expect("bounded retries");
+        let backend = ConsulLeaseBackend::new_with_transport(endpoint, DEFAULT_LEASE_TTL, config)
+            .expect("HTTPS backend");
+
+        assert!(backend.current("lease-key").is_err());
+        assert_eq!(server.join().expect("server thread"), 1);
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn untrusted_server_certificate_is_rejected_without_retry() {
+        let (endpoint, server) = spawn_test_tls_server();
+        let config = LeaseTransportConfig::default()
+            .with_max_retries(3)
+            .expect("bounded retries");
+        let backend = ConsulLeaseBackend::new_with_transport(endpoint, DEFAULT_LEASE_TTL, config)
+            .expect("HTTPS backend");
+
+        assert!(backend.current("lease-key").is_err());
+        assert_eq!(server.join().expect("server thread").0, 1);
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn auth_headers_are_sent_over_https_for_consul_and_etcd() {
+        let (endpoint, server) = spawn_test_tls_server();
+        let consul_config = LeaseTransportConfig::default()
+            .with_ca_certificates_pem(TEST_TLS_CA_CERT_PEM)
+            .expect("test CA")
+            .with_consul_acl_token("consul-wire-secret")
+            .expect("Consul token");
+        let consul =
+            ConsulLeaseBackend::new_with_transport(endpoint, DEFAULT_LEASE_TTL, consul_config)
+                .expect("Consul backend");
+        let consul_result = consul.current("lease-key");
+        let (connections, consul_request, consul_tls_error) =
+            server.join().expect("Consul TLS server");
+        assert_eq!(connections, 1);
+        assert!(
+            matches!(consul_result, Ok(None)),
+            "Consul query failed: {consul_result:?}; request={consul_request:?}; TLS={consul_tls_error}"
+        );
+        assert!(consul_request
+            .to_ascii_lowercase()
+            .contains("x-consul-token: consul-wire-secret"));
+
+        let (endpoint, server) = spawn_test_tls_server();
+        let etcd_config = LeaseTransportConfig::default()
+            .with_ca_certificates_pem(TEST_TLS_CA_CERT_PEM)
+            .expect("test CA")
+            .with_etcd_authorization("Bearer etcd-wire-secret")
+            .expect("etcd authorization");
+        let etcd = EtcdLeaseBackend::new_with_transport(endpoint, DEFAULT_LEASE_TTL, etcd_config)
+            .expect("etcd backend");
+        let etcd_result = etcd.current("lease-key");
+        let (connections, etcd_request, etcd_tls_error) = server.join().expect("etcd TLS server");
+        assert_eq!(connections, 1);
+        assert!(
+            matches!(etcd_result, Ok(None)),
+            "etcd query failed: {etcd_result:?}; request={etcd_request:?}; TLS={etcd_tls_error}"
+        );
+        assert!(etcd_request
+            .to_ascii_lowercase()
+            .contains("authorization: bearer etcd-wire-secret"));
+    }
+
+    #[cfg(feature = "ureq")]
+    fn http_response(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    #[cfg(feature = "ureq")]
+    fn spawn_http_server(
+        responses: Vec<String>,
+        response_delay: Duration,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let endpoint = format!("http://{}", listener.local_addr().expect("server address"));
+        let handle = thread::spawn(move || {
+            let mut requests = Vec::new();
+            let deadline = std::time::Instant::now() + Duration::from_millis(900);
+            while requests.len() < responses.len() && std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
+                        let mut bytes = Vec::new();
+                        let mut chunk = [0_u8; 512];
+                        loop {
+                            match stream.read(&mut chunk) {
+                                Ok(0) => break,
+                                Ok(count) => {
+                                    bytes.extend_from_slice(&chunk[..count]);
+                                    if bytes.windows(4).any(|window| window == b"\r\n\r\n") {
+                                        break;
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        requests.push(String::from_utf8_lossy(&bytes).into_owned());
+                        if !response_delay.is_zero() {
+                            thread::sleep(response_delay);
+                        }
+                        let response = &responses[requests.len() - 1];
+                        let _ = stream.write_all(response.as_bytes());
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            requests
+        });
+        (endpoint, handle)
+    }
+
+    #[cfg(feature = "ureq")]
+    fn spawn_plain_tcp_server() -> (String, std::thread::JoinHandle<usize>) {
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind TLS test server");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let endpoint = format!("https://{}", listener.local_addr().expect("server address"));
+        let handle = thread::spawn(move || {
+            let mut connections = 0;
+            let deadline = std::time::Instant::now() + Duration::from_millis(500);
+            while std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((_stream, _)) => connections += 1,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            connections
+        });
+        (endpoint, handle)
+    }
+
+    #[cfg(feature = "ureq")]
+    const TEST_TLS_CA_CERT_PEM: &[u8] = br#"-----BEGIN CERTIFICATE-----
+MIIDLTCCAhWgAwIBAgIUWs1PCXmAmjdDrdLYSzm0hP7YcOAwDQYJKoZIhvcNAQEL
+BQAwHjEcMBoGA1UEAwwTT21lZ2EgbG9jYWwgdGVzdCBDQTAeFw0yNjEyMDYwODQz
+MzVaFw0zNjEyMDMwODQzMzVaMB4xHDAaBgNVBAMME09tZWdhIGxvY2FsIHRlc3Qg
+Q0EwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQCxquBvsKN55xWiEj1K
+KVi+8nAosfAe2+uqUI8xjl3ap6p5kVBAkGcV3896oivMRV0nKQzgOHs+XAiri1eV
+HHZkLzmYOFrGEhSV806alba0bGcYZTsNP5S21rf1sR4sI24BsIfpKEIiuKlmejnp
+bejJ4kpJ/+MYtJjucJS4U7KKA13BHJeRMdTebqb42Hu7d7Pm94Mn9neAqd611lKJ
+I5HkPe+IbT1u9fEkrrpDtHvUGbObixIwagoYBzYrN3SQ6AtHR2TxoXyc3ENo25Lc
+EVwmgIBaQlUb8j/YTURk8t9d//1FY53wNPXgsNBRnG/Ri2vWZuSnUCcjUyWZuo6t
+pKjnAgMBAAGjYzBhMB0GA1UdDgQWBBT2RL1f2DaqnGmWzss2wW7Kn7TQEjAfBgNV
+HSMEGDAWgBT2RL1f2DaqnGmWzss2wW7Kn7TQEjAPBgNVHRMBAf8EBTADAQH/MA4G
+A1UdDwEB/wQEAwIBBjANBgkqhkiG9w0BAQsFAAOCAQEAMwMBXZkRZx4295GOalH8
+LOhgpevk9+ot8C+ipj8g7ycEqPbgR93w1LWIrSBHSdAhEXAC+8B8jRb10PNQ9zSf
+wwqxPd9wZ+IvhARXR+dC2gE1OqGAxxtgLC5aJc0rlSa6onD0HpEqKNCeOgmxJRPa
+ev9jTEXTxvsWYGfRw1z/05s9NsMhire7e8vBkzujjHMoVF7BWBRvCZB3RTAYBmJ6
+4r61ZzK2BlucyG3im+WL1hKZtSue4rt3tv41RgZMCYdNqqV6thyZulqbZfQOPz1F
+9sR0mqJII5AQy1PvEYi62WmEAs1DRFXaZ0VOD1PUDTIhwseOQxUOD+Cxwte4w7Hh
+Qg==
+-----END CERTIFICATE-----
+"#;
+
+    #[cfg(feature = "ureq")]
+    const TEST_TLS_CERT_PEM: &[u8] = br#"-----BEGIN CERTIFICATE-----
+MIIDSDCCAjCgAwIBAgIUJOnvG1OwFwqXOGGzr5Z9TPEF3XEwDQYJKoZIhvcNAQEL
+BQAwHjEcMBoGA1UEAwwTT21lZ2EgbG9jYWwgdGVzdCBDQTAeFw0yNjEyMDYwODQz
+MzVaFw0zNjEyMDMwODQzMzVaMBQxEjAQBgNVBAMMCTEyNy4wLjAuMTCCASIwDQYJ
+KoZIhvcNAQEBBQADggEPADCCAQoCggEBAIhaZyHI6LTR9B4f512qA+Su1kh7/H0b
+E7jRVBNnOLgldD9V/iqOJQmw9z7QgUZ+JHrR66tikr6oQBAaVAaX777GLWba+e5t
+Qj185BoP7km782FzNJOpiRHMH3b0tMUawBahATRYBIl1FOhAkFJW0+08o02wkw54
+nNSNuCKlcWPqXcv2JjAHo9TynmBxn6YdaNi1WW0nSimjWazpFProJCHmx00s+3kY
+kYkd5Zm7D9fvMF3PfRmMm3s0AhscO7KgFHCdjhBBTTWFJLCsCYOPMbDFmzGH1nDa
+X53MONMYuU5e5JXptW7/Omgs09gobfb9oKWli4U1eh9RsV2WA5pOQpUCAwEAAaOB
+hzCBhDAMBgNVHRMBAf8EAjAAMA8GA1UdEQQIMAaHBH8AAAEwDgYDVR0PAQH/BAQD
+AgWgMBMGA1UdJQQMMAoGCCsGAQUFBwMBMB0GA1UdDgQWBBQ6qpBedJEGOKGW5wFe
+F9JYljGsvjAfBgNVHSMEGDAWgBT2RL1f2DaqnGmWzss2wW7Kn7TQEjANBgkqhkiG
+9w0BAQsFAAOCAQEArcOFE6SPq0KfwOGy8NUpXyTUcKlLh9ircLrOOH97HvraQ1GC
+J+MGAQnL89RJsvHUQopBV5CRyrKYFcK+taQ0GwMxikyZDJtNMt1sN5TqvD9M55mP
+Mct+M892CJcqiF/VSU8u2eh0XmFz770CO8GVjfhFCywxAroXPEhCJDCmsVBi//Cd
+ZjfGfRLSi0VMqqcnuo8vnWOCijKdCfib65GvJL3wlmfRk+R4LlWYB2Ofv1ngHBEl
+vnO8OGjx6xdiFAkQJqx8Chp1E1wA5apJBWF1emNPp2oqyPYzWOp0HZyNfutaojss
+plpgUu7yinMlT0GbFXKWoGMVxWFkC2+MElAtpA==
+-----END CERTIFICATE-----
+"#;
+
+    #[cfg(feature = "ureq")]
+    const TEST_TLS_KEY_PEM: &[u8] = br#"-----BEGIN PRIVATE KEY-----
+MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCIWmchyOi00fQe
+H+ddqgPkrtZIe/x9GxO40VQTZzi4JXQ/Vf4qjiUJsPc+0IFGfiR60eurYpK+qEAQ
+GlQGl+++xi1m2vnubUI9fOQaD+5Ju/NhczSTqYkRzB929LTFGsAWoQE0WASJdRTo
+QJBSVtPtPKNNsJMOeJzUjbgipXFj6l3L9iYwB6PU8p5gcZ+mHWjYtVltJ0opo1ms
+6RT66CQh5sdNLPt5GJGJHeWZuw/X7zBdz30ZjJt7NAIbHDuyoBRwnY4QQU01hSSw
+rAmDjzGwxZsxh9Zw2l+dzDjTGLlOXuSV6bVu/zpoLNPYKG32/aClpYuFNXofUbFd
+lgOaTkKVAgMBAAECgf9S0pbSbrbrHpypr7dZrWuv/IMshCNZ2pigKoZnQsuxDw8N
+aa55Kt5UhKmp/fyIVRbTg68i6z03kftXzKY9WwzFVJs/XsNxj+wsbTAgpIyZPREY
+oGHPT6typAp4tysWjqkfFa0lnlEjLXsFmDIR0avo7mxDRH4OzDR2555xbQzzIwXY
+xpMl3vTaKC7SMflJT5dF7A93Y55Gzw9qzyc/XPYX+ezsDL6MqY+XNRylRKq0hY7D
+RKMFXqnX2GLV4pasacjx5TVZebZC8aguixQKirHR6lr2h5cq3Nz/8l2FK3cN1xP1
+4mRSwgI/7BeYg5ItPqcfXxZ3BEGpY/rfI4ItC5sCgYEAvTdFXD1jCgPGrStSWMr7
+q6LPga7CxgWJhrYGnPBz1JD16V459UdLG4P2oqciMG0yw+8ZZk4iprKNnmxCmCHY
+MzIMzHtGjaarJzwV5gS/i77CXmmrxTdjFYDX3KthZTbms5Dea4qhl5bOyOeyMbcg
+hvYA10g+sRGcoWnkEvRPctsCgYEAuHquctHOaOJFZvRLPdTmrJvydsulZ+GLsAUX
+24x8MtO4CbpO8XPO7PXlE3JiB8uOt7GsYGb6hvRDO9/K8n3YaUxDIKoUKi12heQ0
+lCDGNJP+Aol9URsWG2t3dozn6y7WovFZuyUl8C5/OqcG1d1jjfgKbbdxEgU7024m
+M6D3w08CgYArupxTBvTemaTO3JY5Yx/quMPQKr1k2l7APU0l9AQw+hd7CYXHg+R9
+xW+4g3vJSVNUKOvr0t77O4SzOj3hvuCiZEzE7TCPCBfCB4bgE/TYrQtqmm1SNMy3
+aYF5xDnMFHYYxcBBhlZ2HCpKEBIEn1frGOt01YN3lKRoQXquTrwVxQKBgQCdJBuP
+QLpzSzLVFQk2nTD1HU229Zdq2owTnvMImC1/WittVd9C+2PrIzZDj26Dt1hVjyoH
+YBDNfin7SZFlZ989KrIPk/DjUKCiQparCxPq25lGbflqagk1yCAVwscW5Wn9mFrX
++DfN1L2Zp4dCC3hvCTdQ6C6PrBee7TfrSJVkLwKBgQCuLk3epO/w3QDz9h5XwvTN
+U1do66dGn4QZYX0UxbOoVrZiqADFBbBQALlSPHQFtFK3/Y0i4WCRGKPgWVfeCBAl
+J2qUjKuRXrxN/zw9QbCW56IxUaKCeYzo7oUqpODxMKLQEVrBH1etCIoBHTanPT34
+BQtotC0uZkfMfSxz3gloNw==
+-----END PRIVATE KEY-----
+"#;
+
+    #[cfg(feature = "ureq")]
+    fn spawn_test_tls_server() -> (String, std::thread::JoinHandle<(usize, String, String)>) {
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use std::thread;
+
+        let certificate =
+            CertificateDer::from_pem_slice(TEST_TLS_CERT_PEM).expect("test server certificate");
+        let private_key =
+            PrivatePkcs8KeyDer::from_pem_slice(TEST_TLS_KEY_PEM).expect("test server key");
+        let config = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_protocol_versions(rustls::ALL_VERSIONS)
+            .expect("TLS protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate], PrivateKeyDer::Pkcs8(private_key))
+            .expect("server certificate and key"),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind TLS test server");
+        listener
+            .set_nonblocking(true)
+            .expect("nonblocking listener");
+        let endpoint = format!("https://{}", listener.local_addr().expect("server address"));
+        let handle = thread::spawn(move || {
+            let mut connections = 0;
+            let mut first_request = String::new();
+            let mut first_tls_error = String::new();
+            let deadline = std::time::Instant::now() + Duration::from_millis(900);
+            while std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        connections += 1;
+                        let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+                        let connection = rustls::ServerConnection::new(Arc::clone(&config))
+                            .expect("TLS server connection");
+                        let mut tls = rustls::StreamOwned::new(connection, stream);
+                        let mut request = Vec::new();
+                        let mut chunk = [0_u8; 512];
+                        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                            match tls.read(&mut chunk) {
+                                Ok(0) => break,
+                                Err(error) => {
+                                    first_tls_error = format!("{error:?}");
+                                    break;
+                                }
+                                Ok(count) => request.extend_from_slice(&chunk[..count]),
+                            }
+                        }
+                        if !request.is_empty() {
+                            first_request = String::from_utf8_lossy(&request).into_owned();
+                            let _ = tls.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]",
+                            );
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            (connections, first_request, first_tls_error)
+        });
+        (endpoint, handle)
     }
 }

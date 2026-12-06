@@ -109,7 +109,7 @@ impl AdaptiveGuard {
         bounds: Option<BTreeMap<String, ParameterBound>>,
     ) -> Result<Self, AdaptiveSessionError> {
         let policy = PolicySnapshot::new(0, baseline_params.clone())?;
-        let mut session = match mode {
+        let session = match mode {
             AdaptiveMode::Keep => DurableAdaptiveSession::open_keep(store, policy),
             AdaptiveMode::Shadow => {
                 DurableAdaptiveSession::open_shadow(store, AdaptiveConfig::default(), policy)
@@ -120,17 +120,11 @@ impl AdaptiveGuard {
         }
         .map_err(|e| AdaptiveSessionError::Storage(e.to_string()))?;
 
-        if let Some(b) = bounds {
-            for bound in b.values() {
-                ParameterBound::new(bound.min, bound.max, bound.max_step_delta)?;
-            }
-            let persisted = session.machine().export_state();
-            if !persisted.proposals.is_empty() || persisted.parameter_bounds != b {
-                session.set_parameter_bounds(b)?;
-            }
+        let mut guard = Self::from_session(session, mode, baseline_params);
+        if let Some(bounds) = bounds {
+            guard.set_initial_bounds(bounds)?;
         }
-
-        Ok(Self::from_session(session, mode, baseline_params))
+        Ok(guard)
     }
 
     /// Opens a `Keep`-only guard that freezes parameters at `baseline_params`.
@@ -207,8 +201,21 @@ impl AdaptiveGuard {
     }
 
     /// Sets the fencing epoch used by subsequent durable commits.
-    pub(crate) fn set_fencing_epoch(&mut self, epoch: Option<u64>) {
-        self.session.set_fencing_epoch(epoch);
+    pub(crate) fn supports_fenced_persistence(&self) -> bool {
+        self.session.supports_fenced_persistence()
+    }
+
+    pub(crate) fn set_lease_manager(&mut self, lease_manager: crate::ha::LeaseManager) {
+        self.session.set_lease_manager(lease_manager);
+    }
+
+    pub(crate) fn set_fencing_epoch(
+        &mut self,
+        epoch: Option<u64>,
+    ) -> Result<(), AdaptiveSessionError> {
+        self.session
+            .set_fencing_epoch(epoch)
+            .map_err(|error| AdaptiveSessionError::Storage(error.to_string()))
     }
 
     /// Returns the operating mode of this guard.
@@ -237,6 +244,20 @@ impl AdaptiveGuard {
         bounds: BTreeMap<String, ParameterBound>,
     ) -> Result<(), AdaptiveSessionError> {
         self.session.set_parameter_bounds(bounds)
+    }
+
+    pub(crate) fn set_initial_bounds(
+        &mut self,
+        bounds: BTreeMap<String, ParameterBound>,
+    ) -> Result<(), AdaptiveSessionError> {
+        for bound in bounds.values() {
+            ParameterBound::new(bound.min, bound.max, bound.max_step_delta)?;
+        }
+        let persisted = self.session.machine().export_state();
+        if !persisted.proposals.is_empty() || persisted.parameter_bounds != bounds {
+            self.session.set_parameter_bounds(bounds)?;
+        }
+        Ok(())
     }
 
     /// Returns the currently configured per-parameter safety bounds.

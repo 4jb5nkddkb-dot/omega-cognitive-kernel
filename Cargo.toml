@@ -52,7 +52,7 @@ sqlite = ["std", "dep:rusqlite"]
 sqlite-bundled = ["sqlite", "rusqlite/bundled"]
 # Network deps remain separate from std so consumers can opt into transports.
 # ureq/reqwest pull in idna_adapter requiring Rust 2024 edition.
-ureq = ["dep:ureq", "dep:url"]
+ureq = ["dep:ureq", "dep:url", "dep:rustls"]
 reqwest = ["dep:reqwest", "dep:url"]
 gui = ["dep:eframe", "dep:egui", "dep:rfd", "toml"]
 async = ["dep:tokio", "dep:futures", "reqwest"]
@@ -87,6 +87,7 @@ libm = "0.2"
 toml = { version = "1.2", optional = true }
 clap = { version = "4.6", optional = true, features = ["derive"] }
 ureq = { version = "3.5", default-features = true, optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 
 tokio = { version = "1", optional = true, features = ["fs", "io-util", "time", "rt-multi-thread", "macros"] }
 futures = { version = "0.3", optional = true }
