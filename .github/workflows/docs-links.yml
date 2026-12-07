@@ -12,12 +12,15 @@ on:
       - "**/*.md"
       - ".github/workflows/docs-links.yml"
 
+permissions:
+  contents: read
+
 jobs:
   lychee:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Check internal Markdown links
-        uses: lycheeverse/lychee-action@v2
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8
         with:
           args: --verbose --no-progress --offline README.md ARCHITECTURE.md CHANGELOG.md RELEASING.md ROADMAP.md "docs/*.md" examples/README.md bindings/python/PYTHON_README.md
