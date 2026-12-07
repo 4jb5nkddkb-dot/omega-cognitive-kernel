@@ -12,5 +12,5 @@ pub mod lease;
 pub use lease::{ConsulLeaseBackend, EtcdLeaseBackend, LeaseTransportConfig};
 pub use lease::{
     InMemoryLeaseBackend, LeaseBackend, LeaseCleanupMetrics, LeaseConfig, LeaseError, LeaseManager,
-    LeaseState, LeaseTtlFileConfig, DEFAULT_LEASE_KEY, DEFAULT_LEASE_TTL,
+    LeaseOperationalMetrics, LeaseState, LeaseTtlFileConfig, DEFAULT_LEASE_KEY, DEFAULT_LEASE_TTL,
 };
