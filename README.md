@@ -384,11 +384,11 @@ Current behavior is documented in the files below. `docs/releases/RELEASE_NOTES_
 
 The 0.5 line shipped schema/replay, event hooks, strategy weights, dashboard workspaces, CLI parity, and status JSON. Version 0.6.0 adds generic decision makers and UCB-based bandit composition alongside the safety and persistence work in this release. A full multi-tenant control plane, workspace multi-kernel orchestration service, and possible additional docs.rs feature-flag polish remain deferred.
 
-The public core is released under the MIT License. See [LICENSE](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/LICENSE) and [NOTICE](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/NOTICE) for licensing, trademark, and open-core details. Hosted services, managed policy packs, and enterprise control-plane features are not assumed to be part of the public MIT core.
+The public core is dual-licensed under `MIT OR Apache-2.0`. See [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE), and [NOTICE](NOTICE) for licensing, trademark, and open-core details. Hosted services, managed policy packs, and enterprise control-plane features are not assumed to be part of the public open-source core.
 
 ## License
 
-This project is released under the **MIT License**. The names “Omega”, “Omega Kernel”, and “Omega Cognitive Kernel” and related branding are trademarks of the copyright holder(s); source-code licensing does not grant trademark rights.
+This project is dual-licensed under **MIT OR Apache-2.0** (at your option). The names “Omega”, “Omega Kernel”, and “Omega Cognitive Kernel” and related branding are trademarks of the copyright holder(s); source-code licensing does not grant trademark rights.
 
 ---
 

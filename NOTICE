@@ -1,8 +1,9 @@
 Omega Cognitive Kernel
 Copyright (c) 2026 Omega Core Contributors
 
-This product includes software developed under the MIT License
-(see the LICENSE file in this repository).
+This product includes software dual-licensed under the MIT License or the
+Apache License, Version 2.0, at your option (see the LICENSE-MIT and
+LICENSE-APACHE files in this repository).
 
 ------------------------------------------------------------------------
 TRADEMARK AND BRAND NOTICE
@@ -11,7 +12,7 @@ TRADEMARK AND BRAND NOTICE
 names, and branding are trademarks or trade names of the copyright
 holder(s).
 
-The MIT License grants you rights to use, modify, and distribute the
+The MIT and Apache-2.0 licenses grant you rights to use, modify, and distribute the
 *source code* of this project. It does **not** grant any rights to use
 the above trademarks or branding in a way that suggests endorsement,
 affiliation, or that a derivative or competing product is an official
@@ -23,7 +24,7 @@ code remain the exclusive commercial rights of the copyright holder(s),
 except as explicitly licensed otherwise in writing.
 
 When redistributing or forking this software, you must retain this
-NOTICE file and the LICENSE file. You may not use the Omega name or
+NOTICE file and the applicable LICENSE-MIT / LICENSE-APACHE file(s). You may not use the Omega name or
 branding for your fork or commercial offering without prior written
 permission.
 
