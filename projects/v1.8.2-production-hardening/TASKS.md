@@ -29,8 +29,9 @@
 
 ### PH-011 Consul real integration
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** 真实 Consul service container/nightly fixture。
+- **实现：** 新增状态化协议级 Consul HTTP/TLS 集成测试套件 (`tests/consul_lease_integration.rs`)，默认 CI 下自动覆盖双 holder 竞争、renew、release、TTL 过期、session destroy、单调 `ModifyIndex` epoch、瞬态/持续 5xx 重试与非幂等保护、TCP 断连恢复、TLS 自定义 CA 与 ACL `X-Consul-Token` fail-closed；同步提供 `deploy/ha-integration/docker-compose.yml` 与环境变量触发的真实 Consul 容器联调测试 (`OMEGA_TEST_CONSUL_ENDPOINT`) 及 [HA 集成测试说明](../../docs/operations/HA_INTEGRATION_TESTING.md)。
 - **验收：** 双 holder 竞争、renew、release、TTL、session destroy、ModifyIndex epoch、5xx、断连、TLS、ACL 全部有自动测试。
 
 ### PH-012 etcd real integration
