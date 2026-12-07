@@ -59,11 +59,11 @@
 
 ### PH-021 Fenced snapshot crash matrix
 
-- **状态：** In progress
+- **状态：** In review
 - **范围：** File/SQLite fenced commit 的写入中断和损坏恢复；覆盖损坏 `.fenced` envelope 与已 fenced SQLite 行的 payload 损坏。
 - **验收：** write/flush/sync/rename/parent-sync/kill/disk-full 场景保留最后一个有效 snapshot；File 读取或 fenced 写入遇到损坏 `.fenced` envelope 时拒绝并且不回退到旧普通 snapshot；SQLite 已 fenced 行 payload 损坏时读取和后续 fenced 写入均拒绝且不改写该行。
 - **当前已覆盖：** File fenced-save 有 test-only partial-write、`StorageFull`、flush、file-sync、rename、parent-sync 阶段注入；rename 前失败保留旧 envelope/epoch，parent-sync 失败发生在 rename 后并验证完整新 envelope/epoch 可读。独立子进程在部分临时写入后被 SIGKILL，旧 snapshot 保持有效。File 临时文件清理错误会与主写入错误一并返回，已有回归测试。File 损坏 `.fenced` 与 SQLite 损坏 payload 下，读取、fenced 写入及普通 `save_snapshot()` 均拒绝；SQLite 另覆盖 trigger 中断 update、真实 writer-lock 导致 BEGIN/BUSY，以及临时库 `max_page_count` 触发 `SQLITE_FULL`，各自验证已提交 payload/epoch 不变。
-- **未完成与边界：** File 阶段错误是 test-only failpoint，并非逐一制造真实内核 I/O 错误；File `StorageFull` 是注入的 `ErrorKind::StorageFull`，没有真实耗尽共享文件系统。SQLite `SQLITE_FULL` 通过单个临时数据库的页数上限安全触发，不代表主机磁盘耗尽。SQLite 独立 COMMIT 失败尚未覆盖；parent-sync 错误测试只验证 rename 后完整新 envelope 可读，不证明断电后的目录项持久性。因此状态继续为 `In progress`；PR #317 使用非关闭引用，Issue #299 保持未关闭。
+- **未完成与边界：** File 阶段错误是 test-only failpoint，并非逐一制造真实内核 I/O 错误；File `StorageFull` 是注入的 `ErrorKind::StorageFull`，没有真实耗尽共享文件系统。SQLite `SQLITE_FULL` 通过单个临时数据库的页数上限安全触发，不代表主机磁盘耗尽。已补充 SQLite 独立 `COMMIT` 阶段失败回滚测试 (`ph021_sqlite_commit_failure_rolls_back_and_preserves_last_fenced_snapshot`，通过 `DEFERRABLE INITIALLY DEFERRED` 外键约束精确触发 `COMMIT` 失败并验证旧快照与 `fencing_epoch` 不变且恢复后可继续提交)；parent-sync 错误测试验证 rename 后完整新 envelope 可读（物理断电目录项持久性依赖底层文件系统/硬件）。
 
 ### PH-022 Async fenced persistence parity
 
