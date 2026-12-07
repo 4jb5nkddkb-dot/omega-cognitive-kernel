@@ -11,6 +11,7 @@
 
 ```bash
 cargo test --locked --test consul_lease_integration
+cargo test --locked --test etcd_lease_integration
 ```
 
 ## Running Against Real Consul / etcd v3 Containers
@@ -31,6 +32,17 @@ OMEGA_TEST_CONSUL_ENDPOINT="http://127.0.0.1:8500" \
 Optional TLS / ACL environment variables for hardened Consul clusters:
 - `OMEGA_TEST_CONSUL_TOKEN` — ACL token sent via `X-Consul-Token` (requires `https://` endpoint)
 - `OMEGA_TEST_CONSUL_CA_CERT` — path to PEM CA bundle
+
+Run the live etcd v3 test:
+
+```bash
+OMEGA_TEST_ETCD_ENDPOINT="http://127.0.0.1:2379" \
+  cargo test --locked --test etcd_lease_integration ph012_live_external_etcd_when_env_configured -- --nocapture
+```
+
+Optional TLS / auth environment variables for hardened etcd clusters:
+- `OMEGA_TEST_ETCD_TOKEN` — `Authorization` header value (requires `https://` endpoint)
+- `OMEGA_TEST_ETCD_CA_CERT` — path to PEM CA bundle
 
 Tear down the containers:
 
