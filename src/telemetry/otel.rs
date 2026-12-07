@@ -8,7 +8,10 @@ use std::time::Duration;
 use opentelemetry::metrics::{Counter, Gauge, Meter, MeterProvider as _};
 use opentelemetry::{global, KeyValue};
 use opentelemetry_otlp::{MetricExporter, WithExportConfig, WithTonicConfig};
-use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::metrics::data::ResourceMetrics;
+use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
+use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider, Temporality};
 use opentelemetry_sdk::Resource;
 use tonic::metadata::{MetadataKey, MetadataMap, MetadataValue};
 
@@ -35,7 +38,7 @@ pub const METRIC_RETAINED_RECORDS: &str = "omega_adaptive_retained_records";
 pub const METRIC_PARAM: &str = "omega_adaptive_param";
 
 /// Configuration for initializing an [`OtelExporter`] over OTLP/gRPC.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OtelConfig {
     /// OTLP/gRPC collector endpoint (for example `http://127.0.0.1:4317`).
     pub endpoint: String,
@@ -47,6 +50,23 @@ pub struct OtelConfig {
     pub timeout: Duration,
     /// Optional gRPC metadata headers (for example API keys for Datadog, Elastic, or Grafana Cloud).
     pub headers: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for OtelConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_headers: BTreeMap<&str, &str> = self
+            .headers
+            .keys()
+            .map(|k| (k.as_str(), "<redacted>"))
+            .collect();
+        f.debug_struct("OtelConfig")
+            .field("endpoint", &self.endpoint)
+            .field("service_name", &self.service_name)
+            .field("export_interval", &self.export_interval)
+            .field("timeout", &self.timeout)
+            .field("headers", &redacted_headers)
+            .finish()
+    }
 }
 
 impl Default for OtelConfig {
@@ -121,6 +141,48 @@ impl fmt::Display for OtelError {
 
 impl std::error::Error for OtelError {}
 
+/// Wraps an OTLP [`MetricExporter`] so export errors (such as gRPC `UNAUTHENTICATED`
+/// or deadline exceeded) are visibly logged and retained for `force_flush()` diagnostics
+/// instead of being obscured behind `PeriodicReader`'s generic `"Failed to flush"` error.
+#[derive(Debug)]
+struct ObservingMetricExporter {
+    inner: MetricExporter,
+    last_error: Arc<Mutex<Option<String>>>,
+}
+
+impl PushMetricExporter for ObservingMetricExporter {
+    async fn export(&self, metrics: &ResourceMetrics) -> OTelSdkResult {
+        match self.inner.export(metrics).await {
+            Ok(()) => {
+                if let Ok(mut guard) = self.last_error.lock() {
+                    *guard = None;
+                }
+                Ok(())
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                tracing::warn!(error = %msg, "OTLP metric export failed");
+                if let Ok(mut guard) = self.last_error.lock() {
+                    *guard = Some(msg);
+                }
+                Err(err)
+            }
+        }
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.inner.force_flush()
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.inner.shutdown_with_timeout(timeout)
+    }
+
+    fn temporality(&self) -> Temporality {
+        self.inner.temporality()
+    }
+}
+
 /// OpenTelemetry OTLP/gRPC exporter for Omega adaptive guardrail metrics.
 ///
 /// Reuses the exact `omega_adaptive_*` metric names from M1-1 Prometheus
@@ -128,6 +190,7 @@ impl std::error::Error for OtelError {}
 #[derive(Debug, Clone)]
 pub struct OtelExporter {
     provider: SdkMeterProvider,
+    last_export_error: Arc<Mutex<Option<String>>>,
     confirmed_version: Gauge<u64>,
     revision: Gauge<u64>,
     active_permission_granted: Gauge<u64>,
@@ -183,7 +246,13 @@ impl OtelExporter {
             .build()
             .map_err(|e| OtelError::Build(e.to_string()))?;
 
-        let reader = PeriodicReader::builder(exporter)
+        let last_export_error = Arc::new(Mutex::new(None));
+        let observing = ObservingMetricExporter {
+            inner: exporter,
+            last_error: Arc::clone(&last_export_error),
+        };
+
+        let reader = PeriodicReader::builder(observing)
             .with_interval(config.export_interval)
             .build();
 
@@ -197,7 +266,9 @@ impl OtelExporter {
             .build();
 
         global::set_meter_provider(provider.clone());
-        Ok(Self::from_meter_provider(provider))
+        let mut out = Self::from_meter_provider(provider);
+        out.last_export_error = last_export_error;
+        Ok(out)
     }
 
     /// Constructs an [`OtelExporter`] backed by a caller-supplied [`SdkMeterProvider`].
@@ -243,6 +314,7 @@ impl OtelExporter {
 
         Self {
             provider,
+            last_export_error: Arc::new(Mutex::new(None)),
             confirmed_version,
             revision,
             active_permission_granted,
@@ -340,11 +412,24 @@ impl OtelExporter {
         }
     }
 
+    /// Returns the most recent OTLP export error observed by the background or flushed
+    /// exporter, if any (cleared on the next successful export).
+    pub fn last_export_error(&self) -> Option<String> {
+        self.last_export_error
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
     /// Forces an immediate flush of buffered metrics to the configured OTLP collector.
     pub fn force_flush(&self) -> Result<(), OtelError> {
-        self.provider
-            .force_flush()
-            .map_err(|e| OtelError::Flush(e.to_string()))
+        self.provider.force_flush().map_err(|e| {
+            if let Some(cause) = self.last_export_error() {
+                OtelError::Flush(format!("{e}: {cause}"))
+            } else {
+                OtelError::Flush(e.to_string())
+            }
+        })
     }
 
     /// Shuts down the underlying OpenTelemetry [`SdkMeterProvider`].
@@ -374,10 +459,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use crate::adaptive::{AdaptiveMode, ParameterBound};
-    use opentelemetry_sdk::error::OTelSdkResult;
-    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics};
-    use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
-    use opentelemetry_sdk::metrics::{PeriodicReader, Temporality};
+    use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 
     #[derive(Debug, Default, Clone)]
     struct CapturedMetrics {
@@ -533,5 +615,18 @@ mod tests {
         let exporter = init_otel(cfg).expect("init_otel should build tonic OTLP exporter");
         exporter.record_param(Some("openai"), "max_concurrency", 6.0);
         let _ = exporter.shutdown();
+    }
+
+    #[test]
+    fn otel_config_debug_redacts_header_values() {
+        let secret = "super-secret-otlp-token-999";
+        let cfg = OtelConfig::new("http://127.0.0.1:4317")
+            .with_header("x-api-key", secret)
+            .with_header("authorization", "Bearer top-secret");
+        let rendered = format!("{cfg:?}");
+        assert!(rendered.contains("x-api-key"));
+        assert!(rendered.contains("<redacted>"));
+        assert!(!rendered.contains(secret));
+        assert!(!rendered.contains("top-secret"));
     }
 }
