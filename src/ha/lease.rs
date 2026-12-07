@@ -156,6 +156,9 @@ pub trait LeaseBackend: Send + Sync {
     /// Returns the currently active (unexpired) lease for `key`, if any.
     fn current(&self, key: &str) -> Result<Option<LeaseState>, LeaseError>;
 
+    /// Updates the backend's configured TTL when [`LeaseManager`] hot-reloads TTL settings.
+    fn set_ttl(&self, _ttl: Duration) {}
+
     /// Returns the backend's current clock time in Unix milliseconds.
     fn now_ms(&self) -> u64 {
         system_now_ms()
@@ -167,6 +170,12 @@ fn system_now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn duration_to_ms(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis())
+        .unwrap_or(u64::MAX)
+        .max(1)
 }
 
 #[derive(Debug, Default)]
@@ -798,7 +807,7 @@ fn safe_transport_error_class(error: &ureq::Error) -> &'static str {
 #[derive(Debug, Clone)]
 pub struct EtcdLeaseBackend {
     transport: LeaseTransport,
-    ttl: Duration,
+    ttl_ms: Arc<AtomicU64>,
     lease_ids: LeaseHandleMap<i64>,
 }
 
@@ -827,9 +836,14 @@ impl EtcdLeaseBackend {
         }
         Ok(Self {
             transport: LeaseTransport::new(endpoint, transport_config, LeaseBackendKind::Etcd)?,
-            ttl,
+            ttl_ms: Arc::new(AtomicU64::new(duration_to_ms(ttl))),
             lease_ids: Arc::new(Mutex::new(BTreeMap::new())),
         })
+    }
+
+    /// Returns the backend's current effective TTL.
+    pub fn effective_ttl(&self) -> Duration {
+        Duration::from_millis(self.ttl_ms.load(Ordering::Acquire))
     }
 
     fn post_json(
@@ -1039,8 +1053,14 @@ impl LeaseBackend for EtcdLeaseBackend {
         Ok(Some(LeaseState {
             holder_id,
             epoch,
-            expires_at_ms: system_now_ms().saturating_add(self.ttl.as_millis() as u64),
+            expires_at_ms: system_now_ms().saturating_add(self.ttl_ms.load(Ordering::Acquire)),
         }))
+    }
+
+    fn set_ttl(&self, ttl: Duration) {
+        if !ttl.is_zero() {
+            self.ttl_ms.store(duration_to_ms(ttl), Ordering::Release);
+        }
     }
 }
 
@@ -1050,7 +1070,7 @@ impl LeaseBackend for EtcdLeaseBackend {
 #[derive(Debug, Clone)]
 pub struct ConsulLeaseBackend {
     transport: LeaseTransport,
-    ttl: Duration,
+    ttl_ms: Arc<AtomicU64>,
     sessions: LeaseHandleMap<String>,
 }
 
@@ -1079,9 +1099,14 @@ impl ConsulLeaseBackend {
         }
         Ok(Self {
             transport: LeaseTransport::new(endpoint, transport_config, LeaseBackendKind::Consul)?,
-            ttl,
+            ttl_ms: Arc::new(AtomicU64::new(duration_to_ms(ttl))),
             sessions: Arc::new(Mutex::new(BTreeMap::new())),
         })
+    }
+
+    /// Returns the backend's current effective TTL.
+    pub fn effective_ttl(&self) -> Duration {
+        Duration::from_millis(self.ttl_ms.load(Ordering::Acquire))
     }
 }
 
@@ -1242,7 +1267,13 @@ impl LeaseBackend for ConsulLeaseBackend {
             return Ok(None);
         }
         let arr_text = response.require_success("Consul")?;
-        parse_consul_current_entry(&arr_text, self.ttl)
+        parse_consul_current_entry(&arr_text, self.effective_ttl())
+    }
+
+    fn set_ttl(&self, ttl: Duration) {
+        if !ttl.is_zero() {
+            self.ttl_ms.store(duration_to_ms(ttl), Ordering::Release);
+        }
     }
 }
 
@@ -1360,19 +1391,24 @@ fn encode_consul_path(input: &str) -> String {
     out
 }
 
+struct LeaseManagerInner {
+    backend: Arc<dyn LeaseBackend>,
+    config: RwLock<LeaseConfig>,
+    local_lease: RwLock<Option<LeaseState>>,
+    operation_generation: AtomicU64,
+    ttl_generation: AtomicU64,
+}
+
 /// Coordinates single-active leader election, lease renewal, and fencing epochs.
 #[derive(Clone)]
 pub struct LeaseManager {
-    backend: Arc<dyn LeaseBackend>,
-    config: Arc<RwLock<LeaseConfig>>,
-    local_lease: Arc<RwLock<Option<LeaseState>>>,
-    operation_generation: Arc<AtomicU64>,
+    inner: Arc<LeaseManagerInner>,
 }
 
 impl fmt::Debug for LeaseManager {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let cfg = self.config.read().ok().map(|c| c.clone());
-        let local = self.local_lease.read().ok().and_then(|l| l.clone());
+        let cfg = self.inner.config.read().ok().map(|c| c.clone());
+        let local = self.inner.local_lease.read().ok().and_then(|l| l.clone());
         f.debug_struct("LeaseManager")
             .field("config", &cfg)
             .field("local_lease", &local)
@@ -1383,11 +1419,15 @@ impl fmt::Debug for LeaseManager {
 impl LeaseManager {
     /// Creates a [`LeaseManager`] backed by any [`LeaseBackend`].
     pub fn new(backend: Arc<dyn LeaseBackend>, config: LeaseConfig) -> Self {
+        backend.set_ttl(config.ttl);
         Self {
-            backend,
-            config: Arc::new(RwLock::new(config)),
-            local_lease: Arc::new(RwLock::new(None)),
-            operation_generation: Arc::new(AtomicU64::new(0)),
+            inner: Arc::new(LeaseManagerInner {
+                backend,
+                config: RwLock::new(config),
+                local_lease: RwLock::new(None),
+                operation_generation: AtomicU64::new(0),
+                ttl_generation: AtomicU64::new(0),
+            }),
         }
     }
 
@@ -1422,10 +1462,92 @@ impl LeaseManager {
 
     /// Returns a snapshot of the current [`LeaseConfig`].
     pub fn config(&self) -> Result<LeaseConfig, LeaseError> {
-        self.config
+        self.inner
+            .config
             .read()
             .map(|c| c.clone())
             .map_err(|_| LeaseError::Backend("lease config lock poisoned".to_string()))
+    }
+
+    /// Updates the lease TTL and renewal interval dynamically across both manager config
+    /// and the coordination backend.
+    ///
+    /// - If the local lease is already expired (`expires_at_ms <= now`), it is cleared and
+    ///   never extended.
+    /// - If the local lease is active and the new TTL tightens its remaining lifetime, both
+    ///   the local deadline and the backend lease are tightened immediately.
+    pub fn update_ttl(
+        &self,
+        ttl: Duration,
+        renew_interval: Option<Duration>,
+    ) -> Result<LeaseConfig, LeaseError> {
+        if ttl.is_zero() {
+            return Err(LeaseError::InvalidConfig(
+                "ttl must be greater than zero".to_string(),
+            ));
+        }
+        let ttl_ms = duration_to_ms(ttl);
+        let renew = renew_interval.unwrap_or_else(|| Duration::from_millis((ttl_ms / 3).max(1)));
+        if renew.is_zero() || renew >= ttl {
+            return Err(LeaseError::InvalidConfig(
+                "renew_interval must be > 0 and < ttl".to_string(),
+            ));
+        }
+
+        let updated_cfg = {
+            let mut cfg = self
+                .inner
+                .config
+                .write()
+                .map_err(|_| LeaseError::Backend("lease config lock poisoned".to_string()))?;
+            cfg.ttl = ttl;
+            cfg.renew_interval = renew;
+            self.inner.ttl_generation.fetch_add(1, Ordering::AcqRel);
+            self.inner.backend.set_ttl(ttl);
+            cfg.clone()
+        };
+
+        let now = self.inner.backend.now_ms();
+        let tightened_deadline = now.saturating_add(ttl_ms);
+        let tighten_target = {
+            let mut local = self
+                .inner
+                .local_lease
+                .write()
+                .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))?;
+            match local.as_mut() {
+                Some(cur) if cur.expires_at_ms <= now => {
+                    *local = None;
+                    None
+                }
+                Some(cur) if cur.expires_at_ms > tightened_deadline => {
+                    cur.expires_at_ms = tightened_deadline;
+                    Some(cur.epoch)
+                }
+                _ => None,
+            }
+        };
+
+        if let Some(epoch) = tighten_target {
+            if let Ok(Some(backend_state)) = self.inner.backend.renew(
+                &updated_cfg.lease_key,
+                &updated_cfg.holder_id,
+                epoch,
+                updated_cfg.ttl,
+            ) {
+                let mut local =
+                    self.inner.local_lease.write().map_err(|_| {
+                        LeaseError::Backend("local lease lock poisoned".to_string())
+                    })?;
+                if let Some(cur) = local.as_mut() {
+                    if cur.epoch == epoch {
+                        cur.expires_at_ms = cur.expires_at_ms.min(backend_state.expires_at_ms);
+                    }
+                }
+            }
+        }
+
+        Ok(updated_cfg)
     }
 
     /// Hot-reloads the lease TTL and renewal interval from a TOML file.
@@ -1445,40 +1567,52 @@ impl LeaseManager {
             ));
         }
         let ttl = Duration::from_millis(parsed.ttl_ms);
-        let renew = parsed
-            .renew_interval_ms
-            .map(Duration::from_millis)
-            .unwrap_or_else(|| Duration::from_millis((parsed.ttl_ms / 3).max(1)));
-        if renew.is_zero() || renew >= ttl {
-            return Err(LeaseError::InvalidConfig(
-                "renew_interval_ms must be > 0 and < ttl_ms".to_string(),
-            ));
-        }
-        let mut cfg = self
-            .config
-            .write()
-            .map_err(|_| LeaseError::Backend("lease config lock poisoned".to_string()))?;
-        cfg.ttl = ttl;
-        cfg.renew_interval = renew;
-        Ok(cfg.clone())
+        let renew = parsed.renew_interval_ms.map(Duration::from_millis);
+        self.update_ttl(ttl, renew)
     }
 
     /// Attempts to acquire leadership for this node.
     pub fn try_acquire(&self) -> Result<Option<LeaseState>, LeaseError> {
-        let generation = self.operation_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let generation = self
+            .inner
+            .operation_generation
+            .fetch_add(1, Ordering::AcqRel)
+            + 1;
+        let ttl_gen = self.inner.ttl_generation.load(Ordering::Acquire);
         let cfg = self.config()?;
-        let acquired = self
-            .backend
-            .try_acquire(&cfg.lease_key, &cfg.holder_id, cfg.ttl)?;
-        if self.operation_generation.load(Ordering::Acquire) != generation {
+        let mut acquired =
+            self.inner
+                .backend
+                .try_acquire(&cfg.lease_key, &cfg.holder_id, cfg.ttl)?;
+        if self.inner.operation_generation.load(Ordering::Acquire) != generation {
             if let Some(state) = acquired.as_ref() {
                 let _ = self
+                    .inner
                     .backend
                     .release(&cfg.lease_key, &cfg.holder_id, state.epoch);
             }
             return Ok(None);
         }
+        if let Some(ref mut state) = acquired {
+            if self.inner.ttl_generation.load(Ordering::Acquire) != ttl_gen {
+                let latest = self.config()?;
+                let now = self.inner.backend.now_ms();
+                let max_deadline = now.saturating_add(duration_to_ms(latest.ttl));
+                if state.expires_at_ms > max_deadline {
+                    if let Ok(Some(updated)) = self.inner.backend.renew(
+                        &latest.lease_key,
+                        &latest.holder_id,
+                        state.epoch,
+                        latest.ttl,
+                    ) {
+                        *state = updated;
+                    }
+                    state.expires_at_ms = state.expires_at_ms.min(max_deadline);
+                }
+            }
+        }
         let mut local = self
+            .inner
             .local_lease
             .write()
             .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))?;
@@ -1488,26 +1622,69 @@ impl LeaseManager {
 
     /// Renews the currently held leader lease. Returns `Err(LeaseError::Expired)` if lost.
     pub fn renew(&self) -> Result<LeaseState, LeaseError> {
-        let generation = self.operation_generation.load(Ordering::Acquire);
+        let generation = self.inner.operation_generation.load(Ordering::Acquire);
+        let ttl_gen = self.inner.ttl_generation.load(Ordering::Acquire);
         let cfg = self.config()?;
+        let now = self.inner.backend.now_ms();
         let cur = self.local_lease()?;
         let Some(cur) = cur else {
             return Err(LeaseError::Expired);
         };
-        let renewed = self
-            .backend
-            .renew(&cfg.lease_key, &cfg.holder_id, cur.epoch, cfg.ttl)?;
+        if cur.expires_at_ms <= now {
+            if let Ok(mut local) = self.inner.local_lease.write() {
+                if local.as_ref().map(|s| s.epoch) == Some(cur.epoch) {
+                    *local = None;
+                }
+            }
+            return Err(LeaseError::Expired);
+        }
+
+        let mut renewed =
+            self.inner
+                .backend
+                .renew(&cfg.lease_key, &cfg.holder_id, cur.epoch, cfg.ttl)?;
+
+        if self.inner.ttl_generation.load(Ordering::Acquire) != ttl_gen {
+            let latest = self.config()?;
+            let post_now = self.inner.backend.now_ms();
+            let current_local = self.local_lease()?;
+            if current_local
+                .as_ref()
+                .is_none_or(|s| s.epoch != cur.epoch || s.expires_at_ms <= post_now)
+            {
+                return Err(LeaseError::Expired);
+            }
+            renewed = self.inner.backend.renew(
+                &latest.lease_key,
+                &latest.holder_id,
+                cur.epoch,
+                latest.ttl,
+            )?;
+            if let Some(ref mut state) = renewed {
+                let cap = post_now.saturating_add(duration_to_ms(latest.ttl));
+                state.expires_at_ms = state.expires_at_ms.min(cap);
+            }
+        }
+
         let mut local = self
+            .inner
             .local_lease
             .write()
             .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))?;
-        if self.operation_generation.load(Ordering::Acquire) != generation
+        if self.inner.operation_generation.load(Ordering::Acquire) != generation
             || local.as_ref().map(|state| state.epoch) != Some(cur.epoch)
         {
             return Err(LeaseError::Expired);
         }
         match renewed {
-            Some(state) => {
+            Some(mut state) => {
+                let latest = self.config()?;
+                let cap = self
+                    .inner
+                    .backend
+                    .now_ms()
+                    .saturating_add(duration_to_ms(latest.ttl));
+                state.expires_at_ms = state.expires_at_ms.min(cap);
                 *local = Some(state.clone());
                 Ok(state)
             }
@@ -1520,15 +1697,19 @@ impl LeaseManager {
 
     /// Voluntarily releases this node's leader lease if currently held.
     pub fn release(&self) -> Result<(), LeaseError> {
-        self.operation_generation.fetch_add(1, Ordering::AcqRel);
+        self.inner
+            .operation_generation
+            .fetch_add(1, Ordering::AcqRel);
         let cfg = self.config()?;
         let cur = self
+            .inner
             .local_lease
             .write()
             .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))?
             .take();
         if let Some(cur) = cur {
-            self.backend
+            self.inner
+                .backend
                 .release(&cfg.lease_key, &cfg.holder_id, cur.epoch)?;
         }
         Ok(())
@@ -1536,7 +1717,8 @@ impl LeaseManager {
 
     /// Returns the locally cached lease snapshot (may be expired if not yet checked).
     pub fn local_lease(&self) -> Result<Option<LeaseState>, LeaseError> {
-        self.local_lease
+        self.inner
+            .local_lease
             .read()
             .map(|l| l.clone())
             .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))
@@ -1545,7 +1727,16 @@ impl LeaseManager {
     /// Queries the backend for the currently active leader lease.
     pub fn current_leader(&self) -> Result<Option<LeaseState>, LeaseError> {
         let cfg = self.config()?;
-        self.backend.current(&cfg.lease_key)
+        let now = self.inner.backend.now_ms();
+        let cap = now.saturating_add(duration_to_ms(cfg.ttl));
+        Ok(self
+            .inner
+            .backend
+            .current(&cfg.lease_key)?
+            .and_then(|mut state| {
+                state.expires_at_ms = state.expires_at_ms.min(cap);
+                (state.expires_at_ms > now).then_some(state)
+            }))
     }
 
     /// Returns `true` if this node currently holds an unexpired leader lease verified
@@ -1569,12 +1760,16 @@ impl LeaseManager {
         let Ok(cfg) = self.config() else {
             return false;
         };
-        if local.epoch != expected_epoch || local.expires_at_ms <= self.backend.now_ms() {
+        let now = self.inner.backend.now_ms();
+        if local.epoch != expected_epoch || local.expires_at_ms <= now {
             return false;
         }
         matches!(
-            self.backend.current(&cfg.lease_key),
-            Ok(Some(active)) if active.holder_id == cfg.holder_id && active.epoch == expected_epoch
+            self.inner.backend.current(&cfg.lease_key),
+            Ok(Some(active))
+                if active.holder_id == cfg.holder_id
+                    && active.epoch == expected_epoch
+                    && active.expires_at_ms > now
         )
     }
 
@@ -1585,19 +1780,24 @@ impl LeaseManager {
     /// reconciliation in [`crate::ScopedAdaptiveGuard`]).
     pub fn ensure_leader(&self) -> Result<LeaseState, LeaseError> {
         let cfg = self.config()?;
-        let now = self.backend.now_ms();
+        let now = self.inner.backend.now_ms();
+        let cap = now.saturating_add(duration_to_ms(cfg.ttl));
         let local = self.local_lease()?;
 
         if let Some(cur) = local {
             if cur.expires_at_ms > now {
-                if let Some(active) = self.backend.current(&cfg.lease_key)? {
-                    if active.holder_id == cfg.holder_id && active.epoch == cur.epoch {
+                if let Some(mut active) = self.inner.backend.current(&cfg.lease_key)? {
+                    active.expires_at_ms = active.expires_at_ms.min(cur.expires_at_ms).min(cap);
+                    if active.holder_id == cfg.holder_id
+                        && active.epoch == cur.epoch
+                        && active.expires_at_ms > now
+                    {
                         return Ok(active);
                     }
                 }
             }
             // Local lease expired or superseded; clear cache before failing closed or re-acquiring.
-            if let Ok(mut guard) = self.local_lease.write() {
+            if let Ok(mut guard) = self.inner.local_lease.write() {
                 *guard = None;
             }
         }
@@ -1606,7 +1806,11 @@ impl LeaseManager {
             return Ok(acquired);
         }
 
-        let current_holder = self.backend.current(&cfg.lease_key)?.map(|s| s.holder_id);
+        let current_holder = self
+            .inner
+            .backend
+            .current(&cfg.lease_key)?
+            .map(|s| s.holder_id);
         Err(LeaseError::NotLeader { current_holder })
     }
 }
@@ -2191,5 +2395,260 @@ BQtotC0uZkfMfSxz3gloNw==
             (connections, first_request, first_tls_error)
         });
         (endpoint, handle)
+    }
+
+    #[cfg(feature = "toml")]
+    #[test]
+    fn ph020_reload_ttl_propagates_to_backend_and_all_paths() {
+        let now = Arc::new(AtomicU64::new(10_000));
+        let observed_ttl = Arc::new(AtomicU64::new(0));
+
+        struct SpyBackend {
+            inner: InMemoryLeaseBackend,
+            observed_ttl: Arc<AtomicU64>,
+        }
+        impl LeaseBackend for SpyBackend {
+            fn try_acquire(
+                &self,
+                key: &str,
+                holder_id: &str,
+                ttl: Duration,
+            ) -> Result<Option<LeaseState>, LeaseError> {
+                self.inner.try_acquire(key, holder_id, ttl)
+            }
+            fn renew(
+                &self,
+                key: &str,
+                holder_id: &str,
+                epoch: u64,
+                ttl: Duration,
+            ) -> Result<Option<LeaseState>, LeaseError> {
+                self.inner.renew(key, holder_id, epoch, ttl)
+            }
+            fn release(&self, key: &str, holder_id: &str, epoch: u64) -> Result<(), LeaseError> {
+                self.inner.release(key, holder_id, epoch)
+            }
+            fn current(&self, key: &str) -> Result<Option<LeaseState>, LeaseError> {
+                self.inner.current(key)
+            }
+            fn set_ttl(&self, ttl: Duration) {
+                self.observed_ttl
+                    .store(duration_to_ms(ttl), Ordering::Release);
+            }
+            fn now_ms(&self) -> u64 {
+                self.inner.now_ms()
+            }
+        }
+
+        let clock = Arc::clone(&now);
+        let backend = Arc::new(SpyBackend {
+            inner: InMemoryLeaseBackend::with_clock(Arc::new(move || clock.load(Ordering::SeqCst))),
+            observed_ttl: Arc::clone(&observed_ttl),
+        });
+        let mgr = LeaseManager::new(
+            backend,
+            LeaseConfig::new("omega/ph020", "node-a", Duration::from_secs(20)).expect("cfg"),
+        );
+        assert_eq!(observed_ttl.load(Ordering::Acquire), 20_000);
+
+        let lease = mgr.try_acquire().expect("acquire").expect("leader");
+        assert_eq!(lease.expires_at_ms, 30_000);
+
+        let tmp = std::env::temp_dir().join(format!("omega-ph020-prop-{}", crate::new_uuid()));
+        std::fs::create_dir_all(&tmp).expect("tmp dir");
+        let path = tmp.join("lease.toml");
+        std::fs::write(
+            &path,
+            "ttl_ms = 4000
+renew_interval_ms = 1000
+",
+        )
+        .expect("write toml");
+
+        now.store(11_000, Ordering::SeqCst);
+        let updated = mgr.reload_ttl_from_toml(&path).expect("reload");
+        assert_eq!(updated.ttl, Duration::from_secs(4));
+        assert_eq!(observed_ttl.load(Ordering::Acquire), 4_000);
+        assert_eq!(
+            mgr.current_leader()
+                .expect("current")
+                .expect("active")
+                .expires_at_ms,
+            15_000
+        );
+        assert_eq!(mgr.ensure_leader().expect("ensure").expires_at_ms, 15_000);
+
+        now.store(12_000, Ordering::SeqCst);
+        let renewed = mgr.renew().expect("renew with new ttl");
+        assert_eq!(renewed.expires_at_ms, 16_000);
+
+        now.store(16_500, Ordering::SeqCst);
+        assert!(!mgr.is_leader());
+        assert!(mgr.current_leader().expect("current").is_none());
+        assert!(matches!(mgr.renew(), Err(LeaseError::Expired)));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(feature = "toml")]
+    #[test]
+    fn ph020_lowering_ttl_never_extends_expired_lease() {
+        let now = Arc::new(AtomicU64::new(1_000));
+        let clock = Arc::clone(&now);
+        let backend: Arc<dyn LeaseBackend> =
+            Arc::new(InMemoryLeaseBackend::with_clock(Arc::new(move || {
+                clock.load(Ordering::SeqCst)
+            })));
+        let mgr = LeaseManager::new(
+            backend,
+            LeaseConfig::new("omega/ph020-exp", "node-a", Duration::from_secs(10)).expect("cfg"),
+        );
+
+        let lease = mgr.try_acquire().expect("acquire").expect("leader");
+        assert_eq!(lease.expires_at_ms, 11_000);
+
+        now.store(12_000, Ordering::SeqCst);
+        let tmp = std::env::temp_dir().join(format!("omega-ph020-exp-{}", crate::new_uuid()));
+        std::fs::create_dir_all(&tmp).expect("tmp dir");
+        let path = tmp.join("lease.toml");
+        std::fs::write(
+            &path,
+            "ttl_ms = 5000
+renew_interval_ms = 1000
+",
+        )
+        .expect("write toml");
+
+        mgr.reload_ttl_from_toml(&path).expect("reload");
+        assert!(mgr.local_lease().expect("local").is_none());
+        assert!(!mgr.is_leader());
+        assert!(mgr.current_leader().expect("current").is_none());
+        assert!(matches!(mgr.renew(), Err(LeaseError::Expired)));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(feature = "toml")]
+    #[test]
+    fn ph020_concurrent_reload_and_renew_never_overwrites_with_stale_ttl() {
+        use std::sync::Barrier;
+
+        let now = Arc::new(AtomicU64::new(10_000));
+        let entered_renew = Arc::new(Barrier::new(2));
+        let reload_done = Arc::new(Barrier::new(2));
+
+        struct BlockingRenewBackend {
+            inner: InMemoryLeaseBackend,
+            entered_renew: Arc<Barrier>,
+            reload_done: Arc<Barrier>,
+            block_once: std::sync::atomic::AtomicBool,
+        }
+        impl LeaseBackend for BlockingRenewBackend {
+            fn try_acquire(
+                &self,
+                key: &str,
+                holder_id: &str,
+                ttl: Duration,
+            ) -> Result<Option<LeaseState>, LeaseError> {
+                self.inner.try_acquire(key, holder_id, ttl)
+            }
+            fn renew(
+                &self,
+                key: &str,
+                holder_id: &str,
+                epoch: u64,
+                ttl: Duration,
+            ) -> Result<Option<LeaseState>, LeaseError> {
+                if self.block_once.swap(false, Ordering::AcqRel) {
+                    self.entered_renew.wait();
+                    self.reload_done.wait();
+                }
+                self.inner.renew(key, holder_id, epoch, ttl)
+            }
+            fn release(&self, key: &str, holder_id: &str, epoch: u64) -> Result<(), LeaseError> {
+                self.inner.release(key, holder_id, epoch)
+            }
+            fn current(&self, key: &str) -> Result<Option<LeaseState>, LeaseError> {
+                self.inner.current(key)
+            }
+            fn now_ms(&self) -> u64 {
+                self.inner.now_ms()
+            }
+        }
+
+        let clock = Arc::clone(&now);
+        let backend = Arc::new(BlockingRenewBackend {
+            inner: InMemoryLeaseBackend::with_clock(Arc::new(move || clock.load(Ordering::SeqCst))),
+            entered_renew: Arc::clone(&entered_renew),
+            reload_done: Arc::clone(&reload_done),
+            block_once: std::sync::atomic::AtomicBool::new(true),
+        });
+        let mgr = LeaseManager::new(
+            backend,
+            LeaseConfig::new("omega/ph020-race", "node-a", Duration::from_secs(30)).expect("cfg"),
+        );
+        mgr.try_acquire().expect("acquire").expect("leader");
+
+        let tmp = std::env::temp_dir().join(format!("omega-ph020-race-{}", crate::new_uuid()));
+        std::fs::create_dir_all(&tmp).expect("tmp dir");
+        let path = tmp.join("lease.toml");
+        std::fs::write(
+            &path,
+            "ttl_ms = 4000
+renew_interval_ms = 1000
+",
+        )
+        .expect("write toml");
+
+        let mgr_renew = mgr.clone();
+        let handle = std::thread::spawn(move || mgr_renew.renew());
+
+        entered_renew.wait();
+        mgr.reload_ttl_from_toml(&path).expect("concurrent reload");
+        reload_done.wait();
+
+        let renewed = handle
+            .join()
+            .expect("join renew")
+            .expect("renew succeeds with updated ttl");
+        assert!(
+            renewed.expires_at_ms <= 14_000,
+            "stale 30s TTL leaked into renewed state: {}",
+            renewed.expires_at_ms
+        );
+        assert!(
+            mgr.local_lease()
+                .expect("local")
+                .expect("active")
+                .expires_at_ms
+                <= 14_000
+        );
+        assert!(
+            mgr.current_leader()
+                .expect("current")
+                .expect("active")
+                .expires_at_ms
+                <= 14_000
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn ph020_etcd_and_consul_backends_reflect_dynamic_ttl_updates() {
+        let etcd =
+            EtcdLeaseBackend::new_with_ttl("https://127.0.0.1:2379", Duration::from_secs(15))
+                .expect("etcd");
+        assert_eq!(etcd.effective_ttl(), Duration::from_secs(15));
+        etcd.set_ttl(Duration::from_secs(6));
+        assert_eq!(etcd.effective_ttl(), Duration::from_secs(6));
+
+        let consul =
+            ConsulLeaseBackend::new_with_ttl("https://127.0.0.1:8500", Duration::from_secs(15))
+                .expect("consul");
+        assert_eq!(consul.effective_ttl(), Duration::from_secs(15));
+        consul.set_ttl(Duration::from_secs(8));
+        assert_eq!(consul.effective_ttl(), Duration::from_secs(8));
     }
 }
