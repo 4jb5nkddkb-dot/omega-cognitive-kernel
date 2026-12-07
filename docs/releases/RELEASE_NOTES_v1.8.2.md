@@ -1,32 +1,25 @@
-# Omega Cognitive Kernel v1.8.2 发布说明（预发布工作草稿）
+# Omega Cognitive Kernel v1.8.2 Release Notes
 
-> **尚未发布。** 当前稳定版本为 `v1.8.1`，仓库版本号仍为 `1.8.1`。本文件只是文档占位/工作草稿，不代表 v1.8.2 功能、测试、GitHub Release、crates.io 或 PyPI 已完成。只能在 PH-050 RC 验收前，根据已合入 `main` 的 PR 和真实验证结果更新；PH-051、打 tag 和正式发布由 Zhanying 负责。
+`v1.8.2` completes the **Production Hardening** track (`PH-000` through `PH-050`), hardening HA leader-lease transport, fenced persistence crash recovery, low-cardinality operational metrics, OpenTelemetry OTLP/gRPC collector verification, and supply-chain CI gates.
 
-## 本次版本摘要
+## Highlights
 
-待 PH-000–PH-042 任务合入并由维护者确认后填写。只记录已合入的行为变化及用户可见影响，不从计划、未合并 PR 或未执行的测试推断完成情况。
+### HA Lease Transport, Integration & Semantics
+- **Hardened Transport (`PH-010`, `#294`):** Added `LeaseTransportConfig` for `EtcdLeaseBackend` and `ConsulLeaseBackend` with bounded connect/global timeouts, safe idempotent retries, HTTPS-only auth headers, optional custom CA / mTLS, strict endpoint validation, disabled redirects/proxies, and redacted `Debug` output.
+- **Stateful Consul & etcd v3 Integration Suites (`PH-011`, `#295`; `PH-012`, `#296`):** Added always-on stateful HTTP/TLS integration tests (`tests/consul_lease_integration.rs`, `tests/etcd_lease_integration.rs`), `deploy/ha-integration/docker-compose.yml`, and `docs/operations/HA_INTEGRATION_TESTING.md` covering dual-holder contention, renew/keepalive, release/revoke, TTL expiry, monotonic `ModifyIndex`/`mod_revision` epochs, 5xx retries, disconnects, service restarts, TLS, and ACL/auth enforcement.
+- **Cleanup & Dynamic TTL Consistency (`PH-013`, `#297`; `PH-020`, `#298`):** Added `LeaseError::CleanupFailed`, `LeaseCleanupMetrics`, idempotent `LeaseManager::drain_pending_cleanups()`, `LeaseBackend::set_ttl()`, `LeaseManager::update_ttl()`, and `ttl_generation` race guards.
 
-## 变更明细
+### Fenced Persistence & Async Parity
+- **HA Capability Guard (`PH-001`, `#293`):** Required explicit `supports_fenced_persistence()` on stores attached to HA sessions (`ScopedAdaptiveGuard::try_with_lease`) and revalidated active lease + fencing epoch before every HA commit.
+- **Fenced Crash Matrix (`PH-021`, `#299`):** Verified File/SQLite fenced commit fault matrices (partial write, `StorageFull`, flush, sync, rename, parent-sync, `SIGKILL`, corrupted `.fenced` / SQLite payload fail-closed, `SQLITE_FULL`, writer-lock `BUSY`, and independent SQLite `COMMIT` failure rollback).
+- **Async Parity (`PH-022`, `#300`):** Verified `AsyncStateStore` fenced revision/epoch parity across async adapters and Tokio blocking pools.
 
-### Added
+### Observability, Alerts & Supply-Chain Security
+- **Low-Cardinality HA Lease Metrics & Alerts (`PH-031`, `#302`):** Added `LeaseOperationalMetrics`, `LeaseManager::to_prometheus_text()`, `docs/LEASE_METRICS.md`, and the `omega-ha-lease.rules` `PrometheusRule` alert group in `deploy/alerts/omega-guardrails.yaml` with bounded `backend` labels only.
+- **Real OTLP/gRPC Collector E2E & Error Visibility (`PH-030`, `#301`):** Added in-process `tonic` HTTP/2 OTLP collector E2E tests (`tests/otel_collector_e2e.rs`), surfaced underlying gRPC export errors (including `UNAUTHENTICATED` and timeout) in `OtelError::Flush` and `OtelExporter::last_export_error()`, and redacted `OtelConfig` header values in `Debug`.
+- **Operations & CI Hardening (`PH-032`, `PH-040`, `PH-041`, `PH-042`):** Added [v1.8.2 Recovery Runbook](../operations/RECOVERY_RUNBOOK_v1.8.2.md), blocking `cargo-deny`/`cargo-audit` PR gates, least-privilege workflow checks, and release provenance verification.
 
-- 预备运维材料：[v1.8.2 运维与恢复手册](../operations/RECOVERY_RUNBOOK_v1.8.2.md)。手册明确标为预发布草稿；HA fenced restore 与故障演练尚待 PH-021/#299、PH-031/#302 及相关任务实测，不可当作已验收能力。
+## Upgrade & Operations
 
-### Fixed
-
-- 待确认：仅在对应修复 PR 已合并、验收测试实际通过后填写。
-
-### Changed
-
-- 待确认：仅记录最终版本兼容性/API/配置行为。
-
-## 验证与分发状态
-
-PH-050 RC 的实际命令、commit SHA、CI 与 upgrade/recovery/rollback 演练结论尚未提供；此处不得填入计划命令作为通过证据。v1.8.2 正式 tag、GitHub Release、crates.io 与 PyPI 发布均未授权本工作流执行。
-
-## 发布前更新清单
-
-- [ ] PH-000–PH-042 的最终合并范围和已知限制与 `CHANGELOG.md`、升级指南一致。
-- [ ] 由实际执行者填写命令、输出结论、commit SHA 和未覆盖项。
-- [ ] PH-050/#307 验收通过；明确哪些项目 deferred 以及影响。
-- [ ] 由 Zhanying 在自行启动 PH-051 前最终审阅本说明；本草稿不会创建 tag 或触发发布。
+- See [Upgrade Guide (v1.8.2)](UPGRADE_GUIDE_v1.8.2.md) for Rust/Python upgrade commands and HA compatibility notes.
+- See [Recovery Runbook (v1.8.2)](../operations/RECOVERY_RUNBOOK_v1.8.2.md) and [Lease Metrics](../LEASE_METRICS.md) for production alerting and incident procedures.
