@@ -160,4 +160,4 @@ Do not use the wheel checked into older development branches as a test dependenc
 
 ## License
 
-MIT for source code; see the repository `LICENSE` and `NOTICE` for license and trademark terms.
+Dual-licensed under `MIT OR Apache-2.0` for source code; see the repository `LICENSE-MIT`, `LICENSE-APACHE`, and `NOTICE` for license and trademark terms.

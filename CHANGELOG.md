@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.8.3] - 2026-12-07
+
+### Changed
+- **Dual-License (`MIT OR Apache-2.0`):** Adopted the standard Rust ecosystem dual license (`LICENSE-MIT` and `LICENSE-APACHE`) across the Rust crate, PyO3 Python bindings, plugin manifest, `NOTICE`, and `README.md`, adding Apache-2.0's explicit patent grant and attribution terms while keeping MIT compatibility.
+- Bump the Rust crate, Python binding, and plugin manifest versions to `1.8.3`.
+
 ## [1.8.2] - 2026-12-07
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v1.8.2.md) and [upgrade guide](docs/releases/UPGRADE_GUIDE_v1.8.2.md).

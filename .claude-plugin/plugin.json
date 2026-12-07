@@ -1,13 +1,13 @@
 {
   "name": "omega-cognitive-kernel",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "description": "Bounded, auditable adaptive guardrails for AI agents and API gateways via native Rust MCP server (omega-kernel mcp-serve) and bundled workflow skills.",
   "author": {
     "name": "omega-cognitive-kernel contributors",
     "url": "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel"
   },
   "repository": "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel",
-  "license": "MIT",
+  "license": "MIT OR Apache-2.0",
   "keywords": [
     "mcp",
     "guardrails",

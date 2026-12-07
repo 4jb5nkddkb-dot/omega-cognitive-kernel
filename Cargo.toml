@@ -1,11 +1,11 @@
 [package]
 name = "omega-cognitive-kernel"
-version = "1.8.2"
+version = "1.8.3"
 edition = "2021"
 rust-version = "1.89"
 default-run = "omega-kernel"
 description = "Online strategy-patch runtime: training-free RuleEffect adaptation with audit and rollback"
-license = "MIT"
+license = "MIT OR Apache-2.0"
 authors = ["Omega Core Contributors"]
 readme = "README.md"
 repository = "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel"
@@ -18,7 +18,8 @@ include = [
   "benches/**/*",
   "Cargo.toml",
   "README.md",
-  "LICENSE",
+  "LICENSE-MIT",
+  "LICENSE-APACHE",
   "NOTICE",
   "CHANGELOG.md",
   "ARCHITECTURE.md",
