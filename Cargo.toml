@@ -109,7 +109,7 @@ tracing-subscriber = "0.3"
 [target.'cfg(any(unix, windows))'.dependencies]
 fs2 = { version = "0.4", optional = true }
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"], optional = true }
-egui = { version = "0.37", optional = true }
+egui = { version = "0.38", optional = true }
 # rfd's build script hard-fails on Linux/BSD unless exactly one backend is
 # selected, and `xdg-portal` requires an async runtime feature. Keep
 # `default-features = false` (to stay off gtk3 and its system libs) but pick the
