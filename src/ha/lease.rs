@@ -1391,20 +1391,24 @@ fn encode_consul_path(input: &str) -> String {
     out
 }
 
+struct LeaseManagerInner {
+    backend: Arc<dyn LeaseBackend>,
+    config: RwLock<LeaseConfig>,
+    local_lease: RwLock<Option<LeaseState>>,
+    operation_generation: AtomicU64,
+    ttl_generation: AtomicU64,
+}
+
 /// Coordinates single-active leader election, lease renewal, and fencing epochs.
 #[derive(Clone)]
 pub struct LeaseManager {
-    backend: Arc<dyn LeaseBackend>,
-    config: Arc<RwLock<LeaseConfig>>,
-    local_lease: Arc<RwLock<Option<LeaseState>>>,
-    operation_generation: Arc<AtomicU64>,
-    ttl_generation: Arc<AtomicU64>,
+    inner: Arc<LeaseManagerInner>,
 }
 
 impl fmt::Debug for LeaseManager {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let cfg = self.config.read().ok().map(|c| c.clone());
-        let local = self.local_lease.read().ok().and_then(|l| l.clone());
+        let cfg = self.inner.config.read().ok().map(|c| c.clone());
+        let local = self.inner.local_lease.read().ok().and_then(|l| l.clone());
         f.debug_struct("LeaseManager")
             .field("config", &cfg)
             .field("local_lease", &local)
@@ -1417,11 +1421,13 @@ impl LeaseManager {
     pub fn new(backend: Arc<dyn LeaseBackend>, config: LeaseConfig) -> Self {
         backend.set_ttl(config.ttl);
         Self {
-            backend,
-            config: Arc::new(RwLock::new(config)),
-            local_lease: Arc::new(RwLock::new(None)),
-            operation_generation: Arc::new(AtomicU64::new(0)),
-            ttl_generation: Arc::new(AtomicU64::new(0)),
+            inner: Arc::new(LeaseManagerInner {
+                backend,
+                config: RwLock::new(config),
+                local_lease: RwLock::new(None),
+                operation_generation: AtomicU64::new(0),
+                ttl_generation: AtomicU64::new(0),
+            }),
         }
     }
 
@@ -1456,7 +1462,8 @@ impl LeaseManager {
 
     /// Returns a snapshot of the current [`LeaseConfig`].
     pub fn config(&self) -> Result<LeaseConfig, LeaseError> {
-        self.config
+        self.inner
+            .config
             .read()
             .map(|c| c.clone())
             .map_err(|_| LeaseError::Backend("lease config lock poisoned".to_string()))
@@ -1489,20 +1496,22 @@ impl LeaseManager {
 
         let updated_cfg = {
             let mut cfg = self
+                .inner
                 .config
                 .write()
                 .map_err(|_| LeaseError::Backend("lease config lock poisoned".to_string()))?;
             cfg.ttl = ttl;
             cfg.renew_interval = renew;
-            self.ttl_generation.fetch_add(1, Ordering::AcqRel);
-            self.backend.set_ttl(ttl);
+            self.inner.ttl_generation.fetch_add(1, Ordering::AcqRel);
+            self.inner.backend.set_ttl(ttl);
             cfg.clone()
         };
 
-        let now = self.backend.now_ms();
+        let now = self.inner.backend.now_ms();
         let tightened_deadline = now.saturating_add(ttl_ms);
         let tighten_target = {
             let mut local = self
+                .inner
                 .local_lease
                 .write()
                 .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))?;
@@ -1520,16 +1529,16 @@ impl LeaseManager {
         };
 
         if let Some(epoch) = tighten_target {
-            if let Ok(Some(backend_state)) = self.backend.renew(
+            if let Ok(Some(backend_state)) = self.inner.backend.renew(
                 &updated_cfg.lease_key,
                 &updated_cfg.holder_id,
                 epoch,
                 updated_cfg.ttl,
             ) {
-                let mut local = self
-                    .local_lease
-                    .write()
-                    .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))?;
+                let mut local =
+                    self.inner.local_lease.write().map_err(|_| {
+                        LeaseError::Backend("local lease lock poisoned".to_string())
+                    })?;
                 if let Some(cur) = local.as_mut() {
                     if cur.epoch == epoch {
                         cur.expires_at_ms = cur.expires_at_ms.min(backend_state.expires_at_ms);
@@ -1564,27 +1573,33 @@ impl LeaseManager {
 
     /// Attempts to acquire leadership for this node.
     pub fn try_acquire(&self) -> Result<Option<LeaseState>, LeaseError> {
-        let generation = self.operation_generation.fetch_add(1, Ordering::AcqRel) + 1;
-        let ttl_gen = self.ttl_generation.load(Ordering::Acquire);
+        let generation = self
+            .inner
+            .operation_generation
+            .fetch_add(1, Ordering::AcqRel)
+            + 1;
+        let ttl_gen = self.inner.ttl_generation.load(Ordering::Acquire);
         let cfg = self.config()?;
-        let mut acquired = self
-            .backend
-            .try_acquire(&cfg.lease_key, &cfg.holder_id, cfg.ttl)?;
-        if self.operation_generation.load(Ordering::Acquire) != generation {
+        let mut acquired =
+            self.inner
+                .backend
+                .try_acquire(&cfg.lease_key, &cfg.holder_id, cfg.ttl)?;
+        if self.inner.operation_generation.load(Ordering::Acquire) != generation {
             if let Some(state) = acquired.as_ref() {
                 let _ = self
+                    .inner
                     .backend
                     .release(&cfg.lease_key, &cfg.holder_id, state.epoch);
             }
             return Ok(None);
         }
         if let Some(ref mut state) = acquired {
-            if self.ttl_generation.load(Ordering::Acquire) != ttl_gen {
+            if self.inner.ttl_generation.load(Ordering::Acquire) != ttl_gen {
                 let latest = self.config()?;
-                let now = self.backend.now_ms();
+                let now = self.inner.backend.now_ms();
                 let max_deadline = now.saturating_add(duration_to_ms(latest.ttl));
                 if state.expires_at_ms > max_deadline {
-                    if let Ok(Some(updated)) = self.backend.renew(
+                    if let Ok(Some(updated)) = self.inner.backend.renew(
                         &latest.lease_key,
                         &latest.holder_id,
                         state.epoch,
@@ -1597,6 +1612,7 @@ impl LeaseManager {
             }
         }
         let mut local = self
+            .inner
             .local_lease
             .write()
             .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))?;
@@ -1606,16 +1622,16 @@ impl LeaseManager {
 
     /// Renews the currently held leader lease. Returns `Err(LeaseError::Expired)` if lost.
     pub fn renew(&self) -> Result<LeaseState, LeaseError> {
-        let generation = self.operation_generation.load(Ordering::Acquire);
-        let ttl_gen = self.ttl_generation.load(Ordering::Acquire);
+        let generation = self.inner.operation_generation.load(Ordering::Acquire);
+        let ttl_gen = self.inner.ttl_generation.load(Ordering::Acquire);
         let cfg = self.config()?;
-        let now = self.backend.now_ms();
+        let now = self.inner.backend.now_ms();
         let cur = self.local_lease()?;
         let Some(cur) = cur else {
             return Err(LeaseError::Expired);
         };
         if cur.expires_at_ms <= now {
-            if let Ok(mut local) = self.local_lease.write() {
+            if let Ok(mut local) = self.inner.local_lease.write() {
                 if local.as_ref().map(|s| s.epoch) == Some(cur.epoch) {
                     *local = None;
                 }
@@ -1623,13 +1639,14 @@ impl LeaseManager {
             return Err(LeaseError::Expired);
         }
 
-        let mut renewed = self
-            .backend
-            .renew(&cfg.lease_key, &cfg.holder_id, cur.epoch, cfg.ttl)?;
+        let mut renewed =
+            self.inner
+                .backend
+                .renew(&cfg.lease_key, &cfg.holder_id, cur.epoch, cfg.ttl)?;
 
-        if self.ttl_generation.load(Ordering::Acquire) != ttl_gen {
+        if self.inner.ttl_generation.load(Ordering::Acquire) != ttl_gen {
             let latest = self.config()?;
-            let post_now = self.backend.now_ms();
+            let post_now = self.inner.backend.now_ms();
             let current_local = self.local_lease()?;
             if current_local
                 .as_ref()
@@ -1637,9 +1654,12 @@ impl LeaseManager {
             {
                 return Err(LeaseError::Expired);
             }
-            renewed =
-                self.backend
-                    .renew(&latest.lease_key, &latest.holder_id, cur.epoch, latest.ttl)?;
+            renewed = self.inner.backend.renew(
+                &latest.lease_key,
+                &latest.holder_id,
+                cur.epoch,
+                latest.ttl,
+            )?;
             if let Some(ref mut state) = renewed {
                 let cap = post_now.saturating_add(duration_to_ms(latest.ttl));
                 state.expires_at_ms = state.expires_at_ms.min(cap);
@@ -1647,10 +1667,11 @@ impl LeaseManager {
         }
 
         let mut local = self
+            .inner
             .local_lease
             .write()
             .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))?;
-        if self.operation_generation.load(Ordering::Acquire) != generation
+        if self.inner.operation_generation.load(Ordering::Acquire) != generation
             || local.as_ref().map(|state| state.epoch) != Some(cur.epoch)
         {
             return Err(LeaseError::Expired);
@@ -1659,6 +1680,7 @@ impl LeaseManager {
             Some(mut state) => {
                 let latest = self.config()?;
                 let cap = self
+                    .inner
                     .backend
                     .now_ms()
                     .saturating_add(duration_to_ms(latest.ttl));
@@ -1675,15 +1697,19 @@ impl LeaseManager {
 
     /// Voluntarily releases this node's leader lease if currently held.
     pub fn release(&self) -> Result<(), LeaseError> {
-        self.operation_generation.fetch_add(1, Ordering::AcqRel);
+        self.inner
+            .operation_generation
+            .fetch_add(1, Ordering::AcqRel);
         let cfg = self.config()?;
         let cur = self
+            .inner
             .local_lease
             .write()
             .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))?
             .take();
         if let Some(cur) = cur {
-            self.backend
+            self.inner
+                .backend
                 .release(&cfg.lease_key, &cfg.holder_id, cur.epoch)?;
         }
         Ok(())
@@ -1691,7 +1717,8 @@ impl LeaseManager {
 
     /// Returns the locally cached lease snapshot (may be expired if not yet checked).
     pub fn local_lease(&self) -> Result<Option<LeaseState>, LeaseError> {
-        self.local_lease
+        self.inner
+            .local_lease
             .read()
             .map(|l| l.clone())
             .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))
@@ -1700,12 +1727,16 @@ impl LeaseManager {
     /// Queries the backend for the currently active leader lease.
     pub fn current_leader(&self) -> Result<Option<LeaseState>, LeaseError> {
         let cfg = self.config()?;
-        let now = self.backend.now_ms();
+        let now = self.inner.backend.now_ms();
         let cap = now.saturating_add(duration_to_ms(cfg.ttl));
-        Ok(self.backend.current(&cfg.lease_key)?.and_then(|mut state| {
-            state.expires_at_ms = state.expires_at_ms.min(cap);
-            (state.expires_at_ms > now).then_some(state)
-        }))
+        Ok(self
+            .inner
+            .backend
+            .current(&cfg.lease_key)?
+            .and_then(|mut state| {
+                state.expires_at_ms = state.expires_at_ms.min(cap);
+                (state.expires_at_ms > now).then_some(state)
+            }))
     }
 
     /// Returns `true` if this node currently holds an unexpired leader lease verified
@@ -1729,12 +1760,12 @@ impl LeaseManager {
         let Ok(cfg) = self.config() else {
             return false;
         };
-        let now = self.backend.now_ms();
+        let now = self.inner.backend.now_ms();
         if local.epoch != expected_epoch || local.expires_at_ms <= now {
             return false;
         }
         matches!(
-            self.backend.current(&cfg.lease_key),
+            self.inner.backend.current(&cfg.lease_key),
             Ok(Some(active))
                 if active.holder_id == cfg.holder_id
                     && active.epoch == expected_epoch
@@ -1749,13 +1780,13 @@ impl LeaseManager {
     /// reconciliation in [`crate::ScopedAdaptiveGuard`]).
     pub fn ensure_leader(&self) -> Result<LeaseState, LeaseError> {
         let cfg = self.config()?;
-        let now = self.backend.now_ms();
+        let now = self.inner.backend.now_ms();
         let cap = now.saturating_add(duration_to_ms(cfg.ttl));
         let local = self.local_lease()?;
 
         if let Some(cur) = local {
             if cur.expires_at_ms > now {
-                if let Some(mut active) = self.backend.current(&cfg.lease_key)? {
+                if let Some(mut active) = self.inner.backend.current(&cfg.lease_key)? {
                     active.expires_at_ms = active.expires_at_ms.min(cur.expires_at_ms).min(cap);
                     if active.holder_id == cfg.holder_id
                         && active.epoch == cur.epoch
@@ -1766,7 +1797,7 @@ impl LeaseManager {
                 }
             }
             // Local lease expired or superseded; clear cache before failing closed or re-acquiring.
-            if let Ok(mut guard) = self.local_lease.write() {
+            if let Ok(mut guard) = self.inner.local_lease.write() {
                 *guard = None;
             }
         }
@@ -1775,7 +1806,11 @@ impl LeaseManager {
             return Ok(acquired);
         }
 
-        let current_holder = self.backend.current(&cfg.lease_key)?.map(|s| s.holder_id);
+        let current_holder = self
+            .inner
+            .backend
+            .current(&cfg.lease_key)?
+            .map(|s| s.holder_id);
         Err(LeaseError::NotLeader { current_holder })
     }
 }
