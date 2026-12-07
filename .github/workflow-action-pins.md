@@ -8,9 +8,7 @@ All external actions in `.github/workflows/` are pinned to immutable 40-characte
 | `actions/download-artifact@v8` | `actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333` | Retrieve build artifacts |
 | `actions/setup-python@v7` | `actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0` | Provision Python runtimes |
 | `actions/upload-artifact@v7` | `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9` | Publish workflow artifacts |
-| `dtolnay/rust-toolchain@stable` | `dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca` | Install stable Rust toolchain |
-| `dtolnay/rust-toolchain@1.89.0` | `dtolnay/rust-toolchain@d92bbbb03544f480ed5c7ba4b54020e4ed2c4f65` | Install MSRV toolchain |
-| `dtolnay/rust-toolchain@1.95.0` | `dtolnay/rust-toolchain@1961bfc0c4a8bf07e0a0c98e1e2459c642ea70a0` | Install pinned compatibility toolchain |
+| `dtolnay/rust-toolchain@master` | `dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc` | Install Rust toolchain (explicit `with: toolchain: 1.89.0 / 1.95.0 / stable`) |
 | `Swatinem/rust-cache@v2` | `Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0` | Cache Rust build artifacts |
 | `EmbarkStudios/cargo-deny-action@v2` | `EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa` | Run dependency policy checks |
 | `peter-evans/create-pull-request@v7` | `peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676` | Create automation PRs |
