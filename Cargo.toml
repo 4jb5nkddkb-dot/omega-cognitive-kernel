@@ -96,7 +96,7 @@ reqwest = { version = "0.12", optional = true, features = ["json", "rustls-tls",
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"], optional = true }
 url = { version = "2.5", optional = true }
 getrandom = { version = "0.2", optional = true }
-notify = { version = "6", optional = true, features = ["mio"] }
+notify = { version = "9", optional = true, features = ["mio"] }
 opentelemetry = { version = "0.33", default-features = false, features = ["metrics", "trace"], optional = true }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["metrics", "trace", "rt-tokio"], optional = true }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "metrics", "trace"], optional = true }
