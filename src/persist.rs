@@ -2109,4 +2109,91 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn ph021_sqlite_commit_failure_rolls_back_and_preserves_last_fenced_snapshot() {
+        let dir = std::env::temp_dir().join(format!(
+            "omega-sqlite-commit-fail-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system time")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let db_path = dir.join("state.sqlite3");
+        let store = SqliteStateStore::open(&db_path).expect("open sqlite store");
+
+        let committed = KernelSnapshot {
+            total_steps: 42,
+            ..KernelSnapshot::default()
+        };
+        store
+            .save_snapshot_fenced(&committed, 0, 7)
+            .expect("seed committed fenced snapshot");
+
+        // Install a DEFERRABLE INITIALLY DEFERRED foreign key violation triggered on UPDATE
+        // so BEGIN IMMEDIATE and UPDATE both succeed and SQLite fails specifically at COMMIT.
+        {
+            let conn = store.connection.lock().expect("lock sqlite connection");
+            conn.execute_batch(
+                "PRAGMA foreign_keys = ON;
+                 CREATE TABLE commit_fail_parent (id INTEGER PRIMARY KEY);
+                 CREATE TABLE commit_fail_child (
+                     parent_id INTEGER NOT NULL REFERENCES commit_fail_parent(id) DEFERRABLE INITIALLY DEFERRED
+                 );
+                 CREATE TRIGGER fail_fenced_commit AFTER UPDATE ON omega_state
+                 BEGIN
+                     INSERT INTO commit_fail_child(parent_id) VALUES (999999);
+                 END;",
+            )
+            .expect("install deferred FK commit failure trigger");
+        }
+
+        let failed_update = KernelSnapshot {
+            total_steps: 99,
+            ..KernelSnapshot::default()
+        };
+        let err = store
+            .save_snapshot_fenced(&failed_update, 0, 8)
+            .expect_err("deferred FK violation must fail specifically at COMMIT");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("commit SQLite fenced transaction"),
+            "failure must originate from COMMIT step, got: {msg}"
+        );
+
+        // Verify previous committed snapshot and fencing epoch remain completely intact.
+        let loaded = store
+            .load_snapshot()
+            .expect("load after failed commit")
+            .expect("previously committed snapshot must survive");
+        assert_eq!(loaded.total_steps, 42);
+        {
+            let conn = store.connection.lock().expect("lock sqlite connection");
+            let epoch: i64 = conn
+                .query_row(
+                    "SELECT fencing_epoch FROM omega_state WHERE singleton_id = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("read fencing_epoch");
+            assert_eq!(epoch, 7);
+            // Drop trigger and confirm subsequent fenced commit advances cleanly.
+            conn.execute_batch("DROP TRIGGER fail_fenced_commit;")
+                .expect("drop trigger");
+        }
+
+        store
+            .save_snapshot_fenced(&failed_update, 0, 8)
+            .expect("subsequent fenced commit succeeds after recovery");
+        let recovered = store
+            .load_snapshot()
+            .expect("load recovered")
+            .expect("recovered snapshot present");
+        assert_eq!(recovered.total_steps, 99);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
