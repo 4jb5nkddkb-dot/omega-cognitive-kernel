@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -181,6 +182,11 @@ pub trait LeaseBackend: Send + Sync {
     /// Updates the backend's configured TTL when [`LeaseManager`] hot-reloads TTL settings.
     fn set_ttl(&self, _ttl: Duration) {}
 
+    /// Low-cardinality backend kind label used in operational metrics (`in_memory`, `etcd`, `consul`, `custom`).
+    fn backend_kind(&self) -> &'static str {
+        "custom"
+    }
+
     /// Returns the backend's current clock time in Unix milliseconds.
     fn now_ms(&self) -> u64 {
         system_now_ms()
@@ -337,6 +343,10 @@ impl LeaseBackend for InMemoryLeaseBackend {
             .and_then(|s| s.active.as_ref())
             .filter(|lease| lease.expires_at_ms > now)
             .cloned())
+    }
+
+    fn backend_kind(&self) -> &'static str {
+        "in_memory"
     }
 
     fn now_ms(&self) -> u64 {
@@ -1103,6 +1113,10 @@ impl LeaseBackend for EtcdLeaseBackend {
             self.ttl_ms.store(duration_to_ms(ttl), Ordering::Release);
         }
     }
+
+    fn backend_kind(&self) -> &'static str {
+        "etcd"
+    }
 }
 
 /// Minimal Consul HTTP Session/KV [`LeaseBackend`] (`/v1/session/*` & `/v1/kv/*`).
@@ -1365,6 +1379,10 @@ impl LeaseBackend for ConsulLeaseBackend {
             self.ttl_ms.store(duration_to_ms(ttl), Ordering::Release);
         }
     }
+
+    fn backend_kind(&self) -> &'static str {
+        "consul"
+    }
 }
 
 #[cfg(feature = "ureq")]
@@ -1494,6 +1512,162 @@ pub struct LeaseCleanupMetrics {
     pub pending: usize,
 }
 
+/// Low-cardinality operational metrics snapshot for [`LeaseManager`] and HA failover.
+///
+/// Exported Prometheus series attach only the bounded `backend` label (`in_memory`,
+/// `etcd`, `consul`, or `custom`) and never include unbounded `holder_id` or `lease_key`
+/// values.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaseOperationalMetrics {
+    /// Bounded coordination backend kind label (`in_memory`, `etcd`, `consul`, or `custom`).
+    pub backend: String,
+    /// Total lease renew attempts observed.
+    pub renew_count: u64,
+    /// Cumulative lease renew latency in milliseconds.
+    pub renew_latency_sum_ms: u64,
+    /// Maximum single lease renew latency observed in milliseconds.
+    pub renew_latency_max_ms: u64,
+    /// Total detected lease losses (expiry or supersession).
+    pub lease_loss_total: u64,
+    /// Total observed leader fencing epoch transitions.
+    pub epoch_changes_total: u64,
+    /// Latest leader fencing epoch held by this manager (`0` if never acquired).
+    pub current_epoch: u64,
+    /// Total HA writes or proposals rejected due to missing leadership or stale fencing epoch.
+    pub fenced_rejections_total: u64,
+    /// Total completed failover reconciliations.
+    pub reconcile_count: u64,
+    /// Cumulative reconciliation duration in milliseconds.
+    pub reconcile_duration_sum_ms: u64,
+    /// Maximum single reconciliation duration observed in milliseconds.
+    pub reconcile_duration_max_ms: u64,
+    /// Current number of unique leases queued for remote cleanup retry.
+    pub cleanup_pending: usize,
+    /// Total remote cleanup attempts that failed.
+    pub cleanup_failed_total: u64,
+    /// Total remote cleanup attempts that succeeded.
+    pub cleanup_succeeded_total: u64,
+}
+
+impl LeaseOperationalMetrics {
+    /// Formats these metrics in Prometheus text exposition format using only the bounded
+    /// `backend="..."` label (no high-cardinality `holder_id` or `lease_key` labels).
+    pub fn to_prometheus_text(&self) -> String {
+        let b = &self.backend;
+        let mut out = String::new();
+        let _ = writeln!(out, "# HELP omega_ha_lease_renew_duration_ms_sum Cumulative HA lease renew latency in milliseconds");
+        let _ = writeln!(out, "# TYPE omega_ha_lease_renew_duration_ms_sum counter");
+        let _ = writeln!(
+            out,
+            "omega_ha_lease_renew_duration_ms_sum{{backend=\"{b}\"}} {}",
+            self.renew_latency_sum_ms
+        );
+        let _ = writeln!(
+            out,
+            "# HELP omega_ha_lease_renew_duration_ms_count Total HA lease renew observations"
+        );
+        let _ = writeln!(out, "# TYPE omega_ha_lease_renew_duration_ms_count counter");
+        let _ = writeln!(
+            out,
+            "omega_ha_lease_renew_duration_ms_count{{backend=\"{b}\"}} {}",
+            self.renew_count
+        );
+        let _ = writeln!(out, "# HELP omega_ha_lease_renew_duration_ms_max Maximum observed HA lease renew latency in milliseconds");
+        let _ = writeln!(out, "# TYPE omega_ha_lease_renew_duration_ms_max gauge");
+        let _ = writeln!(
+            out,
+            "omega_ha_lease_renew_duration_ms_max{{backend=\"{b}\"}} {}",
+            self.renew_latency_max_ms
+        );
+        let _ = writeln!(
+            out,
+            "# HELP omega_ha_lease_loss_total Total detected HA leader lease losses"
+        );
+        let _ = writeln!(out, "# TYPE omega_ha_lease_loss_total counter");
+        let _ = writeln!(
+            out,
+            "omega_ha_lease_loss_total{{backend=\"{b}\"}} {}",
+            self.lease_loss_total
+        );
+        let _ = writeln!(
+            out,
+            "# HELP omega_ha_lease_epoch_changes_total Total HA leader fencing epoch transitions"
+        );
+        let _ = writeln!(out, "# TYPE omega_ha_lease_epoch_changes_total counter");
+        let _ = writeln!(
+            out,
+            "omega_ha_lease_epoch_changes_total{{backend=\"{b}\"}} {}",
+            self.epoch_changes_total
+        );
+        let _ = writeln!(out, "# HELP omega_ha_lease_current_epoch Latest HA leader fencing epoch held by this instance");
+        let _ = writeln!(out, "# TYPE omega_ha_lease_current_epoch gauge");
+        let _ = writeln!(
+            out,
+            "omega_ha_lease_current_epoch{{backend=\"{b}\"}} {}",
+            self.current_epoch
+        );
+        let _ = writeln!(out, "# HELP omega_ha_lease_fenced_rejections_total Total HA operations rejected due to non-leader or stale fencing epoch");
+        let _ = writeln!(out, "# TYPE omega_ha_lease_fenced_rejections_total counter");
+        let _ = writeln!(
+            out,
+            "omega_ha_lease_fenced_rejections_total{{backend=\"{b}\"}} {}",
+            self.fenced_rejections_total
+        );
+        let _ = writeln!(out, "# HELP omega_ha_lease_reconcile_duration_ms_sum Cumulative HA failover reconciliation duration in milliseconds");
+        let _ = writeln!(
+            out,
+            "# TYPE omega_ha_lease_reconcile_duration_ms_sum counter"
+        );
+        let _ = writeln!(
+            out,
+            "omega_ha_lease_reconcile_duration_ms_sum{{backend=\"{b}\"}} {}",
+            self.reconcile_duration_sum_ms
+        );
+        let _ = writeln!(out, "# HELP omega_ha_lease_reconcile_duration_ms_count Total HA failover reconciliations completed");
+        let _ = writeln!(
+            out,
+            "# TYPE omega_ha_lease_reconcile_duration_ms_count counter"
+        );
+        let _ = writeln!(
+            out,
+            "omega_ha_lease_reconcile_duration_ms_count{{backend=\"{b}\"}} {}",
+            self.reconcile_count
+        );
+        let _ = writeln!(out, "# HELP omega_ha_lease_reconcile_duration_ms_max Maximum observed HA failover reconciliation duration in milliseconds");
+        let _ = writeln!(out, "# TYPE omega_ha_lease_reconcile_duration_ms_max gauge");
+        let _ = writeln!(
+            out,
+            "omega_ha_lease_reconcile_duration_ms_max{{backend=\"{b}\"}} {}",
+            self.reconcile_duration_max_ms
+        );
+        let _ = writeln!(out, "# HELP omega_ha_lease_cleanup_pending Current number of pending remote lease cleanups queued for retry");
+        let _ = writeln!(out, "# TYPE omega_ha_lease_cleanup_pending gauge");
+        let _ = writeln!(
+            out,
+            "omega_ha_lease_cleanup_pending{{backend=\"{b}\"}} {}",
+            self.cleanup_pending
+        );
+        let _ = writeln!(
+            out,
+            "# HELP omega_ha_lease_cleanup_failed_total Total failed remote lease cleanup attempts"
+        );
+        let _ = writeln!(out, "# TYPE omega_ha_lease_cleanup_failed_total counter");
+        let _ = writeln!(
+            out,
+            "omega_ha_lease_cleanup_failed_total{{backend=\"{b}\"}} {}",
+            self.cleanup_failed_total
+        );
+        let _ = writeln!(out, "# HELP omega_ha_lease_cleanup_succeeded_total Total succeeded remote lease cleanup attempts");
+        let _ = writeln!(out, "# TYPE omega_ha_lease_cleanup_succeeded_total counter");
+        let _ = writeln!(
+            out,
+            "omega_ha_lease_cleanup_succeeded_total{{backend=\"{b}\"}} {}",
+            self.cleanup_succeeded_total
+        );
+        out
+    }
+}
+
 type PendingCleanupKey = (String, String, u64);
 
 struct LeaseManagerInner {
@@ -1506,6 +1680,16 @@ struct LeaseManagerInner {
     cleanup_succeeded: AtomicU64,
     cleanup_failed: AtomicU64,
     cleanup_retried: AtomicU64,
+    renew_count: AtomicU64,
+    renew_latency_sum_ms: AtomicU64,
+    renew_latency_max_ms: AtomicU64,
+    lease_loss_total: AtomicU64,
+    epoch_changes_total: AtomicU64,
+    current_epoch: AtomicU64,
+    fenced_rejections_total: AtomicU64,
+    reconcile_count: AtomicU64,
+    reconcile_duration_sum_ms: AtomicU64,
+    reconcile_duration_max_ms: AtomicU64,
 }
 
 /// Coordinates single-active leader election, lease renewal, and fencing epochs.
@@ -1540,6 +1724,16 @@ impl LeaseManager {
                 cleanup_succeeded: AtomicU64::new(0),
                 cleanup_failed: AtomicU64::new(0),
                 cleanup_retried: AtomicU64::new(0),
+                renew_count: AtomicU64::new(0),
+                renew_latency_sum_ms: AtomicU64::new(0),
+                renew_latency_max_ms: AtomicU64::new(0),
+                lease_loss_total: AtomicU64::new(0),
+                epoch_changes_total: AtomicU64::new(0),
+                current_epoch: AtomicU64::new(0),
+                fenced_rejections_total: AtomicU64::new(0),
+                reconcile_count: AtomicU64::new(0),
+                reconcile_duration_sum_ms: AtomicU64::new(0),
+                reconcile_duration_max_ms: AtomicU64::new(0),
             }),
         }
     }
@@ -1721,6 +1915,9 @@ impl LeaseManager {
                 }
             }
         }
+        if let Some(ref state) = acquired {
+            self.record_observed_epoch(state.epoch);
+        }
         let mut local = self
             .inner
             .local_lease
@@ -1732,12 +1929,15 @@ impl LeaseManager {
 
     /// Renews the currently held leader lease. Returns `Err(LeaseError::Expired)` if lost.
     pub fn renew(&self) -> Result<LeaseState, LeaseError> {
+        let started = Instant::now();
         let generation = self.inner.operation_generation.load(Ordering::Acquire);
         let ttl_gen = self.inner.ttl_generation.load(Ordering::Acquire);
         let cfg = self.config()?;
         let now = self.inner.backend.now_ms();
         let cur = self.local_lease()?;
         let Some(cur) = cur else {
+            self.record_renew_latency(started.elapsed());
+            self.inner.lease_loss_total.fetch_add(1, Ordering::Relaxed);
             return Err(LeaseError::Expired);
         };
         if cur.expires_at_ms <= now {
@@ -1746,6 +1946,8 @@ impl LeaseManager {
                     *local = None;
                 }
             }
+            self.record_renew_latency(started.elapsed());
+            self.inner.lease_loss_total.fetch_add(1, Ordering::Relaxed);
             return Err(LeaseError::Expired);
         }
 
@@ -1786,6 +1988,7 @@ impl LeaseManager {
         {
             return Err(LeaseError::Expired);
         }
+        self.record_renew_latency(started.elapsed());
         match renewed {
             Some(mut state) => {
                 let latest = self.config()?;
@@ -1800,6 +2003,7 @@ impl LeaseManager {
             }
             None => {
                 *local = None;
+                self.inner.lease_loss_total.fetch_add(1, Ordering::Relaxed);
                 Err(LeaseError::Expired)
             }
         }
@@ -1908,6 +2112,72 @@ impl LeaseManager {
         }
     }
 
+    fn record_observed_epoch(&self, epoch: u64) {
+        let prev = self.inner.current_epoch.swap(epoch, Ordering::AcqRel);
+        if prev != epoch {
+            self.inner
+                .epoch_changes_total
+                .fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn record_renew_latency(&self, elapsed: Duration) {
+        let ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        self.inner.renew_count.fetch_add(1, Ordering::Relaxed);
+        self.inner
+            .renew_latency_sum_ms
+            .fetch_add(ms, Ordering::Relaxed);
+        self.inner
+            .renew_latency_max_ms
+            .fetch_max(ms, Ordering::Relaxed);
+    }
+
+    /// Records a fenced write or non-leader rejection observed by a caller (for example
+    /// [`crate::ScopedAdaptiveGuard`]).
+    pub fn record_fenced_rejection(&self) {
+        self.inner
+            .fenced_rejections_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Records the duration of a completed HA failover reconciliation pass.
+    pub fn record_reconcile_duration(&self, elapsed: Duration) {
+        let ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+        self.inner.reconcile_count.fetch_add(1, Ordering::Relaxed);
+        self.inner
+            .reconcile_duration_sum_ms
+            .fetch_add(ms, Ordering::Relaxed);
+        self.inner
+            .reconcile_duration_max_ms
+            .fetch_max(ms, Ordering::Relaxed);
+    }
+
+    /// Returns a low-cardinality operational metrics snapshot for this [`LeaseManager`].
+    pub fn operational_metrics(&self) -> LeaseOperationalMetrics {
+        let cleanup = self.cleanup_metrics();
+        LeaseOperationalMetrics {
+            backend: self.inner.backend.backend_kind().to_string(),
+            renew_count: self.inner.renew_count.load(Ordering::Relaxed),
+            renew_latency_sum_ms: self.inner.renew_latency_sum_ms.load(Ordering::Relaxed),
+            renew_latency_max_ms: self.inner.renew_latency_max_ms.load(Ordering::Relaxed),
+            lease_loss_total: self.inner.lease_loss_total.load(Ordering::Relaxed),
+            epoch_changes_total: self.inner.epoch_changes_total.load(Ordering::Relaxed),
+            current_epoch: self.inner.current_epoch.load(Ordering::Relaxed),
+            fenced_rejections_total: self.inner.fenced_rejections_total.load(Ordering::Relaxed),
+            reconcile_count: self.inner.reconcile_count.load(Ordering::Relaxed),
+            reconcile_duration_sum_ms: self.inner.reconcile_duration_sum_ms.load(Ordering::Relaxed),
+            reconcile_duration_max_ms: self.inner.reconcile_duration_max_ms.load(Ordering::Relaxed),
+            cleanup_pending: cleanup.pending,
+            cleanup_failed_total: cleanup.failed,
+            cleanup_succeeded_total: cleanup.succeeded,
+        }
+    }
+
+    /// Renders HA lease operational metrics in Prometheus text exposition format.
+    pub fn to_prometheus_text(&self) -> String {
+        self.operational_metrics().to_prometheus_text()
+    }
+
     /// Returns the locally cached lease snapshot (may be expired if not yet checked).
     pub fn local_lease(&self) -> Result<Option<LeaseState>, LeaseError> {
         self.inner
@@ -1993,6 +2263,7 @@ impl LeaseManager {
             if let Ok(mut guard) = self.inner.local_lease.write() {
                 *guard = None;
             }
+            self.inner.lease_loss_total.fetch_add(1, Ordering::Relaxed);
         }
 
         if let Some(acquired) = self.try_acquire()? {
@@ -3004,5 +3275,61 @@ renew_interval_ms = 1000
         backend.fail_release.store(false, Ordering::Release);
         assert_eq!(mgr.drain_pending_cleanups().expect("drain"), 1);
         assert_eq!(mgr.cleanup_metrics().pending, 0);
+    }
+
+    #[test]
+    fn ph031_operational_metrics_cover_all_families_with_bounded_labels() {
+        let now = Arc::new(AtomicU64::new(1_000));
+        let clock = Arc::clone(&now);
+        let backend: Arc<dyn LeaseBackend> =
+            Arc::new(InMemoryLeaseBackend::with_clock(Arc::new(move || {
+                clock.load(Ordering::SeqCst)
+            })));
+        let secret_holder = "high-cardinality-pod-9f8e7d6c";
+        let secret_key = "tenant/very-specific-key-12345";
+        let mgr = LeaseManager::new(
+            backend,
+            LeaseConfig::new(secret_key, secret_holder, Duration::from_secs(5)).expect("cfg"),
+        );
+
+        mgr.try_acquire().expect("acquire").expect("leader");
+        mgr.renew().expect("renew");
+        mgr.record_fenced_rejection();
+        mgr.record_reconcile_duration(Duration::from_millis(12));
+
+        // Force lease expiry -> renew observes lease loss.
+        now.store(10_000, Ordering::SeqCst);
+        assert!(matches!(mgr.renew(), Err(LeaseError::Expired)));
+
+        let metrics = mgr.operational_metrics();
+        assert_eq!(metrics.backend, "in_memory");
+        assert_eq!(metrics.renew_count, 2);
+        assert_eq!(metrics.lease_loss_total, 1);
+        assert_eq!(metrics.epoch_changes_total, 1);
+        assert_eq!(metrics.current_epoch, 1);
+        assert_eq!(metrics.fenced_rejections_total, 1);
+        assert_eq!(metrics.reconcile_count, 1);
+        assert_eq!(metrics.reconcile_duration_max_ms, 12);
+        assert_eq!(metrics.cleanup_pending, 0);
+
+        let prom = mgr.to_prometheus_text();
+        for metric_name in [
+            "omega_ha_lease_renew_duration_ms_sum{backend=\"in_memory\"}",
+            "omega_ha_lease_renew_duration_ms_count{backend=\"in_memory\"} 2",
+            "omega_ha_lease_loss_total{backend=\"in_memory\"} 1",
+            "omega_ha_lease_epoch_changes_total{backend=\"in_memory\"} 1",
+            "omega_ha_lease_current_epoch{backend=\"in_memory\"} 1",
+            "omega_ha_lease_fenced_rejections_total{backend=\"in_memory\"} 1",
+            "omega_ha_lease_reconcile_duration_ms_max{backend=\"in_memory\"} 12",
+            "omega_ha_lease_cleanup_pending{backend=\"in_memory\"} 0",
+        ] {
+            assert!(
+                prom.contains(metric_name),
+                "missing expected metric line `{metric_name}` in:\n{prom}"
+            );
+        }
+        // High-cardinality holder_id and lease_key must never appear as Prometheus labels.
+        assert!(!prom.contains(secret_holder));
+        assert!(!prom.contains(secret_key));
     }
 }

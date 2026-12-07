@@ -98,3 +98,52 @@ spec:
               The learning system has low confidence in its current policy.
               This is expected during cold start or after significant regime changes.
             runbook_url: "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/docs/TROUBLESHOOTING.md#low-confidence"
+    - name: omega-ha-lease.rules
+      interval: 30s
+      rules:
+        - alert: OmegaLeaseLossDetected
+          expr: increase(omega_ha_lease_loss_total[5m]) > 0
+          for: 30s
+          labels:
+            severity: warning
+            component: ha-lease
+          annotations:
+            summary: "Omega HA leader lease loss detected"
+            description: |
+              Backend {{ $labels.backend }} recorded {{ $value }} leader lease loss event(s) in the last 5 minutes.
+              Verify backend connectivity and clock drift.
+            runbook_url: "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/docs/operations/RECOVERY_RUNBOOK_v1.8.2.md"
+        - alert: OmegaLeaseFencedRejections
+          expr: increase(omega_ha_lease_fenced_rejections_total[5m]) > 3
+          for: 1m
+          labels:
+            severity: warning
+            component: ha-lease
+          annotations:
+            summary: "Repeated HA fenced write rejections"
+            description: |
+              Backend {{ $labels.backend }} rejected {{ $value }} write(s) due to non-leader or stale fencing epoch in 5 minutes.
+            runbook_url: "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/docs/operations/RECOVERY_RUNBOOK_v1.8.2.md"
+        - alert: OmegaLeaseCleanupPending
+          expr: omega_ha_lease_cleanup_pending > 0
+          for: 2m
+          labels:
+            severity: warning
+            component: ha-lease
+          annotations:
+            summary: "Pending remote HA lease cleanups stuck"
+            description: |
+              Backend {{ $labels.backend }} has {{ $value }} remote lease cleanup(s) queued for retry.
+              Call drain_pending_cleanups() and inspect etcd/Consul reachability.
+            runbook_url: "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/docs/operations/RECOVERY_RUNBOOK_v1.8.2.md"
+        - alert: OmegaLeaseRenewLatencyHigh
+          expr: omega_ha_lease_renew_duration_ms_max > 1000
+          for: 1m
+          labels:
+            severity: warning
+            component: ha-lease
+          annotations:
+            summary: "High HA lease renewal latency"
+            description: |
+              Backend {{ $labels.backend }} observed a max lease renew latency of {{ $value }} ms (threshold: 1000 ms).
+            runbook_url: "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/docs/operations/RECOVERY_RUNBOOK_v1.8.2.md"

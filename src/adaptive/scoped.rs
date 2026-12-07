@@ -384,9 +384,10 @@ impl ScopedAdaptiveGuard {
         let Some(lease_mgr) = self.lease_manager.clone() else {
             return Ok(None);
         };
-        let lease = lease_mgr
-            .ensure_leader()
-            .map_err(|e| AdaptiveSessionError::Storage(format!("HA leader check failed: {e}")))?;
+        let lease = lease_mgr.ensure_leader().map_err(|e| {
+            lease_mgr.record_fenced_rejection();
+            AdaptiveSessionError::Storage(format!("HA leader check failed: {e}"))
+        })?;
         let changed = self.last_lease_epoch != Some(lease.epoch);
         self.last_lease_epoch = Some(lease.epoch);
         for guard in self.guards.values_mut() {
@@ -420,6 +421,7 @@ impl ScopedAdaptiveGuard {
     }
 
     fn reconcile_inner(&mut self) -> Result<usize, AdaptiveSessionError> {
+        let started = std::time::Instant::now();
         let scope_names: Vec<String> = self.guards.keys().cloned().collect();
         let ext = self.backend.extension();
         let mut reconciled = 0usize;
@@ -453,6 +455,9 @@ impl ScopedAdaptiveGuard {
         }
 
         self.reconcile_count = self.reconcile_count.saturating_add(1);
+        if let Some(ref lease_mgr) = self.lease_manager {
+            lease_mgr.record_reconcile_duration(started.elapsed());
+        }
         Ok(reconciled)
     }
 
@@ -510,11 +515,18 @@ impl ScopedAdaptiveGuard {
 
     /// Aggregates Prometheus exposition across all registered scopes with `scope="..."` labels.
     pub fn to_prometheus_text(&self) -> String {
-        aggregate_prometheus_text(
+        let mut out = aggregate_prometheus_text(
             self.guards
                 .iter()
                 .map(|(scope, guard)| (scope.as_str(), guard.to_prometheus_text())),
-        )
+        );
+        if let Some(ref lease_mgr) = self.lease_manager {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(&lease_mgr.to_prometheus_text());
+        }
+        out
     }
 
     fn require_guard(&self, scope: &str) -> Result<&AdaptiveGuard, AdaptiveSessionError> {

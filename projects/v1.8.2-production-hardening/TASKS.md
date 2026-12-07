@@ -79,8 +79,9 @@
 
 ### PH-031 Lease operational metrics
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** renew latency、lease loss、epoch change、fenced rejection、reconcile duration、cleanup pending。
+- **实现：** 新增 `LeaseOperationalMetrics` 与低基数 `backend` 标签（禁止 `holder_id`/`lease_key` 进入 Prometheus labels），在 `LeaseManager` 与 `ScopedAdaptiveGuard` 全链路采集续约延迟、租约丢失、epoch 切换、fenced 拒绝、reconcile 耗时与待清理队列指标，并新增 [docs/LEASE_METRICS.md](../../docs/LEASE_METRICS.md) 文档与 `deploy/alerts/omega-guardrails.yaml` 中的 `omega-ha-lease.rules` 告警规则组。
 - **验收：** 指标名称、类型、labels 有文档；高基数 holder/key 不直接进入无界 labels；至少有一组告警规则。
 
 ### PH-032 Recovery and operator runbook
