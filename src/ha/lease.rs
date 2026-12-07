@@ -106,6 +106,25 @@ pub enum LeaseError {
     Expired,
     /// Coordination backend I/O, HTTP, or serialization failure.
     Backend(String),
+    /// Local lease is invalidated, but remote release/revoke/destroy cleanup failed.
+    CleanupFailed {
+        /// Remote resource or cleanup operation that failed.
+        resource: String,
+        /// Underlying backend or transport error message.
+        detail: String,
+    },
+}
+
+impl LeaseError {
+    /// Returns `true` when this error indicates the lease is expired or held by another node.
+    pub fn is_lease_invalidated(&self) -> bool {
+        matches!(self, Self::Expired | Self::NotLeader { .. })
+    }
+
+    /// Returns `true` when local leadership ended but remote resource cleanup failed.
+    pub fn is_cleanup_failed(&self) -> bool {
+        matches!(self, Self::CleanupFailed { .. })
+    }
 }
 
 impl fmt::Display for LeaseError {
@@ -120,6 +139,9 @@ impl fmt::Display for LeaseError {
             } => write!(f, "node is not leader"),
             Self::Expired => write!(f, "leader lease expired"),
             Self::Backend(msg) => write!(f, "lease backend error: {msg}"),
+            Self::CleanupFailed { resource, detail } => {
+                write!(f, "lease cleanup failed for {resource}: {detail}")
+            }
         }
     }
 }
@@ -846,6 +868,25 @@ impl EtcdLeaseBackend {
         Duration::from_millis(self.ttl_ms.load(Ordering::Acquire))
     }
 
+    fn revoke_lease_id(&self, lease_id: i64) -> Result<(), LeaseError> {
+        match self.post_json(
+            "/v3/lease/revoke",
+            &serde_json::json!({ "ID": lease_id.to_string() }),
+            true,
+        ) {
+            Ok(_) => Ok(()),
+            Err(LeaseError::Backend(msg))
+                if msg.contains("lease not found") || msg.contains("HTTP 404") =>
+            {
+                Ok(())
+            }
+            Err(err) => Err(LeaseError::CleanupFailed {
+                resource: format!("etcd lease {lease_id}"),
+                detail: err.to_string(),
+            }),
+        }
+    }
+
     fn post_json(
         &self,
         path: &str,
@@ -916,11 +957,10 @@ impl LeaseBackend for EtcdLeaseBackend {
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false)
         {
-            let _ = self.post_json(
-                "/v3/lease/revoke",
-                &serde_json::json!({ "ID": lease_id.to_string() }),
-                true,
-            );
+            if let Err(err) = self.revoke_lease_id(lease_id) {
+                tracing::warn!(lease_id, error = %err, "etcd lease revoke failed after lost contention");
+                return Err(err);
+            }
             return Ok(None);
         }
 
@@ -936,11 +976,10 @@ impl LeaseBackend for EtcdLeaseBackend {
                 LeaseError::Backend("etcd transaction response is missing revision".to_string())
             })?;
         if epoch == 0 {
-            let _ = self.post_json(
-                "/v3/lease/revoke",
-                &serde_json::json!({ "ID": lease_id.to_string() }),
-                true,
-            );
+            if let Err(err) = self.revoke_lease_id(lease_id) {
+                tracing::warn!(lease_id, error = %err, "etcd lease revoke failed after invalid zero revision");
+                return Err(err);
+            }
             return Err(LeaseError::Backend(
                 "etcd transaction returned an invalid zero revision".to_string(),
             ));
@@ -1001,17 +1040,19 @@ impl LeaseBackend for EtcdLeaseBackend {
     }
 
     fn release(&self, key: &str, holder_id: &str, epoch: u64) -> Result<(), LeaseError> {
+        let map_key = (key.to_string(), holder_id.to_string(), epoch);
         let lease_id = self
             .lease_ids
             .lock()
-            .ok()
-            .and_then(|mut m| m.remove(&(key.to_string(), holder_id.to_string(), epoch)));
-        if let Some(lease_id) = lease_id {
-            let _ = self.post_json(
-                "/v3/lease/revoke",
-                &serde_json::json!({ "ID": lease_id.to_string() }),
-                true,
-            )?;
+            .map_err(|_| LeaseError::Backend("etcd lease handle map poisoned".to_string()))?
+            .get(&map_key)
+            .copied();
+        let Some(lease_id) = lease_id else {
+            return Ok(());
+        };
+        self.revoke_lease_id(lease_id)?;
+        if let Ok(mut map) = self.lease_ids.lock() {
+            map.remove(&map_key);
         }
         Ok(())
     }
@@ -1108,6 +1149,26 @@ impl ConsulLeaseBackend {
     pub fn effective_ttl(&self) -> Duration {
         Duration::from_millis(self.ttl_ms.load(Ordering::Acquire))
     }
+
+    fn destroy_session(&self, session_id: &str) -> Result<(), LeaseError> {
+        let destroy_path = format!("/v1/session/destroy/{session_id}");
+        let resp = self
+            .transport
+            .request("PUT", &destroy_path, None, None, true)
+            .map_err(|err| LeaseError::CleanupFailed {
+                resource: "consul session destroy".to_string(),
+                detail: err.to_string(),
+            })?;
+        if resp.status == 404 {
+            return Ok(());
+        }
+        resp.require_success("Consul")
+            .map(|_| ())
+            .map_err(|err| LeaseError::CleanupFailed {
+                resource: "consul session destroy".to_string(),
+                detail: err.to_string(),
+            })
+    }
 }
 
 #[cfg(feature = "ureq")]
@@ -1154,10 +1215,10 @@ impl LeaseBackend for ConsulLeaseBackend {
             .map_err(|e| LeaseError::Backend(format!("Consul KV acquire decode failed: {e}")))?;
 
         if !acquired {
-            let destroy_path = format!("/v1/session/destroy/{session_id}");
-            let _ = self
-                .transport
-                .request("PUT", &destroy_path, None, None, true);
+            if let Err(err) = self.destroy_session(&session_id) {
+                tracing::warn!(error = %err, "Consul session destroy failed after lost contention");
+                return Err(err);
+            }
             return Ok(None);
         }
 
@@ -1240,23 +1301,52 @@ impl LeaseBackend for ConsulLeaseBackend {
     }
 
     fn release(&self, key: &str, holder_id: &str, epoch: u64) -> Result<(), LeaseError> {
+        let map_key = (key.to_string(), holder_id.to_string(), epoch);
         let session_id = self
             .sessions
             .lock()
-            .ok()
-            .and_then(|mut m| m.remove(&(key.to_string(), holder_id.to_string(), epoch)));
-        if let Some(session_id) = session_id {
-            let encoded_key = encode_consul_path(key);
-            let release_path = format!("/v1/kv/{encoded_key}?release={session_id}");
-            let _ = self
-                .transport
-                .request("PUT", &release_path, None, None, true);
-            let destroy_path = format!("/v1/session/destroy/{session_id}");
-            let _ = self
-                .transport
-                .request("PUT", &destroy_path, None, None, true);
+            .map_err(|_| LeaseError::Backend("Consul session map poisoned".to_string()))?
+            .get(&map_key)
+            .cloned();
+        let Some(session_id) = session_id else {
+            return Ok(());
+        };
+        let encoded_key = encode_consul_path(key);
+        let release_path = format!("/v1/kv/{encoded_key}?release={session_id}");
+        let rel_res = self
+            .transport
+            .request("PUT", &release_path, None, None, true)
+            .and_then(|resp| {
+                if resp.status == 404 {
+                    Ok(())
+                } else {
+                    resp.require_success("Consul").map(|_| ())
+                }
+            })
+            .map_err(|err| LeaseError::CleanupFailed {
+                resource: "consul kv release".to_string(),
+                detail: err.to_string(),
+            });
+        let destroy_res = self.destroy_session(&session_id);
+        match (rel_res, destroy_res) {
+            (Ok(()), Ok(())) => {
+                if let Ok(mut map) = self.sessions.lock() {
+                    map.remove(&map_key);
+                }
+                Ok(())
+            }
+            (Err(rel_err), Ok(())) => {
+                // Session destroyed cleanly, so the lock is released; remove handle and surface release error.
+                if let Ok(mut map) = self.sessions.lock() {
+                    map.remove(&map_key);
+                }
+                Err(rel_err)
+            }
+            (_, Err(destroy_err)) => {
+                // Keep session handle so idempotent cleanup retries can destroy it later.
+                Err(destroy_err)
+            }
         }
-        Ok(())
     }
 
     fn current(&self, key: &str) -> Result<Option<LeaseState>, LeaseError> {
@@ -1391,12 +1481,31 @@ fn encode_consul_path(input: &str) -> String {
     out
 }
 
+/// Operational counters for lease release/revoke/session-destroy cleanup.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeaseCleanupMetrics {
+    /// Total remote cleanups completed successfully.
+    pub succeeded: u64,
+    /// Total remote cleanup attempts that failed.
+    pub failed: u64,
+    /// Total pending cleanup retry attempts executed via [`LeaseManager::drain_pending_cleanups`].
+    pub retried: u64,
+    /// Number of unique `(key, holder_id, epoch)` leases currently queued for cleanup retry.
+    pub pending: usize,
+}
+
+type PendingCleanupKey = (String, String, u64);
+
 struct LeaseManagerInner {
     backend: Arc<dyn LeaseBackend>,
     config: RwLock<LeaseConfig>,
     local_lease: RwLock<Option<LeaseState>>,
     operation_generation: AtomicU64,
     ttl_generation: AtomicU64,
+    pending_cleanups: Mutex<BTreeMap<PendingCleanupKey, ()>>,
+    cleanup_succeeded: AtomicU64,
+    cleanup_failed: AtomicU64,
+    cleanup_retried: AtomicU64,
 }
 
 /// Coordinates single-active leader election, lease renewal, and fencing epochs.
@@ -1427,6 +1536,10 @@ impl LeaseManager {
                 local_lease: RwLock::new(None),
                 operation_generation: AtomicU64::new(0),
                 ttl_generation: AtomicU64::new(0),
+                pending_cleanups: Mutex::new(BTreeMap::new()),
+                cleanup_succeeded: AtomicU64::new(0),
+                cleanup_failed: AtomicU64::new(0),
+                cleanup_retried: AtomicU64::new(0),
             }),
         }
     }
@@ -1586,10 +1699,7 @@ impl LeaseManager {
                 .try_acquire(&cfg.lease_key, &cfg.holder_id, cfg.ttl)?;
         if self.inner.operation_generation.load(Ordering::Acquire) != generation {
             if let Some(state) = acquired.as_ref() {
-                let _ = self
-                    .inner
-                    .backend
-                    .release(&cfg.lease_key, &cfg.holder_id, state.epoch);
+                self.release_remote_tracked(&cfg.lease_key, &cfg.holder_id, state.epoch)?;
             }
             return Ok(None);
         }
@@ -1695,7 +1805,48 @@ impl LeaseManager {
         }
     }
 
+    fn release_remote_tracked(
+        &self,
+        key: &str,
+        holder_id: &str,
+        epoch: u64,
+    ) -> Result<(), LeaseError> {
+        let entry = (key.to_string(), holder_id.to_string(), epoch);
+        match self.inner.backend.release(key, holder_id, epoch) {
+            Ok(()) => {
+                self.inner.cleanup_succeeded.fetch_add(1, Ordering::Relaxed);
+                if let Ok(mut pending) = self.inner.pending_cleanups.lock() {
+                    pending.remove(&entry);
+                }
+                Ok(())
+            }
+            Err(err) => {
+                self.inner.cleanup_failed.fetch_add(1, Ordering::Relaxed);
+                if let Ok(mut pending) = self.inner.pending_cleanups.lock() {
+                    pending.insert(entry, ());
+                }
+                tracing::warn!(
+                    epoch,
+                    error = %err,
+                    "remote lease cleanup failed; queued for idempotent retry"
+                );
+                Err(match err {
+                    cleanup @ LeaseError::CleanupFailed { .. } => cleanup,
+                    other => LeaseError::CleanupFailed {
+                        resource: format!("lease epoch {epoch}"),
+                        detail: other.to_string(),
+                    },
+                })
+            }
+        }
+    }
+
     /// Voluntarily releases this node's leader lease if currently held.
+    ///
+    /// Local leadership is always cleared before attempting remote cleanup. Repeated calls
+    /// are idempotent (`Ok(())` when no lease is held). If remote revoke/destroy fails, the
+    /// lease is queued for retry via [`Self::drain_pending_cleanups`] and
+    /// [`LeaseError::CleanupFailed`] is returned.
     pub fn release(&self) -> Result<(), LeaseError> {
         self.inner
             .operation_generation
@@ -1708,11 +1859,53 @@ impl LeaseManager {
             .map_err(|_| LeaseError::Backend("local lease lock poisoned".to_string()))?
             .take();
         if let Some(cur) = cur {
-            self.inner
-                .backend
-                .release(&cfg.lease_key, &cfg.holder_id, cur.epoch)?;
+            self.release_remote_tracked(&cfg.lease_key, &cfg.holder_id, cur.epoch)?;
         }
         Ok(())
+    }
+
+    /// Retries all queued failed remote lease cleanups idempotently.
+    ///
+    /// Returns the number of queued entries successfully cleaned up, or returns
+    /// [`LeaseError::CleanupFailed`] if one or more entries still fail (keeping them queued).
+    pub fn drain_pending_cleanups(&self) -> Result<usize, LeaseError> {
+        let entries: Vec<PendingCleanupKey> = self
+            .inner
+            .pending_cleanups
+            .lock()
+            .map_err(|_| LeaseError::Backend("pending cleanups mutex poisoned".to_string()))?
+            .keys()
+            .cloned()
+            .collect();
+        let mut cleaned = 0usize;
+        let mut last_err: Option<LeaseError> = None;
+        for (key, holder_id, epoch) in entries {
+            self.inner.cleanup_retried.fetch_add(1, Ordering::Relaxed);
+            match self.release_remote_tracked(&key, &holder_id, epoch) {
+                Ok(()) => cleaned += 1,
+                Err(err) => last_err = Some(err),
+            }
+        }
+        if let Some(err) = last_err {
+            return Err(err);
+        }
+        Ok(cleaned)
+    }
+
+    /// Returns operational counters for remote lease cleanup and pending retries.
+    pub fn cleanup_metrics(&self) -> LeaseCleanupMetrics {
+        let pending = self
+            .inner
+            .pending_cleanups
+            .lock()
+            .map(|m| m.len())
+            .unwrap_or(0);
+        LeaseCleanupMetrics {
+            succeeded: self.inner.cleanup_succeeded.load(Ordering::Relaxed),
+            failed: self.inner.cleanup_failed.load(Ordering::Relaxed),
+            retried: self.inner.cleanup_retried.load(Ordering::Relaxed),
+            pending,
+        }
     }
 
     /// Returns the locally cached lease snapshot (may be expired if not yet checked).
@@ -2650,5 +2843,166 @@ renew_interval_ms = 1000
         assert_eq!(consul.effective_ttl(), Duration::from_secs(15));
         consul.set_ttl(Duration::from_secs(8));
         assert_eq!(consul.effective_ttl(), Duration::from_secs(8));
+    }
+
+    #[test]
+    fn ph013_release_distinguishes_cleanup_failure_and_drains_idempotently() {
+        use std::sync::atomic::AtomicBool;
+
+        struct FlakyReleaseBackend {
+            inner: InMemoryLeaseBackend,
+            fail_release: AtomicBool,
+        }
+        impl LeaseBackend for FlakyReleaseBackend {
+            fn try_acquire(
+                &self,
+                key: &str,
+                holder_id: &str,
+                ttl: Duration,
+            ) -> Result<Option<LeaseState>, LeaseError> {
+                self.inner.try_acquire(key, holder_id, ttl)
+            }
+            fn renew(
+                &self,
+                key: &str,
+                holder_id: &str,
+                epoch: u64,
+                ttl: Duration,
+            ) -> Result<Option<LeaseState>, LeaseError> {
+                self.inner.renew(key, holder_id, epoch, ttl)
+            }
+            fn release(&self, key: &str, holder_id: &str, epoch: u64) -> Result<(), LeaseError> {
+                if self.fail_release.load(Ordering::Acquire) {
+                    return Err(LeaseError::Backend(
+                        "simulated 503 during revoke".to_string(),
+                    ));
+                }
+                self.inner.release(key, holder_id, epoch)
+            }
+            fn current(&self, key: &str) -> Result<Option<LeaseState>, LeaseError> {
+                self.inner.current(key)
+            }
+            fn now_ms(&self) -> u64 {
+                self.inner.now_ms()
+            }
+        }
+
+        let backend = Arc::new(FlakyReleaseBackend {
+            inner: InMemoryLeaseBackend::new(),
+            fail_release: AtomicBool::new(true),
+        });
+        let mgr = LeaseManager::new(
+            Arc::clone(&backend) as Arc<dyn LeaseBackend>,
+            LeaseConfig::new("omega/ph013", "node-a", Duration::from_secs(15)).expect("cfg"),
+        );
+        mgr.try_acquire().expect("acquire").expect("leader");
+        assert!(mgr.is_leader());
+
+        // Remote cleanup fails: local leadership is cleared, CleanupFailed is returned (not Expired).
+        let err = mgr.release().expect_err("cleanup failure must surface");
+        assert!(err.is_cleanup_failed());
+        assert!(!err.is_lease_invalidated());
+        assert!(!mgr.is_leader());
+        let renew_err = mgr.renew().expect_err("local lease is invalidated");
+        assert!(renew_err.is_lease_invalidated());
+        assert!(!renew_err.is_cleanup_failed());
+
+        let m = mgr.cleanup_metrics();
+        assert_eq!(m.failed, 1);
+        assert_eq!(m.pending, 1);
+
+        // Repeated release() when no local lease is held is idempotent.
+        mgr.release().expect("repeated release is idempotent");
+        assert_eq!(mgr.cleanup_metrics().pending, 1);
+
+        // Backend recovers -> drain_pending_cleanups() succeeds and clears queue idempotently.
+        backend.fail_release.store(false, Ordering::Release);
+        assert_eq!(mgr.drain_pending_cleanups().expect("drain succeeds"), 1);
+        assert_eq!(
+            mgr.drain_pending_cleanups().expect("second drain is noop"),
+            0
+        );
+        let m2 = mgr.cleanup_metrics();
+        assert_eq!(m2.pending, 0);
+        assert_eq!(m2.succeeded, 1);
+        assert_eq!(m2.retried, 1);
+    }
+
+    #[test]
+    fn ph013_superseded_try_acquire_surfaces_cleanup_error_and_queues_retry() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Barrier;
+
+        let entered_acquire = Arc::new(Barrier::new(2));
+        let release_done = Arc::new(Barrier::new(2));
+
+        struct RacingAcquireBackend {
+            inner: InMemoryLeaseBackend,
+            entered_acquire: Arc<Barrier>,
+            release_done: Arc<Barrier>,
+            fail_release: AtomicBool,
+        }
+        impl LeaseBackend for RacingAcquireBackend {
+            fn try_acquire(
+                &self,
+                key: &str,
+                holder_id: &str,
+                ttl: Duration,
+            ) -> Result<Option<LeaseState>, LeaseError> {
+                let res = self.inner.try_acquire(key, holder_id, ttl);
+                self.entered_acquire.wait();
+                self.release_done.wait();
+                res
+            }
+            fn renew(
+                &self,
+                key: &str,
+                holder_id: &str,
+                epoch: u64,
+                ttl: Duration,
+            ) -> Result<Option<LeaseState>, LeaseError> {
+                self.inner.renew(key, holder_id, epoch, ttl)
+            }
+            fn release(&self, key: &str, holder_id: &str, epoch: u64) -> Result<(), LeaseError> {
+                if self.fail_release.load(Ordering::Acquire) {
+                    return Err(LeaseError::Backend("network timeout".to_string()));
+                }
+                self.inner.release(key, holder_id, epoch)
+            }
+            fn current(&self, key: &str) -> Result<Option<LeaseState>, LeaseError> {
+                self.inner.current(key)
+            }
+            fn now_ms(&self) -> u64 {
+                self.inner.now_ms()
+            }
+        }
+
+        let backend = Arc::new(RacingAcquireBackend {
+            inner: InMemoryLeaseBackend::new(),
+            entered_acquire: Arc::clone(&entered_acquire),
+            release_done: Arc::clone(&release_done),
+            fail_release: AtomicBool::new(true),
+        });
+        let mgr = LeaseManager::new(
+            Arc::clone(&backend) as Arc<dyn LeaseBackend>,
+            LeaseConfig::new("omega/ph013-race", "node-a", Duration::from_secs(15)).expect("cfg"),
+        );
+
+        let mgr_acq = mgr.clone();
+        let h = std::thread::spawn(move || mgr_acq.try_acquire());
+        entered_acquire.wait();
+        mgr.release().expect("concurrent release");
+        release_done.wait();
+
+        let err = h
+            .join()
+            .expect("join")
+            .expect_err("orphaned cleanup failure must not be swallowed");
+        assert!(err.is_cleanup_failed());
+        assert_eq!(mgr.cleanup_metrics().pending, 1);
+
+        backend.fail_release.store(false, Ordering::Release);
+        assert_eq!(mgr.drain_pending_cleanups().expect("drain"), 1);
+        assert_eq!(mgr.cleanup_metrics().pending, 0);
     }
 }

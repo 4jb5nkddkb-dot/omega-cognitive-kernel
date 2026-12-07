@@ -41,8 +41,9 @@
 
 ### PH-013 Lease error and cleanup semantics
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** release/revoke/session destroy 错误分类、日志、metric 和后台 cleanup。
+- **实现：** 新增 `LeaseError::CleanupFailed { resource, detail }` 与 `is_lease_invalidated()`/`is_cleanup_failed()` 分类辅助；消除 `EtcdLeaseBackend`、`ConsulLeaseBackend` 与 `LeaseManager::try_acquire`/`release` 中的 `let _ =` 静默吞错并在失败时保留句柄以支持重试；新增 `LeaseCleanupMetrics`、幂等 `pending_cleanups` 重试队列与 `LeaseManager::drain_pending_cleanups()`/`cleanup_metrics()`。
 - **验收：** 能区分 lease 已失效与远端资源未清理；不会静默吞掉关键 cleanup error；重复 cleanup 幂等。
 
 ## P1 — TTL 与持久化一致性
