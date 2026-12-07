@@ -2,7 +2,7 @@
 
 This roadmap describes the next development sequence for Omega Cognitive Kernel based on the current source tree, Memory Bank, changelog, benchmarks, and the existing 0.5 roadmap.
 
-The project is on the `v1.8.1` stable release line across GitHub Releases, crates.io, and PyPI (on-disk schema `7`; Adaptive Kernel Protocol v1 promoted to Stable v1). It provides the core L0/L1/L2 loop, structured `RuleEffect` and bounded `PolicySchema` adaptation, pluggable `StateStore` (`File`, `Memory`, optional `sqlite`, `AsyncStateStore`), audit/replay, checkpoints/rollback, Prometheus metrics export, Python bindings with PEP 561 stubs, `no_std` / `wasm32` targets, and an optional dashboard.
+The project is on the `v1.8.3` (`MIT OR Apache-2.0`) stable release line across GitHub Releases, crates.io, and PyPI (on-disk schema `7`; Adaptive Kernel Protocol v1 promoted to Stable v1). It provides the core L0/L1/L2 loop, structured `RuleEffect` and bounded `PolicySchema` adaptation, pluggable `StateStore` (`File`, `Memory`, optional `sqlite`, `AsyncStateStore`), audit/replay, checkpoints/rollback, Prometheus metrics export, Python bindings with PEP 561 stubs, `no_std` / `wasm32` targets, and an optional dashboard.
 
 ## Planning principles
 
@@ -18,9 +18,9 @@ The project is on the `v1.8.1` stable release line across GitHub Releases, crate
 
 The current implementation provides a generic `Kernel<O, D, E>` over observer, decision maker, and executor adapters, a default model-based predictor, case/strategy/CAS memory, L1 patch reflection and sandbox validation, L2 fixed-point scoring and bounded modulation, consequence feedback and defensive mode, schema-versioned snapshots, atomic saves, append-only audit events, byte-offset audit polling, trajectory replay, checkpoints, rollback, status JSON, strategy-weight nudges, TOML configuration, async adapters, Python bindings, examples, and a GUI dashboard.
 
-### v1.8.2 Production Hardening
+### Active Product Track: Omega MCP Guard (`v1.9.0` → `v2.0.0`)
 
-`v1.8.1` 已由用户确认正式发布，作为下一阶段生产加固的稳定基线。针对综合评估中剩余的外部 lease transport、真实 etcd/Consul 集成、动态 TTL、HA StateStore capability、OTLP E2E、远端 cleanup、供应链门禁和 workflow 权限问题，统一执行仓库内的 [v1.8.2 Production Hardening 项目](projects/v1.8.2-production-hardening/README.md)。项目按 Phase 0–5 分阶段实施，P1 任务先于 v1.8.2 release candidate，避免将跨边界修复一次性混入主线。
+`v1.8.2` 生产加固项目（[v1.8.2 Production Hardening](projects/v1.8.2-production-hardening/README.md)）已全部完成并随 `v1.8.2` / `v1.8.3`（`MIT OR Apache-2.0`）正式发布。下一阶段以 **Omega MCP Guard** 为统一产品主线，按 `v1.9.0`（5 分钟上手与模板）→ `v1.10.0`（透明 `mcp-proxy`）→ `v1.11.0`（声明式策略与版本回滚）→ `v1.12.0`（多租户与可观测）→ `v1.13.0`（认证、HA 与返回前落盘审计，`TTL = 15s` / `N = 30s`）→ `v2.0.0`（只读跨 Server 统一视图封版）节奏推进，完整清单与验收标准见 [Omega MCP Guard 路线图](projects/v2.0-mcp-guard/ROADMAP.md)。
 
 ### Language and build compatibility
 
