@@ -10,6 +10,9 @@
 - Verify leadership before persisting initial bounds for HA scopes, and write them with the active fencing epoch.
 - Revalidate the active lease and matching epoch before every HA commit, including writes made through a mutable guard returned by `register`.
 
+### Documentation
+- Add a pre-release v1.8.2 operator recovery runbook and working drafts for the upgrade guide and release notes. HA fenced restore, production drill evidence, and PH-021/PH-031 signals remain pending; these drafts do not assert RC readiness.
+
 ## [1.8.1] - 2026-12-06
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v1.8.1.md) and [upgrade guide](docs/releases/UPGRADE_GUIDE_v1.8.1.md).
