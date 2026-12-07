@@ -238,6 +238,7 @@ impl EtcdFixture {
 
     fn restart_same_addr(&mut self) {
         self.stop_server();
+        self.state.lock().expect("lock etcd state").faults.clear();
         let mut restarted = Self::start_on(self.addr, self.use_tls, Arc::clone(&self.state));
         self.stop = Arc::clone(&restarted.stop);
         self.handle = restarted.handle.take();
