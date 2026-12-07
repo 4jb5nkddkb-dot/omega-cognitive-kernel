@@ -73,8 +73,9 @@
 
 ### PH-030 OTLP collector E2E
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** collector fixture、Counter 类型、headers、service.name、scope、flush、timeout。
+- **实现：** 新增基于 `tonic` 的真实本地 HTTP/2 OTLP/gRPC Collector 测试夹具 (`tests/otel_collector_e2e.rs`)，端到端验证单调 Counter (`Sum { is_monotonic: true }`)、无重复计数、gRPC metadata headers、`service.name`、`scope`、`force_flush`、超时中止与不可达非阻塞主循环；在 `OtelExporter` 中通过 `ObservingMetricExporter` 透传底层 gRPC 导出错误（含 `UNAUTHENTICATED` 认证失败）到 `OtelError::Flush`、`last_export_error()` 与 `tracing::warn!`，并对 `OtelConfig` 的 `Debug` 头部值做脱敏。
 - **验收：** collector 能收到正确 Counter；不可达 collector 不阻塞主循环；认证失败有可见错误。
 
 ### PH-031 Lease operational metrics
