@@ -2,16 +2,23 @@
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-12-07
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v1.8.2.md) and [upgrade guide](docs/releases/UPGRADE_GUIDE_v1.8.2.md).
+
 ### Added
-- Add shared `LeaseTransportConfig` for etcd/Consul with bounded connect/global timeouts and safe retries, HTTPS auth headers, optional CA/mTLS configuration, strict endpoint validation, disabled redirects/proxies, and redacted Debug output (`PH-010`, `#294`).
+- **Hardened HA Lease Transport (`PH-010`, `#294`):** Added shared `LeaseTransportConfig` for etcd/Consul with bounded connect/global timeouts, safe idempotent retries, HTTPS-only auth headers, optional CA/mTLS configuration, strict endpoint validation, disabled redirects/proxies, and redacted `Debug` output.
+- **Stateful Consul & etcd v3 Integration Suites (`PH-011`, `#295`; `PH-012`, `#296`):** Added always-on stateful HTTP/TLS integration tests (`tests/consul_lease_integration.rs`, `tests/etcd_lease_integration.rs`), `deploy/ha-integration/docker-compose.yml`, and `docs/operations/HA_INTEGRATION_TESTING.md` covering dual-holder contention, renew/keepalive, release/revoke, TTL expiry, monotonic `ModifyIndex`/`mod_revision` epochs, 5xx retries, disconnects, service restarts, TLS, and ACL/auth enforcement.
+- **Lease Error & Idempotent Cleanup Semantics (`PH-013`, `#297`):** Added `LeaseError::CleanupFailed`, `LeaseCleanupMetrics`, and idempotent `LeaseManager::drain_pending_cleanups()` while eliminating silent cleanup error swallowing in etcd/Consul/LeaseManager.
+- **Dynamic TTL Consistency (`PH-020`, `#298`):** Added `LeaseBackend::set_ttl()`, `LeaseManager::update_ttl()`, and `ttl_generation` race guards so hot-reloaded TTLs propagate atomically across all backend and lease paths without extending expired leases.
+- **Low-Cardinality HA Lease Operational Metrics & Alerts (`PH-031`, `#302`):** Added `LeaseOperationalMetrics`, `LeaseManager::to_prometheus_text()`, `docs/LEASE_METRICS.md`, and the `omega-ha-lease.rules` `PrometheusRule` alert group in `deploy/alerts/omega-guardrails.yaml` enforcing bounded `backend` labels (never emitting `holder_id` or `lease_key`).
+- **Real OTLP/gRPC Collector E2E & Export Error Visibility (`PH-030`, `#301`):** Added in-process `tonic` HTTP/2 OTLP collector E2E tests (`tests/otel_collector_e2e.rs`), surfaced underlying gRPC export errors (including `UNAUTHENTICATED` and timeout) via `OtelExporter::last_export_error()` and `OtelError::Flush`, and redacted `OtelConfig` header values in `Debug`.
+- **Fenced Persistence Crash Matrix & Async Parity (`PH-021`, `#299`; `PH-022`, `#300`):** Completed File/SQLite fenced crash & corruption fail-closed matrix (including SQLite independent `COMMIT` failure rollback) and Tokio `AsyncStateStore` fenced parity tests.
+- **CI, Supply-Chain & Operations Hardening (`PH-032`, `PH-040`, `PH-041`, `PH-042`):** Enforced blocking `cargo-deny` / `cargo-audit` PR gates, least-privilege workflow hardening, release provenance/checksums, and `docs/operations/RECOVERY_RUNBOOK_v1.8.2.md`.
 
 ### Changed
-- Require an explicitly advertised fenced-persistence capability for HA; add `ScopedAdaptiveGuard::try_with_lease` while preserving the legacy `with_lease` signature with fail-closed behavior.
-- Verify leadership before persisting initial bounds for HA scopes, and write them with the active fencing epoch.
-- Revalidate the active lease and matching epoch before every HA commit, including writes made through a mutable guard returned by `register`.
-
-### Documentation
-- Add a pre-release v1.8.2 operator recovery runbook and working drafts for the upgrade guide and release notes. HA fenced restore, production drill evidence, and PH-021/PH-031 signals remain pending; these drafts do not assert RC readiness.
+- Require an explicitly advertised fenced-persistence capability for HA (`PH-001`, `#293`); add `ScopedAdaptiveGuard::try_with_lease` while preserving legacy `with_lease` with fail-closed behavior and revalidating active lease + fencing epoch before every HA commit.
+- Bump the Rust crate, Python binding, and plugin manifest versions to `1.8.2`.
 
 ## [1.8.1] - 2026-12-06
 
