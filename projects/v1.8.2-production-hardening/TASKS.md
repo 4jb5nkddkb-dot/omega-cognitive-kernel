@@ -36,8 +36,9 @@
 
 ### PH-012 etcd real integration
 
-- **状态：** Planned
+- **状态：** In review
 - **范围：** 真实 etcd v3 gateway/service fixture。
+- **实现：** 新增状态化协议级 etcd v3 HTTP/TLS 网关集成测试套件 (`tests/etcd_lease_integration.rs`)，默认 CI 下自动覆盖 compare-and-put 事务竞争、lease keepalive/revoke、单调 `mod_revision` epoch、崩溃恢复与 TTL 自动过期、瞬态 503 重试与非幂等 `/v3/lease/grant` 保护、TCP 断连、同端口服务重启恢复、TLS 自定义 CA 与 `Authorization` fail-closed；同步补充 `OMEGA_TEST_ETCD_ENDPOINT` 真实容器联调测试与 [HA 集成测试说明](../../docs/operations/HA_INTEGRATION_TESTING.md)。
 - **验收：** transaction compare-and-put、lease keepalive/revoke、mod_revision epoch、crash recovery、TTL、断连和服务重启全部有自动测试。
 
 ### PH-013 Lease error and cleanup semantics
