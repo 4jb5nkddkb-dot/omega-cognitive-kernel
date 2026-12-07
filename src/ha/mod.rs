@@ -11,6 +11,6 @@ pub mod lease;
 #[cfg_attr(docsrs, doc(cfg(feature = "ureq")))]
 pub use lease::{ConsulLeaseBackend, EtcdLeaseBackend, LeaseTransportConfig};
 pub use lease::{
-    InMemoryLeaseBackend, LeaseBackend, LeaseConfig, LeaseError, LeaseManager, LeaseState,
-    LeaseTtlFileConfig, DEFAULT_LEASE_KEY, DEFAULT_LEASE_TTL,
+    InMemoryLeaseBackend, LeaseBackend, LeaseCleanupMetrics, LeaseConfig, LeaseError, LeaseManager,
+    LeaseState, LeaseTtlFileConfig, DEFAULT_LEASE_KEY, DEFAULT_LEASE_TTL,
 };
