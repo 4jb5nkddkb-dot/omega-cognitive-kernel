@@ -1,0 +1,16 @@
+# Policy example for wrapping `@modelcontextprotocol/server-filesystem` over stdio.
+# Launch (shadow default):
+#   omega-kernel mcp-proxy \
+#     --upstream "npx -y @modelcontextprotocol/server-filesystem /tmp/omega-sandbox" \
+#     --policy examples/mcp/proxy_policy_filesystem.toml \
+#     --audit-log /tmp/omega-fs-audit.jsonl
+
+default_action = "allow"
+deny_tools = ["delete_*", "move_file"]
+allowed_path_prefixes = ["/tmp/omega-sandbox"]
+max_calls_per_minute = 30
+
+[scopes.fs_writes]
+tools = ["write_file", "edit_file", "create_directory"]
+allowed_path_prefixes = ["/tmp/omega-sandbox/writable"]
+max_calls_per_minute = 10

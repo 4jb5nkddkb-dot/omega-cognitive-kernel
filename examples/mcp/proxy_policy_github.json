@@ -1,0 +1,19 @@
+{
+  "default_action": "allow",
+  "deny_tools": [
+    "delete_*",
+    "merge_pull_request",
+    "push_files"
+  ],
+  "max_calls_per_minute": 20,
+  "scopes": {
+    "github_writes": {
+      "tools": [
+        "create_issue",
+        "create_pull_request",
+        "add_issue_comment"
+      ],
+      "max_calls_per_minute": 5
+    }
+  }
+}
