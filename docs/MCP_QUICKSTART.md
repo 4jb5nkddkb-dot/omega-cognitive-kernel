@@ -1,5 +1,7 @@
 # 3-Minute MCP & Gateway Quickstart
 
+> **New here?** Start with the streamlined, zero-jargon 5-minute guide in [`docs/MCP.md`](MCP.md) (with 3 built-in templates, copy-paste configs, and the 30-second demo). This page remains for legacy reference.
+
 `omega-kernel mcp-serve` is a zero-dependency, single-binary JSON-RPC 2.0 Model Context Protocol (MCP) stdio server backed by Rust core `AdaptiveGuard`, `ScopedAdaptiveGuard`, and `AttributionTracker`.
 
 ## 1. Install the Binary

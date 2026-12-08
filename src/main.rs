@@ -800,22 +800,22 @@ fn main() -> anyhow::Result<()> {
         }
         Commands::McpServe {
             mode,
+            template,
+            list_templates,
             baseline_json,
             bounds_json,
             state_dir,
             state_dir_backend,
         } => {
-            let baseline: std::collections::BTreeMap<String, f64> =
-                serde_json::from_str(baseline_json)?;
-            let bounds: Option<
-                std::collections::BTreeMap<
-                    String,
-                    omega_cognitive_kernel::adaptive::ParameterBound,
-                >,
-            > = match bounds_json {
-                Some(raw) => Some(serde_json::from_str(raw)?),
-                None => None,
-            };
+            if *list_templates {
+                print!("{}", cli::mcp::format_mcp_templates_help()?);
+                return Ok(());
+            }
+            let (baseline, bounds) = cli::mcp::resolve_mcp_serve_params(
+                template.as_deref(),
+                baseline_json.as_deref(),
+                bounds_json.as_deref(),
+            )?;
             let mut server = match state_dir {
                 Some(dir) => cli::mcp::NativeMcpServer::open_scoped_with_backend(
                     Some(dir.clone()),
