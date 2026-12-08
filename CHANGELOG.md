@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-08
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v2.0.0.md) and [upgrade guide](docs/releases/UPGRADE_GUIDE_v2.0.0.md).
+
+### Added
+- **5-Minute MCP Onboarding & Templates (`docs/MCP.md`, `examples/mcp/`):** Added `--template <api-gateway|agent-tools|strict-safe>` and `--list-templates` to `omega-kernel mcp-serve`, copy-paste Claude Desktop / Cursor configs, zero-dependency 30-second before/after demo (`examples/mcp/demo_30s.py`), and animated terminal GIF (`docs/assets/mcp-guard-30s-demo.gif`).
+- **Transparent MCP Guardrail Proxy (`omega-kernel mcp-proxy`, `docs/MCP_PROXY.md`):** Wrap any `stdio` (`--upstream`) or Streamable HTTP (`--upstream-url`) MCP server with tool allow/deny globs, lexical `..` path-traversal protection, per-tool/per-scope rate limits, `Authorization` passthrough, and `Mcp-Session-Id` tracking.
+- **Policy as Code (`omega-kernel mcp-policy`, `docs/MCP_POLICY.md`):** Added `import`, `export`, `history`, `diff`, `rollback`, and `audit` subcommands with immutable SHA-256 versioned snapshots, line-by-line diffs, one-click monotonic rollback, and `--policy-name` integration in `mcp-proxy`.
+- **Multi-Tenant Isolation & Observability (`omega-kernel mcp-audit`, `docs/MCP_MULTI_TENANT_OBSERVABILITY.md`):** Added `--team`, `--project`, `--env` state & 60s quota isolation, `--metrics-out` Prometheus metrics (`omega_mcp_proxy_*`), importable Grafana dashboard (`examples/observability/grafana/dashboards/omega-mcp-guard.json`), and `mcp-audit` JSONL/JSON/CSV query & export.
+- **Identity, Write-Ahead Durable Audit & HA Failover (`docs/MCP_HA_AND_AUTH.md`):** Added API Key & optional OIDC (HS256 JWT + `userinfo`) caller authentication, `fsync` write-ahead durable audit before returning tool responses, and `--lease-backend <etcd|consul>` HA failover (`TTL = 15s`, `N = 30s`) verified under `SIGKILL` fault injection.
+- **Read-Only Cross-Server Unified View (`omega-kernel mcp-view`, `docs/MCP_VIEW.md`):** Added read-only HTTP control plane (`GET /api/v1/summary` + `/` HTML overview page, rejecting writes with `405 Method Not Allowed`), `--once-json`, and `--html-out`.
+
+### Changed
+- Bump the Rust crate, Python binding, and plugin manifest versions to `2.0.0`.
+
 ## [1.8.3] - 2026-12-07
 
 ### Changed
