@@ -969,6 +969,51 @@ fn main() -> anyhow::Result<()> {
                 None => print!("{rendered}"),
             }
         }
+        Commands::McpView {
+            audit_log,
+            audit_dir,
+            policy_dir,
+            recent_limit,
+            listen,
+            once_json,
+            html_out,
+        } => {
+            if *once_json {
+                let summary = cli::mcp_view::build_unified_summary(
+                    audit_log,
+                    audit_dir.as_deref(),
+                    policy_dir.as_deref(),
+                    *recent_limit,
+                )?;
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else if let Some(out_path) = html_out {
+                let summary = cli::mcp_view::build_unified_summary(
+                    audit_log,
+                    audit_dir.as_deref(),
+                    policy_dir.as_deref(),
+                    *recent_limit,
+                )?;
+                let html = cli::mcp_view::render_summary_html(&summary);
+                if let Some(parent) = out_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                }
+                std::fs::write(out_path, html)?;
+                println!(
+                    "Wrote read-only MCP Guard summary to {}",
+                    out_path.display()
+                );
+            } else {
+                cli::mcp_view::serve_read_only_http(
+                    listen,
+                    audit_log,
+                    audit_dir.as_deref(),
+                    policy_dir.as_deref(),
+                    *recent_limit,
+                )?;
+            }
+        }
         Commands::McpPolicy { action } => match action {
             McpPolicyAction::Import {
                 name,

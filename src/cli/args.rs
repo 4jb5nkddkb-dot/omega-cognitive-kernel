@@ -438,6 +438,30 @@ pub(crate) enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Serve or export a read-only unified cross-server view (GET /api/v1/summary + HTML summary page).
+    McpView {
+        /// Audit JSONL file(s) to aggregate (can be specified multiple times).
+        #[arg(long)]
+        audit_log: Vec<PathBuf>,
+        /// Directory of `*.jsonl` audit logs across multiple wrapped MCP servers.
+        #[arg(long)]
+        audit_dir: Option<PathBuf>,
+        /// Optional managed policy directory to display active policy versions.
+        #[arg(long)]
+        policy_dir: Option<PathBuf>,
+        /// Maximum number of recent tool calls included in the unified view.
+        #[arg(long, default_value_t = 50)]
+        recent_limit: usize,
+        /// Listen address for the read-only HTTP server (e.g. `127.0.0.1:8787`).
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        listen: String,
+        /// Print the aggregated JSON summary once and exit (without starting HTTP server).
+        #[arg(long)]
+        once_json: bool,
+        /// Optional static HTML summary output path (writes file and exits).
+        #[arg(long)]
+        html_out: Option<PathBuf>,
+    },
     /// Manage versioned declarative MCP Guard policies (import, export, history, diff, rollback, audit).
     McpPolicy {
         #[command(subcommand)]
