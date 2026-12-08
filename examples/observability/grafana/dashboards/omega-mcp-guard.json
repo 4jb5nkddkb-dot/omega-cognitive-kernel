@@ -1,0 +1,99 @@
+{
+  "uid": "omega-mcp-guard-v1",
+  "title": "Omega MCP Guard — Multi-Tenant & Observability",
+  "tags": ["omega", "mcp-guard", "multi-tenant", "prometheus"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "team",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": "label_values(omega_mcp_proxy_calls_total, team)",
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": "All", "value": "$__all" }
+      },
+      {
+        "name": "project",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": "label_values(omega_mcp_proxy_calls_total{team=~\"$team\"}, project)",
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": "All", "value": "$__all" }
+      },
+      {
+        "name": "env",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": "label_values(omega_mcp_proxy_calls_total{team=~\"$team\",project=~\"$project\"}, env)",
+        "includeAll": true,
+        "multi": true,
+        "current": { "text": "All", "value": "$__all" }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "MCP Tool Calls by Decision (Allow / Blocked / Shadow / Quota)",
+      "gridPos": { "h": 9, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (decision, mode) (rate(omega_mcp_proxy_calls_total{team=~\"$team\",project=~\"$project\",env=~\"$env\"}[1m]))",
+          "legendFormat": "{{mode}} · {{decision}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "gauge",
+      "title": "Tenant Remaining Call Quota (60s Window)",
+      "gridPos": { "h": 9, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "omega_mcp_proxy_tenant_quota_remaining{team=~\"$team\",project=~\"$project\",env=~\"$env\"}",
+          "legendFormat": "{{team}}/{{project}}/{{env}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Average MCP Proxy Call Latency (ms)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(omega_mcp_proxy_call_duration_ms_sum{team=~\"$team\",project=~\"$project\",env=~\"$env\"}[5m]) / clamp_min(rate(omega_mcp_proxy_call_duration_ms_count{team=~\"$team\",project=~\"$project\",env=~\"$env\"}[5m]), 1e-6)",
+          "legendFormat": "{{team}}/{{project}}/{{env}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Total Blocked & Quota-Exceeded Calls",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(omega_mcp_proxy_calls_total{team=~\"$team\",project=~\"$project\",env=~\"$env\",decision=~\"blocked|quota_exceeded\"})",
+          "legendFormat": "Blocked"
+        }
+      ]
+    }
+  ]
+}

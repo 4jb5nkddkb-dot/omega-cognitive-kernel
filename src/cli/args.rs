@@ -326,6 +326,15 @@ pub(crate) enum Commands {
         /// Persistence backend for `--state-dir`: `json` (default) or `sqlite` (requires `sqlite` / `sqlite-bundled` feature).
         #[arg(long, default_value = "json")]
         state_dir_backend: String,
+        /// Tenant team identifier for isolated `--state-dir` storage.
+        #[arg(long, default_value = "default")]
+        team: String,
+        /// Tenant project identifier for isolated `--state-dir` storage.
+        #[arg(long, default_value = "default")]
+        project: String,
+        /// Tenant environment identifier (e.g. `dev`, `staging`, `prod`).
+        #[arg(long, default_value = "dev")]
+        env: String,
     },
     /// Run a transparent JSON-RPC 2.0 MCP guardrail proxy wrapping any existing stdio or HTTP MCP server.
     McpProxy {
@@ -353,6 +362,57 @@ pub(crate) enum Commands {
         /// Optional JSONL audit log path recording every intercepted tool call and guardrail decision.
         #[arg(long)]
         audit_log: Option<PathBuf>,
+        /// Tenant team identifier for quota isolation, metrics labels, and audit attribution.
+        #[arg(long, default_value = "default")]
+        team: String,
+        /// Tenant project identifier for quota isolation, metrics labels, and audit attribution.
+        #[arg(long, default_value = "default")]
+        project: String,
+        /// Tenant environment identifier (e.g. `dev`, `staging`, `prod`).
+        #[arg(long, default_value = "dev")]
+        env: String,
+        /// Optional per-minute call quota override for this `(team, project, env)` tenant.
+        #[arg(long)]
+        tenant_max_calls_per_minute: Option<usize>,
+        /// Optional Prometheus textfile path updated with `omega_mcp_proxy_*` metrics.
+        #[arg(long)]
+        metrics_out: Option<PathBuf>,
+    },
+    /// Query and export MCP Guard JSONL audit logs by tenant, tool, decision, or time window.
+    McpAudit {
+        /// Path to JSONL audit log produced by `mcp-proxy`.
+        #[arg(long)]
+        file: PathBuf,
+        /// Filter by team.
+        #[arg(long)]
+        team: Option<String>,
+        /// Filter by project.
+        #[arg(long)]
+        project: Option<String>,
+        /// Filter by environment.
+        #[arg(long)]
+        env: Option<String>,
+        /// Filter by exact tool name.
+        #[arg(long)]
+        tool: Option<String>,
+        /// Filter by decision (`allow`, `blocked`, `shadow_would_block`, `quota_exceeded`).
+        #[arg(long)]
+        decision: Option<String>,
+        /// Include records with `ts_ms >= since_ms`.
+        #[arg(long)]
+        since_ms: Option<u64>,
+        /// Include records with `ts_ms <= until_ms`.
+        #[arg(long)]
+        until_ms: Option<u64>,
+        /// Maximum number of matching records to return.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Export format: `jsonl` (default), `json`, or `csv`.
+        #[arg(long, default_value = "jsonl")]
+        format: String,
+        /// Optional output file path (prints to stdout if omitted).
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Manage versioned declarative MCP Guard policies (import, export, history, diff, rollback, audit).
     McpPolicy {
