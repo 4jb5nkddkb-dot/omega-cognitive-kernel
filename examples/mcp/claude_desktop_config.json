@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "omega-guard": {
+      "command": "omega-kernel",
+      "args": [
+        "mcp-serve",
+        "--template", "api-gateway",
+        "--mode", "shadow",
+        "--state-dir", "/tmp/omega-mcp-guard"
+      ]
+    }
+  }
+}

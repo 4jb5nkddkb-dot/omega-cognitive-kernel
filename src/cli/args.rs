@@ -306,12 +306,17 @@ pub(crate) enum Commands {
         /// Guard mode: keep, shadow (default), or active.
         #[arg(long, default_value = "shadow")]
         mode: String,
-        /// Baseline policy parameters as a JSON object.
-        #[arg(
-            long,
-            default_value = r#"{"max_concurrency":4.0,"retry_backoff_ms":40.0}"#
-        )]
-        baseline_json: String,
+        /// Built-in guardrail template (`api-gateway`, `agent-tools`, or `strict-safe`).
+        /// Automatically provides sensible baseline parameters and safety bounds; explicit
+        /// `--baseline-json` or `--bounds-json` overrides the template values.
+        #[arg(long)]
+        template: Option<String>,
+        /// Print all built-in `--template` presets and exit.
+        #[arg(long)]
+        list_templates: bool,
+        /// Baseline policy parameters as a JSON object (overrides `--template` baseline when provided).
+        #[arg(long)]
+        baseline_json: Option<String>,
         /// Optional per-parameter safety bounds JSON object ({"param":{"min":...,"max":...,"max_step_delta":...}}).
         #[arg(long)]
         bounds_json: Option<String>,

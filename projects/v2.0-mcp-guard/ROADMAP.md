@@ -24,11 +24,11 @@
 ### v1.9.0 — 扎根
 **目标：** 让新人无需帮助即可用上并看到效果
 
-- [ ] 优化 `mcp-serve` + 3 个开箱模板
-- [ ] Claude Desktop / Cursor 复制即用配置
-- [ ] 30 秒前后对比 Demo + GIF
-- [ ] 独立文档 `docs/MCP.md`（零内部术语，整合现有 `docs/MCP_QUICKSTART.md` 避免入口分叉）
-- [ ] 默认 Shadow，切换 Active 和回滚写清楚
+- [x] 优化 `mcp-serve` + 3 个开箱模板
+- [x] Claude Desktop / Cursor 复制即用配置
+- [x] 30 秒前后对比 Demo + GIF
+- [x] 独立文档 `docs/MCP.md`（零内部术语，整合现有 `docs/MCP_QUICKSTART.md` 避免入口分叉）
+- [x] 默认 Shadow，切换 Active 和回滚写清楚
 - [ ] 上手流程计时：从零开始到看到第一次拦截效果，目标不超过 5 分钟
 - [ ] 找 2–3 位未接触过项目的人实测，记录卡点并修复
 
