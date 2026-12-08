@@ -8,6 +8,10 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use super::mcp_auth::{
+    authenticate_credential, current_unix_secs, extract_credential, AuthConfig, CallerIdentity,
+    PresentedCredential,
+};
 use super::mcp_tenant::{McpAuditRecord, McpProxyMetrics, TenantContext};
 
 /// Execution mode for `omega-kernel mcp-proxy`.
@@ -657,11 +661,13 @@ pub(crate) struct McpProxyServer {
     audit_log: Option<PathBuf>,
     metrics_out: Option<PathBuf>,
     metrics: McpProxyMetrics,
+    auth: AuthConfig,
+    session_identity: Option<CallerIdentity>,
 }
 
 impl McpProxyServer {
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn open_with_tenant(
+    pub(crate) fn open_with_tenant_and_auth(
         upstream_cmd: Option<&str>,
         upstream_url: Option<&str>,
         mode: &str,
@@ -671,6 +677,7 @@ impl McpProxyServer {
         tenant: TenantContext,
         tenant_quota_override: Option<usize>,
         metrics_out: Option<PathBuf>,
+        auth: AuthConfig,
     ) -> Result<Self> {
         let proxy_mode = ProxyMode::parse(mode)?;
         policy.validate()?;
@@ -707,23 +714,29 @@ impl McpProxyServer {
             audit_log,
             metrics_out,
             metrics: McpProxyMetrics::default(),
+            auth,
+            session_identity: None,
         })
     }
 
-    fn write_audit_entry(
+    /// Writes and fsyncs the audit record BEFORE returning any tool response to the caller.
+    #[allow(clippy::too_many_arguments)]
+    fn write_durable_audit_entry(
         &self,
+        tenant: &TenantContext,
         tool: &str,
         decision: &str,
         scope: Option<&str>,
         reason: Option<&str>,
         duration_ms: u64,
-    ) {
+        identity: Option<&CallerIdentity>,
+    ) -> Result<()> {
         let Some(path) = &self.audit_log else {
-            return;
+            return Ok(());
         };
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
+                std::fs::create_dir_all(parent)?;
             }
         }
         let ts_ms = SystemTime::now()
@@ -732,22 +745,50 @@ impl McpProxyServer {
             .unwrap_or(0);
         let entry = McpAuditRecord {
             ts_ms,
-            team: self.tenant.team.clone(),
-            project: self.tenant.project.clone(),
-            env: self.tenant.env.clone(),
+            team: tenant.team.clone(),
+            project: tenant.project.clone(),
+            env: tenant.env.clone(),
             mode: self.mode.as_str().to_string(),
             tool: tool.to_string(),
             decision: decision.to_string(),
             scope: scope.map(ToString::to_string),
             reason: reason.map(ToString::to_string),
             duration_ms,
+            caller_subject: identity.map(|id| id.subject.clone()),
+            auth_method: identity.map(|id| id.auth_method.clone()),
         };
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-            if let Ok(line) = serde_json::to_string(&entry) {
-                let _ = writeln!(file, "{line}");
-                let _ = file.flush();
+        let line = serde_json::to_string(&entry)?;
+        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+        writeln!(file, "{line}")?;
+        file.flush()?;
+        file.sync_data()?;
+        Ok(())
+    }
+
+    fn resolve_caller_identity(&mut self, request: &Value) -> Result<Option<CallerIdentity>> {
+        if !self.auth.is_enabled() {
+            return Ok(None);
+        }
+        if let Some(cred) = extract_credential(request) {
+            let id = authenticate_credential(&self.auth, &cred, current_unix_secs())?;
+            return Ok(Some(id));
+        }
+        if let Some(cached) = &self.session_identity {
+            return Ok(Some(cached.clone()));
+        }
+        if let Ok(tok) = std::env::var("OMEGA_MCP_CALLER_TOKEN") {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
+                let cred = if let Some(b) = trimmed.strip_prefix("Bearer ") {
+                    PresentedCredential::Bearer(b.to_string())
+                } else {
+                    PresentedCredential::ApiKey(trimmed.to_string())
+                };
+                let id = authenticate_credential(&self.auth, &cred, current_unix_secs())?;
+                return Ok(Some(id));
             }
         }
+        bail!("authentication required: missing API key or OIDC bearer token")
     }
 
     fn flush_metrics(&self) {
@@ -774,6 +815,28 @@ impl McpProxyServer {
         let method = request.get("method").and_then(Value::as_str).unwrap_or("");
         let started = Instant::now();
 
+        if method == "initialize" && self.auth.is_enabled() {
+            if let Some(cred) = extract_credential(request) {
+                match authenticate_credential(&self.auth, &cred, current_unix_secs()) {
+                    Ok(identity) => {
+                        self.session_identity = Some(identity);
+                    }
+                    Err(err) => {
+                        return id.map(|req_id| {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "error": {
+                                    "code": -32001,
+                                    "message": format!("Omega MCP Guard authentication failed: {err}")
+                                }
+                            })
+                        });
+                    }
+                }
+            }
+        }
+
         if method == "tools/call" {
             let params = request.get("params");
             let tool_name = params
@@ -781,11 +844,57 @@ impl McpProxyServer {
                 .and_then(Value::as_str)
                 .unwrap_or("<unknown>");
             let arguments = params.and_then(|p| p.get("arguments"));
-            let now = Instant::now();
 
+            let caller_identity = match self.resolve_caller_identity(request) {
+                Ok(id_opt) => id_opt,
+                Err(err) => {
+                    let elapsed = started.elapsed().as_millis() as u64;
+                    let reason = err.to_string();
+                    self.metrics.record_call("auth_denied", elapsed, None, None);
+                    self.flush_metrics();
+                    if let Err(audit_err) = self.write_durable_audit_entry(
+                        &self.tenant,
+                        tool_name,
+                        "auth_denied",
+                        None,
+                        Some(&reason),
+                        elapsed,
+                        None,
+                    ) {
+                        return id.map(|req_id| {
+                            json!({
+                                "jsonrpc": "2.0",
+                                "id": req_id,
+                                "error": {
+                                    "code": -32000,
+                                    "message": format!("Omega MCP Guard durable audit write failed: {audit_err}")
+                                }
+                            })
+                        });
+                    }
+                    return id.map(|req_id| {
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": {
+                                "code": -32001,
+                                "message": format!("Omega MCP Guard authentication failed: {reason}")
+                            }
+                        })
+                    });
+                }
+            };
+
+            let effective_tenant = caller_identity
+                .as_ref()
+                .and_then(|ci| ci.tenant_override.as_ref())
+                .unwrap_or(&self.tenant)
+                .clone();
+
+            let now = Instant::now();
             let (quota_ok, quota_limit, quota_remaining) =
                 self.engine
-                    .check_tenant_quota(&self.tenant, self.tenant_quota_override, now);
+                    .check_tenant_quota(&effective_tenant, self.tenant_quota_override, now);
 
             let verdict = if !quota_ok {
                 PolicyVerdict {
@@ -821,13 +930,26 @@ impl McpProxyServer {
                             quota_remaining,
                         );
                         self.flush_metrics();
-                        self.write_audit_entry(
+                        if let Err(audit_err) = self.write_durable_audit_entry(
+                            &effective_tenant,
                             tool_name,
                             decision_label,
                             verdict.scope.as_deref(),
                             Some(reason_text),
                             elapsed,
-                        );
+                            caller_identity.as_ref(),
+                        ) {
+                            return id.map(|req_id| {
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": req_id,
+                                    "error": {
+                                        "code": -32000,
+                                        "message": format!("Omega MCP Guard durable audit write failed: {audit_err}")
+                                    }
+                                })
+                            });
+                        }
                         return id.map(|req_id| {
                             json!({
                                 "jsonrpc": "2.0",
@@ -852,13 +974,26 @@ impl McpProxyServer {
                             quota_remaining,
                         );
                         self.flush_metrics();
-                        self.write_audit_entry(
+                        if let Err(audit_err) = self.write_durable_audit_entry(
+                            &effective_tenant,
                             tool_name,
                             "shadow_would_block",
                             verdict.scope.as_deref(),
                             Some(reason_text),
                             elapsed,
-                        );
+                            caller_identity.as_ref(),
+                        ) {
+                            return id.map(|req_id| {
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": req_id,
+                                    "error": {
+                                        "code": -32000,
+                                        "message": format!("Omega MCP Guard durable audit write failed: {audit_err}")
+                                    }
+                                })
+                            });
+                        }
                         return match fwd {
                             Ok(resp) => resp,
                             Err(err) => id.map(|req_id| {
@@ -885,13 +1020,26 @@ impl McpProxyServer {
                 self.metrics
                     .record_call(decision_label, elapsed, quota_limit, quota_remaining);
                 self.flush_metrics();
-                self.write_audit_entry(
+                if let Err(audit_err) = self.write_durable_audit_entry(
+                    &effective_tenant,
                     tool_name,
                     decision_label,
                     verdict.scope.as_deref(),
                     fwd.as_ref().err().map(|e| e.to_string()).as_deref(),
                     elapsed,
-                );
+                    caller_identity.as_ref(),
+                ) {
+                    return id.map(|req_id| {
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": {
+                                "code": -32000,
+                                "message": format!("Omega MCP Guard durable audit write failed: {audit_err}")
+                            }
+                        })
+                    });
+                }
                 return match fwd {
                     Ok(resp) => resp,
                     Err(err) => id.map(|req_id| {

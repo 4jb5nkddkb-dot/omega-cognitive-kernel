@@ -86,6 +86,10 @@ pub(crate) struct McpAuditRecord {
     pub(crate) reason: Option<String>,
     #[serde(default)]
     pub(crate) duration_ms: u64,
+    #[serde(default)]
+    pub(crate) caller_subject: Option<String>,
+    #[serde(default)]
+    pub(crate) auth_method: Option<String>,
 }
 
 fn default_team() -> String {
@@ -201,14 +205,16 @@ pub(crate) fn export_audit_records(records: &[McpAuditRecord], format: &str) -> 
         "json" => Ok(serde_json::to_string_pretty(records)? + "\n"),
         "csv" => {
             let mut out = String::from(
-                "ts_ms,team,project,env,mode,tool,decision,scope,reason,duration_ms\n",
+                "ts_ms,team,project,env,mode,tool,decision,scope,reason,duration_ms,caller_subject,auth_method\n",
             );
             for rec in records {
                 let scope = rec.scope.as_deref().unwrap_or("");
                 let reason = rec.reason.as_deref().unwrap_or("");
+                let caller = rec.caller_subject.as_deref().unwrap_or("");
+                let auth_m = rec.auth_method.as_deref().unwrap_or("");
                 let _ = writeln!(
                     out,
-                    "{},{},{},{},{},{},{},{},{},{}",
+                    "{},{},{},{},{},{},{},{},{},{},{},{}",
                     rec.ts_ms,
                     csv_escape(&rec.team),
                     csv_escape(&rec.project),
@@ -218,7 +224,9 @@ pub(crate) fn export_audit_records(records: &[McpAuditRecord], format: &str) -> 
                     csv_escape(&rec.decision),
                     csv_escape(scope),
                     csv_escape(reason),
-                    rec.duration_ms
+                    rec.duration_ms,
+                    csv_escape(caller),
+                    csv_escape(auth_m)
                 );
             }
             Ok(out)
@@ -354,6 +362,8 @@ mod tests {
             scope: None,
             reason: None,
             duration_ms: 3,
+            caller_subject: None,
+            auth_method: None,
         };
         let r2 = McpAuditRecord {
             ts_ms: 2000,
@@ -366,6 +376,8 @@ mod tests {
             scope: Some("fs".to_string()),
             reason: Some("denied, \"dangerous\"".to_string()),
             duration_ms: 1,
+            caller_subject: None,
+            auth_method: None,
         };
         fs::write(
             &file,

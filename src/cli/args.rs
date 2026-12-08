@@ -335,6 +335,21 @@ pub(crate) enum Commands {
         /// Tenant environment identifier (e.g. `dev`, `staging`, `prod`).
         #[arg(long, default_value = "dev")]
         env: String,
+        /// Optional HA lease backend (`none`, `etcd`, or `consul`) for multi-instance failover.
+        #[arg(long, default_value = "none")]
+        lease_backend: String,
+        /// HA lease backend endpoint URL (required when `--lease-backend` is `etcd` or `consul`).
+        #[arg(long)]
+        lease_endpoint: Option<String>,
+        /// HA lease key name.
+        #[arg(long, default_value = "omega/mcp-guard/leader")]
+        lease_key: String,
+        /// Unique HA holder ID for this `mcp-serve` instance.
+        #[arg(long)]
+        lease_holder: Option<String>,
+        /// HA lease TTL in seconds (default: 15s; failover upper bound N = 30s).
+        #[arg(long, default_value_t = 15)]
+        lease_ttl_secs: u64,
     },
     /// Run a transparent JSON-RPC 2.0 MCP guardrail proxy wrapping any existing stdio or HTTP MCP server.
     McpProxy {
@@ -377,6 +392,15 @@ pub(crate) enum Commands {
         /// Optional Prometheus textfile path updated with `omega_mcp_proxy_*` metrics.
         #[arg(long)]
         metrics_out: Option<PathBuf>,
+        /// Optional JSON/TOML authentication config file (API keys + OIDC JWT/userinfo).
+        #[arg(long)]
+        auth_config: Option<PathBuf>,
+        /// Optional inline API key required from callers (fallback: `OMEGA_MCP_API_KEY`).
+        #[arg(long)]
+        api_key: Option<String>,
+        /// Enforce caller authentication even if no `--auth-config` / `--api-key` is given.
+        #[arg(long)]
+        require_auth: bool,
     },
     /// Query and export MCP Guard JSONL audit logs by tenant, tool, decision, or time window.
     McpAudit {

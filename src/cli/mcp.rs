@@ -348,12 +348,13 @@ impl NativeMcpServer {
         })
     }
 
-    pub(crate) fn open_scoped_with_backend(
+    pub(crate) fn open_scoped_with_backend_and_lease(
         state_dir: Option<PathBuf>,
         backend: &str,
         mode_str: &str,
         baseline: BTreeMap<String, f64>,
         bounds: Option<BTreeMap<String, ParameterBound>>,
+        lease_manager: Option<omega_cognitive_kernel::ha::LeaseManager>,
     ) -> anyhow::Result<Self> {
         let default_mode = parse_mode(mode_str)?;
         let manager = match backend.to_ascii_lowercase().as_str() {
@@ -377,6 +378,12 @@ impl NativeMcpServer {
             other => anyhow::bail!(
                 "unsupported --state-dir-backend {other:?}; expected 'json' or 'sqlite'"
             ),
+        };
+        let manager = match lease_manager {
+            Some(lease) => manager.try_with_lease(lease).map_err(|e| {
+                anyhow::anyhow!("failed to attach HA lease to ScopedAdaptiveGuard: {e}")
+            })?,
+            None => manager,
         };
         Ok(Self {
             backend: McpBackend::Scoped {

@@ -809,6 +809,11 @@ fn main() -> anyhow::Result<()> {
             team,
             project,
             env,
+            lease_backend,
+            lease_endpoint,
+            lease_key,
+            lease_holder,
+            lease_ttl_secs,
         } => {
             let tenant = cli::mcp_tenant::TenantContext::new(team, project, env)?;
             if *list_templates {
@@ -827,12 +832,20 @@ fn main() -> anyhow::Result<()> {
                     } else {
                         tenant.state_dir_under(dir)
                     };
-                    cli::mcp::NativeMcpServer::open_scoped_with_backend(
+                    let lease_manager = build_mcp_lease_manager(
+                        lease_backend,
+                        lease_endpoint.as_deref(),
+                        lease_key,
+                        lease_holder.as_deref(),
+                        *lease_ttl_secs,
+                    )?;
+                    cli::mcp::NativeMcpServer::open_scoped_with_backend_and_lease(
                         Some(effective_dir),
                         state_dir_backend,
                         mode,
                         baseline,
                         bounds,
+                        lease_manager,
                     )?
                 }
                 None => {
@@ -858,6 +871,9 @@ fn main() -> anyhow::Result<()> {
             env,
             tenant_max_calls_per_minute,
             metrics_out,
+            auth_config,
+            api_key,
+            require_auth,
         } => {
             let tenant = cli::mcp_tenant::TenantContext::new(team, project, env)?;
             let loaded_policy = match (policy.as_deref(), policy_name.as_deref()) {
@@ -871,7 +887,31 @@ fn main() -> anyhow::Result<()> {
                 (Some(path), None) => cli::mcp_proxy::McpProxyPolicy::load(path)?,
                 (None, None) => cli::mcp_proxy::McpProxyPolicy::default(),
             };
-            let mut proxy = cli::mcp_proxy::McpProxyServer::open_with_tenant(
+            let mut auth_cfg = match auth_config {
+                Some(path) => cli::mcp_auth::AuthConfig::load(path)?,
+                None => cli::mcp_auth::AuthConfig::default(),
+            };
+            if let Some(inline_key) = api_key
+                .as_deref()
+                .map(str::to_string)
+                .or_else(|| std::env::var("OMEGA_MCP_API_KEY").ok())
+            {
+                if !inline_key.trim().is_empty() {
+                    auth_cfg.require_auth = true;
+                    auth_cfg.api_keys.push(cli::mcp_auth::ApiKeyEntry {
+                        subject: "inline-api-key".to_string(),
+                        key: Some(inline_key),
+                        key_sha256: None,
+                        team: None,
+                        project: None,
+                        env: None,
+                    });
+                }
+            }
+            if *require_auth {
+                auth_cfg.require_auth = true;
+            }
+            let mut proxy = cli::mcp_proxy::McpProxyServer::open_with_tenant_and_auth(
                 upstream.as_deref(),
                 upstream_url.as_deref(),
                 mode,
@@ -881,6 +921,7 @@ fn main() -> anyhow::Result<()> {
                 tenant,
                 *tenant_max_calls_per_minute,
                 metrics_out.clone(),
+                auth_cfg,
             )?;
             let stdin = std::io::stdin();
             let stdout = std::io::stdout();
@@ -1064,4 +1105,74 @@ fn main() -> anyhow::Result<()> {
         },
     }
     Ok(())
+}
+
+fn build_mcp_lease_manager(
+    backend: &str,
+    endpoint: Option<&str>,
+    key: &str,
+    holder: Option<&str>,
+    ttl_secs: u64,
+) -> anyhow::Result<Option<omega_cognitive_kernel::ha::LeaseManager>> {
+    #[cfg(feature = "ureq")]
+    use omega_cognitive_kernel::ha::{LeaseBackend, LeaseConfig, LeaseManager};
+    #[cfg(feature = "ureq")]
+    use std::sync::Arc;
+    #[cfg(feature = "ureq")]
+    use std::time::Duration;
+
+    match backend.trim().to_ascii_lowercase().as_str() {
+        "none" => Ok(None),
+        "etcd" => {
+            #[cfg(feature = "ureq")]
+            {
+                let ep = endpoint.ok_or_else(|| {
+                    anyhow::anyhow!("--lease-endpoint is required when --lease-backend etcd")
+                })?;
+                let ttl = Duration::from_secs(ttl_secs.max(1));
+                let holder_id = holder
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("mcp-serve-{}", std::process::id()));
+                let b: Arc<dyn LeaseBackend> = Arc::new(
+                    omega_cognitive_kernel::ha::EtcdLeaseBackend::new_with_ttl(ep, ttl)?,
+                );
+                let cfg = LeaseConfig::new(key, holder_id, ttl)?;
+                let mgr = LeaseManager::new(b, cfg);
+                let _ = mgr.try_acquire()?;
+                Ok(Some(mgr))
+            }
+            #[cfg(not(feature = "ureq"))]
+            {
+                let _ = (endpoint, key, holder, ttl_secs);
+                anyhow::bail!("etcd lease backend requires building with `--features ureq`");
+            }
+        }
+        "consul" => {
+            #[cfg(feature = "ureq")]
+            {
+                let ep = endpoint.ok_or_else(|| {
+                    anyhow::anyhow!("--lease-endpoint is required when --lease-backend consul")
+                })?;
+                let ttl = Duration::from_secs(ttl_secs.max(1));
+                let holder_id = holder
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("mcp-serve-{}", std::process::id()));
+                let b: Arc<dyn LeaseBackend> = Arc::new(
+                    omega_cognitive_kernel::ha::ConsulLeaseBackend::new_with_ttl(ep, ttl)?,
+                );
+                let cfg = LeaseConfig::new(key, holder_id, ttl)?;
+                let mgr = LeaseManager::new(b, cfg);
+                let _ = mgr.try_acquire()?;
+                Ok(Some(mgr))
+            }
+            #[cfg(not(feature = "ureq"))]
+            {
+                let _ = (endpoint, key, holder, ttl_secs);
+                anyhow::bail!("consul lease backend requires building with `--features ureq`");
+            }
+        }
+        other => {
+            anyhow::bail!("unsupported --lease-backend {other:?}; expected none, etcd, or consul")
+        }
+    }
 }
