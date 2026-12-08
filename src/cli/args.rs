@@ -341,11 +341,119 @@ pub(crate) enum Commands {
         /// Optional JSON or TOML policy file defining tool allow/deny lists, path prefixes, scopes, and rate limits.
         #[arg(long)]
         policy: Option<PathBuf>,
+        /// Managed versioned policy name (resolved from `--policy-dir`) instead of `--policy`.
+        #[arg(long)]
+        policy_name: Option<String>,
+        /// Directory storing versioned MCP policies when `--policy-name` is used.
+        #[arg(long, default_value = ".omega/mcp-policies")]
+        policy_dir: PathBuf,
         /// Optional Authorization header value forwarded to `--upstream-url` (fallback: `OMEGA_MCP_UPSTREAM_AUTH`).
         #[arg(long)]
         auth_header: Option<String>,
         /// Optional JSONL audit log path recording every intercepted tool call and guardrail decision.
         #[arg(long)]
         audit_log: Option<PathBuf>,
+    },
+    /// Manage versioned declarative MCP Guard policies (import, export, history, diff, rollback, audit).
+    McpPolicy {
+        #[command(subcommand)]
+        action: McpPolicyAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum McpPolicyAction {
+    /// Import a JSON or TOML declarative policy file as a new immutable version.
+    Import {
+        /// Policy name (ASCII alphanumeric, '-', '_').
+        #[arg(long)]
+        name: String,
+        /// Path to JSON or TOML policy file.
+        #[arg(long)]
+        file: PathBuf,
+        /// Directory storing versioned MCP policies.
+        #[arg(long, default_value = ".omega/mcp-policies")]
+        policy_dir: PathBuf,
+        /// Actor recorded in version metadata and audit log.
+        #[arg(long, default_value = "operator")]
+        actor: String,
+        /// Optional change note recorded in version metadata and audit log.
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Export the current (or specified) policy version in JSON or TOML format.
+    Export {
+        /// Policy name.
+        #[arg(long)]
+        name: String,
+        /// Optional specific version number (defaults to active version).
+        #[arg(long)]
+        version: Option<u64>,
+        /// Output format: `json` or `toml`.
+        #[arg(long, default_value = "json")]
+        format: String,
+        /// Optional output file path (prints to stdout if omitted).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Directory storing versioned MCP policies.
+        #[arg(long, default_value = ".omega/mcp-policies")]
+        policy_dir: PathBuf,
+    },
+    /// Show version history for a managed policy.
+    History {
+        /// Policy name.
+        #[arg(long)]
+        name: String,
+        /// Directory storing versioned MCP policies.
+        #[arg(long, default_value = ".omega/mcp-policies")]
+        policy_dir: PathBuf,
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show line-by-line diff between two recorded versions of a policy.
+    Diff {
+        /// Policy name.
+        #[arg(long)]
+        name: String,
+        /// Source version number.
+        #[arg(long)]
+        from: u64,
+        /// Target version number.
+        #[arg(long)]
+        to: u64,
+        /// Directory storing versioned MCP policies.
+        #[arg(long, default_value = ".omega/mcp-policies")]
+        policy_dir: PathBuf,
+    },
+    /// Roll back a policy to any historical version (appends a new monotonic version + audit event).
+    Rollback {
+        /// Policy name.
+        #[arg(long)]
+        name: String,
+        /// Historical version number to restore.
+        #[arg(long)]
+        to: u64,
+        /// Directory storing versioned MCP policies.
+        #[arg(long, default_value = ".omega/mcp-policies")]
+        policy_dir: PathBuf,
+        /// Actor recorded in audit log.
+        #[arg(long, default_value = "operator")]
+        actor: String,
+        /// Optional rollback reason recorded in audit log.
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Export chronological policy change audit events (optionally filtered by policy name).
+    Audit {
+        /// Optional policy name filter.
+        #[arg(long)]
+        name: Option<String>,
+        /// Optional output JSONL file path (prints to stdout if omitted).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Directory storing versioned MCP policies.
+        #[arg(long, default_value = ".omega/mcp-policies")]
+        policy_dir: PathBuf,
     },
 }

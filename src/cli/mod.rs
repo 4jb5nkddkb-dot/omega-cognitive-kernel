@@ -1,4 +1,5 @@
 pub(crate) mod args;
 pub(crate) mod helpers;
 pub mod mcp;
+pub mod mcp_policy;
 pub mod mcp_proxy;
