@@ -833,6 +833,26 @@ fn main() -> anyhow::Result<()> {
             let stdout = std::io::stdout();
             server.serve_stdio(stdin.lock(), stdout.lock())?;
         }
+        Commands::McpProxy {
+            upstream,
+            upstream_url,
+            mode,
+            policy,
+            auth_header,
+            audit_log,
+        } => {
+            let mut proxy = cli::mcp_proxy::McpProxyServer::open(
+                upstream.as_deref(),
+                upstream_url.as_deref(),
+                mode,
+                policy.as_deref(),
+                auth_header.clone(),
+                audit_log.clone(),
+            )?;
+            let stdin = std::io::stdin();
+            let stdout = std::io::stdout();
+            proxy.serve_stdio(stdin.lock(), stdout.lock())?;
+        }
     }
     Ok(())
 }

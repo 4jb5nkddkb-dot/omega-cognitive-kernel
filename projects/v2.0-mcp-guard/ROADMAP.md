@@ -38,11 +38,11 @@
 **目标：** 不改别人代码也能加护栏
 
 - [ ] 前置：确定首批包通的两个 Server，记录名称、版本号和传输协议
-- [ ] `omega-kernel mcp-proxy --upstream <cmd>`
-- [ ] 按传输协议分别验证代理兼容性（区分 `stdio`、`Streamable HTTP` 与旧版 `SSE`），协议不支持的部分明确列为已知限制
-- [ ] 支持按工具 / 按 scope 配策略
+- [x] `omega-kernel mcp-proxy --upstream <cmd>`
+- [x] 按传输协议分别验证代理兼容性（区分 `stdio`、`Streamable HTTP` 与旧版 `SSE`），协议不支持的部分明确列为已知限制
+- [x] 支持按工具 / 按 scope 配策略
 - [ ] 至少包通上述 2 个 MCP Server
-- [ ] 代理模式文档和示例，含兼容性矩阵
+- [x] 代理模式文档和示例，含兼容性矩阵
 
 **首批两个 Server（待确认版本号）：**
 

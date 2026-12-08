@@ -327,4 +327,25 @@ pub(crate) enum Commands {
         #[arg(long, default_value = "json")]
         state_dir_backend: String,
     },
+    /// Run a transparent JSON-RPC 2.0 MCP guardrail proxy wrapping any existing stdio or HTTP MCP server.
+    McpProxy {
+        /// Upstream stdio MCP server command (e.g. "npx -y @modelcontextprotocol/server-filesystem /tmp").
+        #[arg(long)]
+        upstream: Option<String>,
+        /// Upstream Streamable HTTP / JSON-RPC MCP server URL (e.g. "https://api.githubcopilot.com/mcp/").
+        #[arg(long)]
+        upstream_url: Option<String>,
+        /// Proxy guard mode: `shadow` (default: log violations without blocking) or `active` (enforce policies).
+        #[arg(long, default_value = "shadow")]
+        mode: String,
+        /// Optional JSON or TOML policy file defining tool allow/deny lists, path prefixes, scopes, and rate limits.
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Optional Authorization header value forwarded to `--upstream-url` (fallback: `OMEGA_MCP_UPSTREAM_AUTH`).
+        #[arg(long)]
+        auth_header: Option<String>,
+        /// Optional JSONL audit log path recording every intercepted tool call and guardrail decision.
+        #[arg(long)]
+        audit_log: Option<PathBuf>,
+    },
 }
