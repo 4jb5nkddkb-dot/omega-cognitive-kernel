@@ -409,14 +409,14 @@ mod tests {
         let dir = temp_store_dir("omega-policy-store");
         let store = PolicyStore::new(dir.join("policies"));
 
-        let v1_file = dir.join("p1.toml");
+        let v1_file = dir.join("p1.json");
         fs::write(
             &v1_file,
-            r#"
-default_action = "allow"
-deny_tools = ["delete_*"]
-max_calls_per_minute = 20
-"#,
+            r#"{
+  "default_action": "allow",
+  "deny_tools": ["delete_*"],
+  "max_calls_per_minute": 20
+}"#,
         )
         .expect("write v1");
 
@@ -465,11 +465,11 @@ max_calls_per_minute = 20
         assert_eq!(current, Some(3));
         assert_eq!(hist.len(), 3);
 
-        // Export current (v3) in TOML and JSON.
-        let exported_toml = store
-            .export_policy("fs-guard", None, "toml")
-            .expect("export toml");
-        assert!(exported_toml.contains("max_calls_per_minute = 20"));
+        // Export current (v3) and historical (v2) in JSON.
+        let exported_v3 = store
+            .export_policy("fs-guard", None, "json")
+            .expect("export json v3");
+        assert!(exported_v3.contains("\"max_calls_per_minute\": 20"));
         let exported_json = store
             .export_policy("fs-guard", Some(2), "json")
             .expect("export json v2");
@@ -500,5 +500,27 @@ max_calls_per_minute = 20
             validate_policy_name("fs-guard_1").expect("valid"),
             "fs-guard_1"
         );
+    }
+
+    #[cfg(feature = "toml")]
+    #[test]
+    fn policy_store_supports_toml_import_and_export() {
+        let dir = temp_store_dir("omega-policy-toml");
+        let store = PolicyStore::new(dir.join("policies"));
+        let toml_file = dir.join("p1.toml");
+        fs::write(
+            &toml_file,
+            "default_action = \"allow\"\ndeny_tools = [\"delete_*\"]\nmax_calls_per_minute = 15\n",
+        )
+        .expect("write toml");
+        let rec = store
+            .import_file("toml-guard", &toml_file, "alice", None)
+            .expect("import toml");
+        assert_eq!(rec.version, 1);
+        let exported = store
+            .export_policy("toml-guard", None, "toml")
+            .expect("export toml");
+        assert!(exported.contains("max_calls_per_minute = 15"));
+        let _ = fs::remove_dir_all(dir);
     }
 }
