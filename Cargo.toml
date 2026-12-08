@@ -57,6 +57,8 @@ ureq = ["dep:ureq", "dep:url", "dep:rustls"]
 reqwest = ["dep:reqwest", "dep:url"]
 gui = ["dep:eframe", "dep:egui", "dep:rfd", "toml"]
 async = ["dep:tokio", "dep:futures", "reqwest"]
+# Keep the transitive notify-types version within this crate's Rust 1.89 MSRV.
+notify = ["dep:notify", "dep:notify-types"]
 # Optional OpenTelemetry OTLP/gRPC exporter (reuses M1-1 omega_adaptive_* metric names).
 otel = [
     "std",
@@ -96,7 +98,9 @@ reqwest = { version = "0.12", optional = true, features = ["json", "rustls-tls",
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"], optional = true }
 url = { version = "2.5", optional = true }
 getrandom = { version = "0.2", optional = true }
-notify = { version = "6", optional = true, features = ["mio"] }
+notify = { version = "=8.2.1", optional = true, features = ["mio"] }
+# notify-types 2.3.x requires Rust 1.91; pin 2.2.0 for Rust 1.89 consumers.
+notify-types = { version = "=2.2.0", optional = true }
 opentelemetry = { version = "0.33", default-features = false, features = ["metrics", "trace"], optional = true }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["metrics", "trace", "rt-tokio"], optional = true }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "metrics", "trace"], optional = true }
