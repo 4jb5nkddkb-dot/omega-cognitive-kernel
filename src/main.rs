@@ -4,7 +4,7 @@ mod cli;
 use omega_cognitive_kernel::prelude::*;
 
 use clap::Parser;
-use cli::args::{Cli, Commands};
+use cli::args::{Cli, Commands, McpPolicyAction};
 #[cfg(feature = "sqlite")]
 use cli::helpers::sqlite_store_path;
 use cli::helpers::{
@@ -838,21 +838,174 @@ fn main() -> anyhow::Result<()> {
             upstream_url,
             mode,
             policy,
+            policy_name,
+            policy_dir,
             auth_header,
             audit_log,
         } => {
-            let mut proxy = cli::mcp_proxy::McpProxyServer::open(
-                upstream.as_deref(),
-                upstream_url.as_deref(),
-                mode,
-                policy.as_deref(),
-                auth_header.clone(),
-                audit_log.clone(),
-            )?;
+            let mut proxy = match (policy.as_deref(), policy_name.as_deref()) {
+                (Some(_), Some(_)) => {
+                    anyhow::bail!("specify either --policy or --policy-name, not both");
+                }
+                (None, Some(name)) => {
+                    let store = cli::mcp_policy::PolicyStore::new(policy_dir);
+                    let rec = store.load_current(name)?;
+                    cli::mcp_proxy::McpProxyServer::open_with_policy(
+                        upstream.as_deref(),
+                        upstream_url.as_deref(),
+                        mode,
+                        rec.policy,
+                        auth_header.clone(),
+                        audit_log.clone(),
+                    )?
+                }
+                _ => cli::mcp_proxy::McpProxyServer::open(
+                    upstream.as_deref(),
+                    upstream_url.as_deref(),
+                    mode,
+                    policy.as_deref(),
+                    auth_header.clone(),
+                    audit_log.clone(),
+                )?,
+            };
             let stdin = std::io::stdin();
             let stdout = std::io::stdout();
             proxy.serve_stdio(stdin.lock(), stdout.lock())?;
         }
+        Commands::McpPolicy { action } => match action {
+            McpPolicyAction::Import {
+                name,
+                file,
+                policy_dir,
+                actor,
+                note,
+            } => {
+                let store = cli::mcp_policy::PolicyStore::new(policy_dir);
+                let rec = store.import_file(name, file, actor, note.as_deref())?;
+                println!(
+                    "Imported policy '{}' v{} (sha256: {})",
+                    rec.policy_name,
+                    rec.version,
+                    &rec.sha256[..12]
+                );
+            }
+            McpPolicyAction::Export {
+                name,
+                version,
+                format,
+                out,
+                policy_dir,
+            } => {
+                let store = cli::mcp_policy::PolicyStore::new(policy_dir);
+                let rendered = store.export_policy(name, *version, format)?;
+                match out {
+                    Some(path) => {
+                        if let Some(parent) = path.parent() {
+                            if !parent.as_os_str().is_empty() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                        }
+                        std::fs::write(path, &rendered)?;
+                        println!("Exported policy '{}' to {}", name, path.display());
+                    }
+                    None => print!("{rendered}"),
+                }
+            }
+            McpPolicyAction::History {
+                name,
+                policy_dir,
+                json,
+            } => {
+                let store = cli::mcp_policy::PolicyStore::new(policy_dir);
+                let (current, records) = store.history(name)?;
+                if *json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "policy_name": name,
+                            "current_version": current,
+                            "versions": records,
+                        }))?
+                    );
+                } else if records.is_empty() {
+                    println!("No versions recorded for policy '{name}'.");
+                } else {
+                    for rec in &records {
+                        let marker = if current == Some(rec.version) {
+                            "* "
+                        } else {
+                            "  "
+                        };
+                        let restored = rec
+                            .restored_from_version
+                            .map(|v| format!(" (rollback from v{v})"))
+                            .unwrap_or_default();
+                        println!(
+                            "{marker}v{} [{}] {} — {}{restored}",
+                            rec.version,
+                            &rec.sha256[..12],
+                            rec.actor,
+                            rec.note
+                        );
+                    }
+                }
+            }
+            McpPolicyAction::Diff {
+                name,
+                from,
+                to,
+                policy_dir,
+            } => {
+                let store = cli::mcp_policy::PolicyStore::new(policy_dir);
+                print!("{}", store.diff_versions(name, *from, *to)?);
+            }
+            McpPolicyAction::Rollback {
+                name,
+                to,
+                policy_dir,
+                actor,
+                note,
+            } => {
+                let store = cli::mcp_policy::PolicyStore::new(policy_dir);
+                let rec = store.rollback(name, *to, actor, note.as_deref())?;
+                println!(
+                    "Rolled back policy '{}' to v{} -> new active v{} (sha256: {})",
+                    rec.policy_name,
+                    to,
+                    rec.version,
+                    &rec.sha256[..12]
+                );
+            }
+            McpPolicyAction::Audit {
+                name,
+                out,
+                policy_dir,
+            } => {
+                let store = cli::mcp_policy::PolicyStore::new(policy_dir);
+                let events = store.read_audit_log(name.as_deref())?;
+                let mut lines = String::new();
+                for ev in &events {
+                    lines.push_str(&serde_json::to_string(ev)?);
+                    lines.push('\n');
+                }
+                match out {
+                    Some(path) => {
+                        if let Some(parent) = path.parent() {
+                            if !parent.as_os_str().is_empty() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                        }
+                        std::fs::write(path, &lines)?;
+                        println!(
+                            "Exported {} audit event(s) to {}",
+                            events.len(),
+                            path.display()
+                        );
+                    }
+                    None => print!("{lines}"),
+                }
+            }
+        },
     }
     Ok(())
 }

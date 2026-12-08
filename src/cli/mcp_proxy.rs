@@ -628,11 +628,30 @@ impl McpProxyServer {
         auth_header: Option<String>,
         audit_log: Option<PathBuf>,
     ) -> Result<Self> {
-        let proxy_mode = ProxyMode::parse(mode)?;
         let policy = match policy_path {
             Some(path) => McpProxyPolicy::load(path)?,
             None => McpProxyPolicy::default(),
         };
+        Self::open_with_policy(
+            upstream_cmd,
+            upstream_url,
+            mode,
+            policy,
+            auth_header,
+            audit_log,
+        )
+    }
+
+    pub(crate) fn open_with_policy(
+        upstream_cmd: Option<&str>,
+        upstream_url: Option<&str>,
+        mode: &str,
+        policy: McpProxyPolicy,
+        auth_header: Option<String>,
+        audit_log: Option<PathBuf>,
+    ) -> Result<Self> {
+        let proxy_mode = ProxyMode::parse(mode)?;
+        policy.validate()?;
         let extra_headers = policy.forward_headers.clone();
         let resolved_auth = auth_header.or_else(|| std::env::var("OMEGA_MCP_UPSTREAM_AUTH").ok());
 
