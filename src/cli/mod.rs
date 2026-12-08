@@ -3,3 +3,4 @@ pub(crate) mod helpers;
 pub mod mcp;
 pub mod mcp_policy;
 pub mod mcp_proxy;
+pub(crate) mod mcp_tenant;

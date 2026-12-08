@@ -8,6 +8,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use super::mcp_tenant::{McpAuditRecord, McpProxyMetrics, TenantContext};
+
 /// Execution mode for `omega-kernel mcp-proxy`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProxyMode {
@@ -66,6 +68,15 @@ pub(crate) struct McpProxyPolicy {
     pub(crate) scopes: BTreeMap<String, ScopePolicy>,
     /// Extra HTTP headers forwarded to `--upstream-url` (values are never logged).
     pub(crate) forward_headers: BTreeMap<String, String>,
+    /// Optional per-tenant call quotas keyed by `"team/project/env"`.
+    pub(crate) tenants: BTreeMap<String, TenantQuotaPolicy>,
+}
+
+/// Per-tenant quota rule inside [`McpProxyPolicy`].
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct TenantQuotaPolicy {
+    pub(crate) max_calls_per_minute: Option<usize>,
 }
 
 impl Default for McpProxyPolicy {
@@ -78,6 +89,7 @@ impl Default for McpProxyPolicy {
             max_calls_per_minute: None,
             scopes: BTreeMap::new(),
             forward_headers: BTreeMap::new(),
+            tenants: BTreeMap::new(),
         }
     }
 }
@@ -134,6 +146,7 @@ pub(crate) struct ProxyPolicyEngine {
     policy: McpProxyPolicy,
     tool_windows: BTreeMap<String, VecDeque<Instant>>,
     scope_windows: BTreeMap<String, VecDeque<Instant>>,
+    tenant_windows: BTreeMap<String, VecDeque<Instant>>,
 }
 
 impl ProxyPolicyEngine {
@@ -142,7 +155,30 @@ impl ProxyPolicyEngine {
             policy,
             tool_windows: BTreeMap::new(),
             scope_windows: BTreeMap::new(),
+            tenant_windows: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn check_tenant_quota(
+        &mut self,
+        tenant: &TenantContext,
+        cli_override: Option<usize>,
+        now: Instant,
+    ) -> (bool, Option<usize>, Option<usize>) {
+        let key = tenant.key();
+        let limit = cli_override.or_else(|| {
+            self.policy
+                .tenants
+                .get(&key)
+                .and_then(|t| t.max_calls_per_minute)
+        });
+        let Some(limit) = limit else {
+            return (true, None, None);
+        };
+        let ok = check_sliding_window(&mut self.tenant_windows, &key, limit, now);
+        let used = self.tenant_windows.get(&key).map(|q| q.len()).unwrap_or(0);
+        let remaining = limit.saturating_sub(used);
+        (ok, Some(limit), Some(remaining))
     }
 
     pub(crate) fn evaluate_tool_call(
@@ -614,41 +650,27 @@ fn parse_sse_jsonrpc_response(sse_body: &str) -> Result<Option<Value>> {
 /// Transparent MCP guardrail proxy runtime.
 pub(crate) struct McpProxyServer {
     mode: ProxyMode,
+    tenant: TenantContext,
+    tenant_quota_override: Option<usize>,
     engine: ProxyPolicyEngine,
     upstream: UpstreamTransport,
     audit_log: Option<PathBuf>,
+    metrics_out: Option<PathBuf>,
+    metrics: McpProxyMetrics,
 }
 
 impl McpProxyServer {
-    pub(crate) fn open(
-        upstream_cmd: Option<&str>,
-        upstream_url: Option<&str>,
-        mode: &str,
-        policy_path: Option<&Path>,
-        auth_header: Option<String>,
-        audit_log: Option<PathBuf>,
-    ) -> Result<Self> {
-        let policy = match policy_path {
-            Some(path) => McpProxyPolicy::load(path)?,
-            None => McpProxyPolicy::default(),
-        };
-        Self::open_with_policy(
-            upstream_cmd,
-            upstream_url,
-            mode,
-            policy,
-            auth_header,
-            audit_log,
-        )
-    }
-
-    pub(crate) fn open_with_policy(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_with_tenant(
         upstream_cmd: Option<&str>,
         upstream_url: Option<&str>,
         mode: &str,
         policy: McpProxyPolicy,
         auth_header: Option<String>,
         audit_log: Option<PathBuf>,
+        tenant: TenantContext,
+        tenant_quota_override: Option<usize>,
+        metrics_out: Option<PathBuf>,
     ) -> Result<Self> {
         let proxy_mode = ProxyMode::parse(mode)?;
         policy.validate()?;
@@ -678,9 +700,13 @@ impl McpProxyServer {
 
         Ok(Self {
             mode: proxy_mode,
+            tenant,
+            tenant_quota_override,
             engine: ProxyPolicyEngine::new(policy),
             upstream,
             audit_log,
+            metrics_out,
+            metrics: McpProxyMetrics::default(),
         })
     }
 
@@ -690,6 +716,7 @@ impl McpProxyServer {
         decision: &str,
         scope: Option<&str>,
         reason: Option<&str>,
+        duration_ms: u64,
     ) {
         let Some(path) = &self.audit_log else {
             return;
@@ -703,17 +730,41 @@ impl McpProxyServer {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        let entry = json!({
-            "ts_ms": ts_ms,
-            "mode": self.mode.as_str(),
-            "tool": tool,
-            "decision": decision,
-            "scope": scope,
-            "reason": reason,
-        });
+        let entry = McpAuditRecord {
+            ts_ms,
+            team: self.tenant.team.clone(),
+            project: self.tenant.project.clone(),
+            env: self.tenant.env.clone(),
+            mode: self.mode.as_str().to_string(),
+            tool: tool.to_string(),
+            decision: decision.to_string(),
+            scope: scope.map(ToString::to_string),
+            reason: reason.map(ToString::to_string),
+            duration_ms,
+        };
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-            let _ = writeln!(file, "{entry}");
-            let _ = file.flush();
+            if let Ok(line) = serde_json::to_string(&entry) {
+                let _ = writeln!(file, "{line}");
+                let _ = file.flush();
+            }
+        }
+    }
+
+    fn flush_metrics(&self) {
+        let Some(path) = &self.metrics_out else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+        }
+        let text = self
+            .metrics
+            .to_prometheus_text(&self.tenant, self.mode.as_str());
+        let tmp = path.with_extension("prom.tmp");
+        if std::fs::write(&tmp, text).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
         }
     }
 
@@ -721,6 +772,7 @@ impl McpProxyServer {
         let id = request.get("id").cloned();
         let is_notification = id.is_none();
         let method = request.get("method").and_then(Value::as_str).unwrap_or("");
+        let started = Instant::now();
 
         if method == "tools/call" {
             let params = request.get("params");
@@ -729,22 +781,52 @@ impl McpProxyServer {
                 .and_then(Value::as_str)
                 .unwrap_or("<unknown>");
             let arguments = params.and_then(|p| p.get("arguments"));
-            let verdict = self
-                .engine
-                .evaluate_tool_call(tool_name, arguments, Instant::now());
+            let now = Instant::now();
+
+            let (quota_ok, quota_limit, quota_remaining) =
+                self.engine
+                    .check_tenant_quota(&self.tenant, self.tenant_quota_override, now);
+
+            let verdict = if !quota_ok {
+                PolicyVerdict {
+                    allowed: false,
+                    scope: Some(self.tenant.key()),
+                    reason: Some(format!(
+                        "tenant '{}' exceeded quota ({} calls/min)",
+                        self.tenant.key(),
+                        quota_limit.unwrap_or(0)
+                    )),
+                }
+            } else {
+                self.engine.evaluate_tool_call(tool_name, arguments, now)
+            };
 
             if !verdict.allowed {
+                let decision_label = if !quota_ok {
+                    "quota_exceeded"
+                } else {
+                    "blocked"
+                };
                 let reason_text = verdict
                     .reason
                     .as_deref()
                     .unwrap_or("blocked by Omega MCP Guard policy");
                 match self.mode {
                     ProxyMode::Active => {
+                        let elapsed = started.elapsed().as_millis() as u64;
+                        self.metrics.record_call(
+                            decision_label,
+                            elapsed,
+                            quota_limit,
+                            quota_remaining,
+                        );
+                        self.flush_metrics();
                         self.write_audit_entry(
                             tool_name,
-                            "blocked",
+                            decision_label,
                             verdict.scope.as_deref(),
                             Some(reason_text),
+                            elapsed,
                         );
                         return id.map(|req_id| {
                             json!({
@@ -761,16 +843,68 @@ impl McpProxyServer {
                         });
                     }
                     ProxyMode::Shadow => {
+                        let fwd = self.upstream.forward(request, is_notification);
+                        let elapsed = started.elapsed().as_millis() as u64;
+                        self.metrics.record_call(
+                            "shadow_would_block",
+                            elapsed,
+                            quota_limit,
+                            quota_remaining,
+                        );
+                        self.flush_metrics();
                         self.write_audit_entry(
                             tool_name,
                             "shadow_would_block",
                             verdict.scope.as_deref(),
                             Some(reason_text),
+                            elapsed,
                         );
+                        return match fwd {
+                            Ok(resp) => resp,
+                            Err(err) => id.map(|req_id| {
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": req_id,
+                                    "error": {
+                                        "code": -32000,
+                                        "message": format!("Omega MCP proxy upstream error: {err}")
+                                    }
+                                })
+                            }),
+                        };
                     }
                 }
             } else {
-                self.write_audit_entry(tool_name, "allow", verdict.scope.as_deref(), None);
+                let fwd = self.upstream.forward(request, is_notification);
+                let elapsed = started.elapsed().as_millis() as u64;
+                let decision_label = if fwd.is_ok() {
+                    "allow"
+                } else {
+                    "upstream_error"
+                };
+                self.metrics
+                    .record_call(decision_label, elapsed, quota_limit, quota_remaining);
+                self.flush_metrics();
+                self.write_audit_entry(
+                    tool_name,
+                    decision_label,
+                    verdict.scope.as_deref(),
+                    fwd.as_ref().err().map(|e| e.to_string()).as_deref(),
+                    elapsed,
+                );
+                return match fwd {
+                    Ok(resp) => resp,
+                    Err(err) => id.map(|req_id| {
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": req_id,
+                            "error": {
+                                "code": -32000,
+                                "message": format!("Omega MCP proxy upstream error: {err}")
+                            }
+                        })
+                    }),
+                };
             }
         }
 

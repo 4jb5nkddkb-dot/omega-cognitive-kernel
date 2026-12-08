@@ -806,7 +806,11 @@ fn main() -> anyhow::Result<()> {
             bounds_json,
             state_dir,
             state_dir_backend,
+            team,
+            project,
+            env,
         } => {
+            let tenant = cli::mcp_tenant::TenantContext::new(team, project, env)?;
             if *list_templates {
                 print!("{}", cli::mcp::format_mcp_templates_help()?);
                 return Ok(());
@@ -817,13 +821,20 @@ fn main() -> anyhow::Result<()> {
                 bounds_json.as_deref(),
             )?;
             let mut server = match state_dir {
-                Some(dir) => cli::mcp::NativeMcpServer::open_scoped_with_backend(
-                    Some(dir.clone()),
-                    state_dir_backend,
-                    mode,
-                    baseline,
-                    bounds,
-                )?,
+                Some(dir) => {
+                    let effective_dir = if tenant.is_default() {
+                        dir.clone()
+                    } else {
+                        tenant.state_dir_under(dir)
+                    };
+                    cli::mcp::NativeMcpServer::open_scoped_with_backend(
+                        Some(effective_dir),
+                        state_dir_backend,
+                        mode,
+                        baseline,
+                        bounds,
+                    )?
+                }
                 None => {
                     let store = open_state_store(&cli)?;
                     cli::mcp::NativeMcpServer::open(store, mode, baseline, bounds)?
@@ -842,35 +853,80 @@ fn main() -> anyhow::Result<()> {
             policy_dir,
             auth_header,
             audit_log,
+            team,
+            project,
+            env,
+            tenant_max_calls_per_minute,
+            metrics_out,
         } => {
-            let mut proxy = match (policy.as_deref(), policy_name.as_deref()) {
+            let tenant = cli::mcp_tenant::TenantContext::new(team, project, env)?;
+            let loaded_policy = match (policy.as_deref(), policy_name.as_deref()) {
                 (Some(_), Some(_)) => {
                     anyhow::bail!("specify either --policy or --policy-name, not both");
                 }
                 (None, Some(name)) => {
                     let store = cli::mcp_policy::PolicyStore::new(policy_dir);
-                    let rec = store.load_current(name)?;
-                    cli::mcp_proxy::McpProxyServer::open_with_policy(
-                        upstream.as_deref(),
-                        upstream_url.as_deref(),
-                        mode,
-                        rec.policy,
-                        auth_header.clone(),
-                        audit_log.clone(),
-                    )?
+                    store.load_current(name)?.policy
                 }
-                _ => cli::mcp_proxy::McpProxyServer::open(
-                    upstream.as_deref(),
-                    upstream_url.as_deref(),
-                    mode,
-                    policy.as_deref(),
-                    auth_header.clone(),
-                    audit_log.clone(),
-                )?,
+                (Some(path), None) => cli::mcp_proxy::McpProxyPolicy::load(path)?,
+                (None, None) => cli::mcp_proxy::McpProxyPolicy::default(),
             };
+            let mut proxy = cli::mcp_proxy::McpProxyServer::open_with_tenant(
+                upstream.as_deref(),
+                upstream_url.as_deref(),
+                mode,
+                loaded_policy,
+                auth_header.clone(),
+                audit_log.clone(),
+                tenant,
+                *tenant_max_calls_per_minute,
+                metrics_out.clone(),
+            )?;
             let stdin = std::io::stdin();
             let stdout = std::io::stdout();
             proxy.serve_stdio(stdin.lock(), stdout.lock())?;
+        }
+        Commands::McpAudit {
+            file,
+            team,
+            project,
+            env,
+            tool,
+            decision,
+            since_ms,
+            until_ms,
+            limit,
+            format,
+            out,
+        } => {
+            let query = cli::mcp_tenant::AuditQuery {
+                team: team.clone(),
+                project: project.clone(),
+                env: env.clone(),
+                tool: tool.clone(),
+                decision: decision.clone(),
+                since_ms: *since_ms,
+                until_ms: *until_ms,
+                limit: *limit,
+            };
+            let records = cli::mcp_tenant::query_audit_file(file, &query)?;
+            let rendered = cli::mcp_tenant::export_audit_records(&records, format)?;
+            match out {
+                Some(path) => {
+                    if let Some(parent) = path.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                    }
+                    std::fs::write(path, &rendered)?;
+                    println!(
+                        "Exported {} audit record(s) to {}",
+                        records.len(),
+                        path.display()
+                    );
+                }
+                None => print!("{rendered}"),
+            }
         }
         Commands::McpPolicy { action } => match action {
             McpPolicyAction::Import {
