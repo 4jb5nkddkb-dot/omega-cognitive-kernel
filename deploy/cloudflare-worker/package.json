@@ -1,0 +1,5 @@
+{
+  "name": "omega-mcp-gatekeeper-worker",
+  "private": true,
+  "type": "module"
+}

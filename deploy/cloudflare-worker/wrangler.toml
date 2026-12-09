@@ -1,0 +1,12 @@
+name = "omega-mcp-gatekeeper"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+UPSTREAM_MCP_URL = "https://api.githubcopilot.com/mcp/"
+GATEKEEPER_MODE = "active"
+DENY_TOOLS = "delete_*,merge_pull_request,push_files"
+ALLOWED_PATH_PREFIXES = ""
+MAX_CALLS_PER_MINUTE = "60"
+MIN_CALLS_PER_MINUTE = "10"
+ADAPTIVE_STEP_DOWN = "10"
