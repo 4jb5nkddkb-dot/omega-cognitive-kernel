@@ -16,10 +16,10 @@
 ## 分阶段交付清单
 
 ### Phase 1 — 自适应阀门闭环 + 加密账本开关
-- [ ] 将内核有界自适应控制（`RuleEffect` / `BoundedStep`）接入 `mcp-proxy`（`--adaptive-valve` / 策略 `adaptive_valve` 段）：上游连续超时、`429` 或 `5xx` 升高时，在安全上下界与最大步长内自动收紧 `max_calls_per_minute`（`shadow` 仅记录建议、`active` 实际收紧）
-- [ ] 所有自适应阀门调整写入审计日志，并支持一键恢复基线限流
-- [ ] 为 `mcp-serve` / `mcp-proxy` 暴露 `--encrypt-state` 傻瓜开关（基于现有 `chacha20poly1305` 加密快照与审计保护）
-- [ ] 单元测试与集成测试覆盖（含 `no_std` / `MSRV 1.89` / `Clippy -D warnings`）
+- [x] 将内核有界自适应控制（`RuleEffect` / `BoundedStep`）接入 `mcp-proxy`（`--adaptive-valve` / 策略 `adaptive_valve` 段）：上游连续超时、`429` 或 `5xx` 升高时，在安全上下界与最大步长内自动收紧 `max_calls_per_minute`（`shadow` 仅记录建议、`active` 实际收紧）
+- [x] 所有自适应阀门调整写入审计日志，并支持一键恢复基线限流
+- [x] 为 `mcp-serve` / `mcp-proxy` 暴露 `--encrypt-state` 傻瓜开关（基于现有 `chacha20poly1305` 加密快照与审计保护）
+- [x] 单元测试与集成测试覆盖（含 `no_std` / `MSRV 1.89` / `Clippy -D warnings`）
 
 ### Phase 2 — 统一看门大屏（`mcp-view`）+ Python 3 行门控通道
 - [ ] 升级 `mcp-view` 为统一多通道看门大屏，同时展示 `mcp-serve`（参数护栏）、`mcp-proxy`（工具安检 + 自适应阀门历史）与基线回滚状态

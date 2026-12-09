@@ -350,6 +350,12 @@ pub(crate) enum Commands {
         /// HA lease TTL in seconds (default: 15s; failover upper bound N = 30s).
         #[arg(long, default_value_t = 15)]
         lease_ttl_secs: u64,
+        /// Encrypt local `--state-dir` snapshot with XChaCha20-Poly1305 (`Vault`) using `--state-key` or `OMEGA_STATE_KEY`.
+        #[arg(long)]
+        encrypt_state: bool,
+        /// Secret key (>= 16 chars) for `--encrypt-state` (fallback: `OMEGA_STATE_KEY`).
+        #[arg(long)]
+        state_key: Option<String>,
     },
     /// Run a transparent JSON-RPC 2.0 MCP guardrail proxy wrapping any existing stdio or HTTP MCP server.
     McpProxy {
@@ -401,6 +407,15 @@ pub(crate) enum Commands {
         /// Enforce caller authentication even if no `--auth-config` / `--api-key` is given.
         #[arg(long)]
         require_auth: bool,
+        /// Enable bounded adaptive rate-limit valve (tightens on upstream errors and recovers on clean calls).
+        #[arg(long)]
+        adaptive_valve: bool,
+        /// Encrypt `--audit-log` output as `<audit-log>.vault` using XChaCha20-Poly1305 (`Vault`).
+        #[arg(long)]
+        encrypt_state: bool,
+        /// Secret key (>= 16 chars) for `--encrypt-state` (fallback: `OMEGA_STATE_KEY`).
+        #[arg(long)]
+        state_key: Option<String>,
     },
     /// Query and export MCP Guard JSONL audit logs by tenant, tool, decision, or time window.
     McpAudit {

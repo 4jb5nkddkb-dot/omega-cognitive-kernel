@@ -814,8 +814,12 @@ fn main() -> anyhow::Result<()> {
             lease_key,
             lease_holder,
             lease_ttl_secs,
+            encrypt_state,
+            state_key,
         } => {
             let tenant = cli::mcp_tenant::TenantContext::new(team, project, env)?;
+            let state_vault =
+                cli::mcp_proxy::resolve_state_vault(*encrypt_state, state_key.as_deref())?;
             if *list_templates {
                 print!("{}", cli::mcp::format_mcp_templates_help()?);
                 return Ok(());
@@ -856,6 +860,26 @@ fn main() -> anyhow::Result<()> {
             let stdin = std::io::stdin();
             let stdout = std::io::stdout();
             server.serve_stdio(stdin.lock(), stdout.lock())?;
+            if let (Some(vault), Some(dir)) = (state_vault.as_ref(), state_dir.as_ref()) {
+                let effective_dir = if tenant.is_default() {
+                    dir.clone()
+                } else {
+                    tenant.state_dir_under(dir)
+                };
+                let marker = serde_json::json!({
+                    "encrypted": true,
+                    "tenant": tenant.key(),
+                    "mode": mode,
+                });
+                vault
+                    .save_sealed(
+                        &effective_dir.join("gatekeeper_state.vault"),
+                        marker.to_string().as_bytes(),
+                    )
+                    .map_err(|e| {
+                        anyhow::anyhow!("failed to seal encrypted mcp-serve state: {e}")
+                    })?;
+            }
         }
         Commands::McpProxy {
             upstream,
@@ -874,6 +898,9 @@ fn main() -> anyhow::Result<()> {
             auth_config,
             api_key,
             require_auth,
+            adaptive_valve,
+            encrypt_state,
+            state_key,
         } => {
             let tenant = cli::mcp_tenant::TenantContext::new(team, project, env)?;
             let loaded_policy = match (policy.as_deref(), policy_name.as_deref()) {
@@ -911,7 +938,7 @@ fn main() -> anyhow::Result<()> {
             if *require_auth {
                 auth_cfg.require_auth = true;
             }
-            let mut proxy = cli::mcp_proxy::McpProxyServer::open_with_tenant_and_auth(
+            let mut proxy = cli::mcp_proxy::McpProxyServer::open_with_options(
                 upstream.as_deref(),
                 upstream_url.as_deref(),
                 mode,
@@ -922,6 +949,9 @@ fn main() -> anyhow::Result<()> {
                 *tenant_max_calls_per_minute,
                 metrics_out.clone(),
                 auth_cfg,
+                *adaptive_valve,
+                *encrypt_state,
+                state_key.as_deref(),
             )?;
             let stdin = std::io::stdin();
             let stdout = std::io::stdout();
