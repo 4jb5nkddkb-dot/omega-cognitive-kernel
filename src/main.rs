@@ -1003,24 +1003,27 @@ fn main() -> anyhow::Result<()> {
             audit_log,
             audit_dir,
             policy_dir,
+            state_dir,
             recent_limit,
             listen,
             once_json,
             html_out,
         } => {
             if *once_json {
-                let summary = cli::mcp_view::build_unified_summary(
+                let summary = cli::mcp_view::build_unified_summary_with_state(
                     audit_log,
                     audit_dir.as_deref(),
                     policy_dir.as_deref(),
+                    state_dir.as_deref(),
                     *recent_limit,
                 )?;
                 println!("{}", serde_json::to_string_pretty(&summary)?);
             } else if let Some(out_path) = html_out {
-                let summary = cli::mcp_view::build_unified_summary(
+                let summary = cli::mcp_view::build_unified_summary_with_state(
                     audit_log,
                     audit_dir.as_deref(),
                     policy_dir.as_deref(),
+                    state_dir.as_deref(),
                     *recent_limit,
                 )?;
                 let html = cli::mcp_view::render_summary_html(&summary);
@@ -1031,15 +1034,16 @@ fn main() -> anyhow::Result<()> {
                 }
                 std::fs::write(out_path, html)?;
                 println!(
-                    "Wrote read-only MCP Guard summary to {}",
+                    "Wrote read-only Gatekeeper control plane HTML to {}",
                     out_path.display()
                 );
             } else {
-                cli::mcp_view::serve_read_only_http(
+                cli::mcp_view::serve_read_only_http_with_state(
                     listen,
                     audit_log,
                     audit_dir.as_deref(),
                     policy_dir.as_deref(),
+                    state_dir.as_deref(),
                     *recent_limit,
                 )?;
             }

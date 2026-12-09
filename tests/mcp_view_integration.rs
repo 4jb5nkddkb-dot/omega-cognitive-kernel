@@ -142,7 +142,7 @@ fn mcp_view_serves_read_only_summary_api_html_and_rejects_writes() {
         .expect("html-out");
     assert!(html_cmd.status.success());
     let html_text = std::fs::read_to_string(&html_file).expect("read html");
-    assert!(html_text.contains("Omega MCP Guard — Unified Cross-Server View"));
+    assert!(html_text.contains("Omega Gatekeeper — Unified Control Plane"));
     assert!(html_text.contains("delete_repository"));
 
     // 3. Start live read-only HTTP server on an ephemeral port.
@@ -186,7 +186,7 @@ fn mcp_view_serves_read_only_summary_api_html_and_rejects_writes() {
         "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     );
     assert!(page_resp.starts_with("HTTP/1.1 200 OK"), "{page_resp}");
-    assert!(page_resp.contains("Omega MCP Guard — Unified Cross-Server View"));
+    assert!(page_resp.contains("Omega Gatekeeper — Unified Control Plane"));
 
     // Read-only guarantee: POST must be rejected with 405 Method Not Allowed.
     let post_resp = http_request(
@@ -200,5 +200,68 @@ fn mcp_view_serves_read_only_summary_api_html_and_rejects_writes() {
 
     let _ = srv.kill();
     let _ = srv.wait();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn mcp_view_aggregates_adaptive_valve_events_and_guard_scopes() {
+    let dir = temp_dir("omega-mcp-view-valve");
+    let audit_file = dir.join("proxy-audit.jsonl");
+    let state_dir = dir.join("state");
+    std::fs::create_dir_all(&state_dir).expect("mkdir state");
+
+    std::fs::write(
+        &audit_file,
+        format!(
+            "{}\n",
+            json!({
+                "ts_ms": 3000,
+                "team": "default",
+                "project": "default",
+                "env": "dev",
+                "mode": "active",
+                "tool": "__adaptive_valve__",
+                "decision": "valve_tightened",
+                "scope": null,
+                "reason": "adaptive valve tightened max_calls_per_minute from 60 to 55",
+                "duration_ms": 0,
+                "caller_subject": null,
+                "auth_method": null
+            })
+        ),
+    )
+    .expect("write audit");
+
+    std::fs::write(
+        state_dir.join("api-gateway.json"),
+        serde_json::to_string(&json!({
+            "mode": "active",
+            "version": 3,
+            "confirmed_policy": {"max_concurrency": 4.0}
+        }))
+        .expect("json"),
+    )
+    .expect("write scope json");
+
+    let bin = env!("CARGO_BIN_EXE_omega-kernel");
+    let out = Command::new(bin)
+        .args([
+            "mcp-view",
+            "--audit-log",
+            audit_file.to_str().expect("audit"),
+            "--state-dir",
+            state_dir.to_str().expect("state"),
+            "--once-json",
+        ])
+        .output()
+        .expect("run mcp-view");
+    assert!(out.status.success());
+    let summary: Value = serde_json::from_slice(&out.stdout).expect("parse json");
+    assert_eq!(summary["valve_adjustments"], json!(1));
+    assert_eq!(summary["upstream_error_calls"], json!(0));
+    assert_eq!(summary["valve_events"].as_array().map(Vec::len), Some(1));
+    assert_eq!(summary["guard_scopes"][0]["scope"], json!("api-gateway"));
+    assert_eq!(summary["guard_scopes"][0]["version"], json!(3));
+
     let _ = std::fs::remove_dir_all(dir);
 }

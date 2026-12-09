@@ -11,6 +11,15 @@ Instead of retraining models, hardcoding static limits, or writing ad-hoc `if 42
 
 ---
 
+## Omega Gatekeeper (Unified Control Plane & Multi-Channel Guardrails)
+
+Instead of competing as yet another agent framework, **Omega Cognitive Kernel** acts as a single deterministic + bounded-adaptive **Gatekeeper** sitting in front of AI agents, APIs, and scripts:
+
+- **MCP Channel:** [`docs/MCP.md`](docs/MCP.md) & [`docs/MCP_PROXY.md`](docs/MCP_PROXY.md) (`mcp-serve`, `mcp-proxy` with `--adaptive-valve` & `--encrypt-state`)
+- **Python Channel:** [`docs/PYTHON_GATEKEEPER.md`](docs/PYTHON_GATEKEEPER.md) (`pip install omega-cognitive-kernel`, 3-line `AdaptiveGuard`)
+- **Unified Control Plane:** [`docs/MCP_VIEW.md`](docs/MCP_VIEW.md) (`omega-kernel mcp-view` — single read-only view across all channels)
+
+
 ## 🔗 在线体验
 **零安装、零配置、即开即玩**  
 👉 **[https://omega-cognitive-kernel.pages.dev/](https://omega-cognitive-kernel.pages.dev/)**  
