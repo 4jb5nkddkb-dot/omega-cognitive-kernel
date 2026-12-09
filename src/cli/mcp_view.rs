@@ -55,6 +55,14 @@ pub(crate) struct RecentCallEntry {
     pub(crate) duration_ms: u64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct GuardScopeSummary {
+    pub(crate) scope: String,
+    pub(crate) mode: String,
+    pub(crate) version: u64,
+    pub(crate) confirmed_policy: serde_json::Value,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct UnifiedSummary {
     pub(crate) read_only: bool,
@@ -65,9 +73,12 @@ pub(crate) struct UnifiedSummary {
     pub(crate) quota_exceeded_calls: u64,
     pub(crate) auth_denied_calls: u64,
     pub(crate) upstream_error_calls: u64,
+    pub(crate) valve_adjustments: u64,
     pub(crate) servers: Vec<ServerStats>,
     pub(crate) tenants: Vec<TenantStats>,
     pub(crate) policies: Vec<ManagedPolicySummary>,
+    pub(crate) guard_scopes: Vec<GuardScopeSummary>,
+    pub(crate) valve_events: Vec<RecentCallEntry>,
     pub(crate) recent_calls: Vec<RecentCallEntry>,
 }
 
@@ -130,10 +141,66 @@ fn collect_policy_summaries(policy_dir: Option<&Path>) -> Result<Vec<ManagedPoli
     Ok(out)
 }
 
+fn collect_guard_scopes(state_dir: Option<&Path>) -> Result<Vec<GuardScopeSummary>> {
+    let Some(dir) = state_dir else {
+        return Ok(Vec::new());
+    };
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let scope = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("default")
+            .to_string();
+        let mode = val
+            .get("mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("shadow")
+            .to_string();
+        let version = val.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
+        let confirmed_policy = val
+            .get("confirmed_policy")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        out.push(GuardScopeSummary {
+            scope,
+            mode,
+            version,
+            confirmed_policy,
+        });
+    }
+    out.sort_by(|a, b| a.scope.cmp(&b.scope));
+    Ok(out)
+}
+
+#[allow(dead_code)]
 pub(crate) fn build_unified_summary(
     audit_logs: &[PathBuf],
     audit_dir: Option<&Path>,
     policy_dir: Option<&Path>,
+    recent_limit: usize,
+) -> Result<UnifiedSummary> {
+    build_unified_summary_with_state(audit_logs, audit_dir, policy_dir, None, recent_limit)
+}
+
+pub(crate) fn build_unified_summary_with_state(
+    audit_logs: &[PathBuf],
+    audit_dir: Option<&Path>,
+    policy_dir: Option<&Path>,
+    state_dir: Option<&Path>,
     recent_limit: usize,
 ) -> Result<UnifiedSummary> {
     let files = collect_audit_files(audit_logs, audit_dir)?;
@@ -199,13 +266,16 @@ pub(crate) fn build_unified_summary(
                     srv.auth_denied += 1;
                     ten.auth_denied += 1;
                 }
+                "valve_tightened" | "valve_recovered" | "shadow_valve_would_tighten" => {
+                    summary.valve_adjustments += 1;
+                }
                 _ => {
                     summary.upstream_error_calls += 1;
                     srv.upstream_error += 1;
                 }
             }
 
-            all_calls.push(RecentCallEntry {
+            let entry = RecentCallEntry {
                 ts_ms: rec.ts_ms,
                 server: server_name.clone(),
                 tenant: tenant_key,
@@ -216,7 +286,14 @@ pub(crate) fn build_unified_summary(
                 scope: rec.scope,
                 reason: rec.reason,
                 duration_ms: rec.duration_ms,
-            });
+            };
+            if matches!(
+                entry.decision.as_str(),
+                "valve_tightened" | "valve_recovered" | "shadow_valve_would_tighten"
+            ) {
+                summary.valve_events.push(entry.clone());
+            }
+            all_calls.push(entry);
         }
     }
 
@@ -226,6 +303,11 @@ pub(crate) fn build_unified_summary(
     summary.servers = server_map.into_values().collect();
     summary.tenants = tenant_map.into_values().collect();
     summary.policies = collect_policy_summaries(policy_dir)?;
+    summary.guard_scopes = collect_guard_scopes(state_dir)?;
+    summary
+        .valve_events
+        .sort_by_key(|a| std::cmp::Reverse(a.ts_ms));
+    summary.valve_events.truncate(recent_limit.max(1));
     summary.recent_calls = all_calls;
     Ok(summary)
 }
@@ -309,13 +391,14 @@ pub(crate) fn render_summary_html(summary: &UnifiedSummary) -> String {
 </style>
 </head>
 <body>
-  <h1>Omega MCP Guard — Unified Cross-Server View</h1>
-  <p class="sub">Read-only control plane (GET-only; no write operations). JSON API: <a href="/api/v1/summary">/api/v1/summary</a></p>
-  <section class="kpis">
+  <h1>Omega Gatekeeper — Unified Control Plane</h1>
+  <p class="sub">Single read-only control plane for all MCP, HTTP &amp; Python guardrail channels (GET-only). JSON API: <a href="/api/v1/summary">/api/v1/summary</a></p>
+  <section class="kpis" style="grid-template-columns: repeat(6, minmax(0, 1fr));">
     <div><div class="kpi-v">{}</div><div class="kpi-l">Total Calls</div></div>
     <div><div class="kpi-v">{}</div><div class="kpi-l">Allowed</div></div>
     <div><div class="kpi-v">{}</div><div class="kpi-l">Blocked</div></div>
     <div><div class="kpi-v">{}</div><div class="kpi-l">Shadow Would-Block</div></div>
+    <div><div class="kpi-v">{}</div><div class="kpi-l">Valve Adjustments</div></div>
     <div><div class="kpi-v">{}</div><div class="kpi-l">Quota / Auth Denied</div></div>
   </section>
   <h2>Connected MCP Servers</h2>
@@ -340,6 +423,7 @@ pub(crate) fn render_summary_html(summary: &UnifiedSummary) -> String {
         summary.allowed_calls,
         summary.blocked_calls,
         summary.shadow_would_block_calls,
+        summary.valve_adjustments,
         summary.quota_exceeded_calls + summary.auth_denied_calls,
         server_rows,
         policy_rows,
@@ -363,11 +447,30 @@ fn write_http(
     let _ = stream.flush();
 }
 
+#[allow(dead_code)]
 pub(crate) fn serve_read_only_http(
     listen_addr: &str,
     audit_logs: &[PathBuf],
     audit_dir: Option<&Path>,
     policy_dir: Option<&Path>,
+    recent_limit: usize,
+) -> Result<()> {
+    serve_read_only_http_with_state(
+        listen_addr,
+        audit_logs,
+        audit_dir,
+        policy_dir,
+        None,
+        recent_limit,
+    )
+}
+
+pub(crate) fn serve_read_only_http_with_state(
+    listen_addr: &str,
+    audit_logs: &[PathBuf],
+    audit_dir: Option<&Path>,
+    policy_dir: Option<&Path>,
+    state_dir: Option<&Path>,
     recent_limit: usize,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen_addr)
@@ -404,7 +507,13 @@ pub(crate) fn serve_read_only_http(
             continue;
         }
 
-        let summary = build_unified_summary(audit_logs, audit_dir, policy_dir, recent_limit)?;
+        let summary = build_unified_summary_with_state(
+            audit_logs,
+            audit_dir,
+            policy_dir,
+            state_dir,
+            recent_limit,
+        )?;
         match path {
             "/api/v1/summary" | "/api/summary" => {
                 let json_body = serde_json::to_string_pretty(&summary)?;
@@ -492,7 +601,7 @@ mod tests {
         assert_eq!(summary.recent_calls[1].server, "filesystem");
 
         let html = render_summary_html(&summary);
-        assert!(html.contains("Omega MCP Guard — Unified Cross-Server View"));
+        assert!(html.contains("Omega Gatekeeper — Unified Control Plane"));
         assert!(html.contains("delete_repository"));
         assert!(!html.contains("<form"));
 

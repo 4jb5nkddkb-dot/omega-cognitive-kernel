@@ -22,10 +22,10 @@
 - [x] 单元测试与集成测试覆盖（含 `no_std` / `MSRV 1.89` / `Clippy -D warnings`）
 
 ### Phase 2 — 统一看门大屏（`mcp-view`）+ Python 3 行门控通道
-- [ ] 升级 `mcp-view` 为统一多通道看门大屏，同时展示 `mcp-serve`（参数护栏）、`mcp-proxy`（工具安检 + 自适应阀门历史）与基线回滚状态
-- [ ] 在 `omega-dashboard` / `omega-audit-panel` 与文档中统一主入口指向 `mcp-view`
-- [ ] 新增 `examples/python/gatekeeper_3lines.py` 与 `docs/PYTHON_GATEKEEPER.md`，提供 3 行代码保护任意 Python 函数/API 的极简接入方式
-- [ ] 对齐 `README.md` 与 `bindings/python/PYTHON_README.md` 的“总门控 + 多通道”叙事
+- [x] 升级 `mcp-view` 为统一多通道看门大屏，同时展示 `mcp-serve`（参数护栏）、`mcp-proxy`（工具安检 + 自适应阀门历史）与基线回滚状态
+- [x] 在 `omega-dashboard` / `omega-audit-panel` 与文档中统一主入口指向 `mcp-view`
+- [x] 新增 `examples/python/gatekeeper_3lines.py` 与 `docs/PYTHON_GATEKEEPER.md`，提供 3 行代码保护任意 Python 函数/API 的极简接入方式
+- [x] 对齐 `README.md` 与 `bindings/python/PYTHON_README.md` 的“总门控 + 多通道”叙事
 
 ### Phase 3 — Cloudflare 三件套落地（Pages 沙箱 + Workers 门控 + Tunnel 护航）
 - [ ] **Cloudflare Pages 交互式沙箱（`site/`）**：零安装网页交互演示（支持 WASM 编译构建脚本 + 确定性引擎），访客可在浏览器直接体验 `4 → 500` 拦截、限幅放行、一键回滚与上游 `429` 自动拧阀门

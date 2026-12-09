@@ -464,6 +464,9 @@ pub(crate) enum Commands {
         /// Optional managed policy directory to display active policy versions.
         #[arg(long)]
         policy_dir: Option<PathBuf>,
+        /// Optional `mcp-serve` `--state-dir` to include parameter guardrail scopes in the unified control plane.
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
         /// Maximum number of recent tool calls included in the unified view.
         #[arg(long, default_value_t = 50)]
         recent_limit: usize,

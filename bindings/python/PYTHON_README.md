@@ -161,3 +161,7 @@ Do not use the wheel checked into older development branches as a test dependenc
 ## License
 
 Dual-licensed under `MIT OR Apache-2.0` for source code; see the repository `LICENSE-MIT`, `LICENSE-APACHE`, and `NOTICE` for license and trademark terms.
+
+## 3-Line Gatekeeper Quickstart
+
+See [`examples/python/gatekeeper_3lines.py`](../../examples/python/gatekeeper_3lines.py) and [`docs/PYTHON_GATEKEEPER.md`](../../docs/PYTHON_GATEKEEPER.md) for guarding any Python function or API budget in 3 lines.
