@@ -16,9 +16,13 @@ omega-kernel mcp-proxy \
   --audit-log /tmp/omega-fs-audit.jsonl
 ```
 
+*(Note: `@modelcontextprotocol/server-filesystem@2.4.2` prints a harmless `npm WARN EBADENGINE` on Node 22 while running normally.)*
+
 ### 2. Wrap a Remote Streamable HTTP MCP Server (GitHub Remote MCP Server)
 
 ```bash
+# If gh CLI is already authenticated, you can reuse its token:
+# export OMEGA_MCP_UPSTREAM_AUTH="Bearer $(gh auth token)"
 export OMEGA_MCP_UPSTREAM_AUTH="Bearer <YOUR_GITHUB_TOKEN>"
 omega-kernel mcp-proxy \
   --upstream-url "https://api.githubcopilot.com/mcp/" \
@@ -26,6 +30,8 @@ omega-kernel mcp-proxy \
   --mode shadow \
   --audit-log /tmp/omega-github-audit.jsonl
 ```
+
+*(Note: include the `Bearer ` prefix in `OMEGA_MCP_UPSTREAM_AUTH`; otherwise GitHub returns `HTTP 400: Authorization header is badly formatted`.)*
 
 > **Safe by default:** `--mode shadow` checks every tool call and records `shadow_would_block` in the audit log without interrupting your workflow. Switch to `--mode active` when you are ready to enforce hard blocks before requests reach the upstream server.
 
