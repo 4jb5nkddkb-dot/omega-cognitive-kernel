@@ -340,3 +340,109 @@ fn mcp_proxy_http_streamable_auth_session_sse_and_blocking() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn mcp_proxy_adaptive_valve_and_encrypted_audit_vault() {
+    use omega_cognitive_kernel::safety::Vault;
+
+    let dir = temp_dir("omega-mcp-proxy-valve-vault");
+    let script_path = dir.join("mock_flaky_mcp.py");
+    let policy_path = dir.join("policy.json");
+    let audit_path = dir.join("audit.jsonl");
+
+    std::fs::write(
+        &script_path,
+        r#"import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    mid = req.get("id")
+    method = req.get("method", "")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2024-11-05", "serverInfo": {"name": "flaky-mcp", "version": "1.0.0"}}}), flush=True)
+    elif method == "tools/call":
+        name = req.get("params", {}).get("name", "")
+        if name == "fail_tool":
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "429 rate limited"}], "isError": True}}), flush=True)
+        else:
+            print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "ok"}], "isError": False}}), flush=True)
+"#,
+    )
+    .expect("write mock_flaky_mcp.py");
+
+    std::fs::write(
+        &policy_path,
+        serde_json::to_string_pretty(&json!({
+            "default_action": "allow",
+            "max_calls_per_minute": 4,
+            "adaptive_valve": {
+                "enabled": true,
+                "min_calls_per_minute": 1,
+                "max_calls_per_minute": 4,
+                "step_down": 2,
+                "step_up": 1,
+                "error_threshold": 2,
+                "recovery_successes": 3
+            }
+        }))
+        .expect("json"),
+    )
+    .expect("write policy");
+
+    let mut reqs = vec![json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})];
+    // Two upstream failures tighten max_calls_per_minute from 4 -> 2.
+    reqs.push(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "fail_tool", "arguments": {}}}));
+    reqs.push(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "fail_tool", "arguments": {}}}));
+    // Now limit for ok_tool is 2/min: 2 calls pass, 3rd is blocked by tightened valve.
+    reqs.push(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "ok_tool", "arguments": {}}}));
+    reqs.push(json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "ok_tool", "arguments": {}}}));
+    reqs.push(json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "ok_tool", "arguments": {}}}));
+
+    let secret = "omega-test-state-key-123456";
+    let resps = run_proxy_session(
+        &[
+            "mcp-proxy",
+            "--upstream",
+            &format!("python3 {}", script_path.display()),
+            "--policy",
+            policy_path.to_str().expect("policy"),
+            "--mode",
+            "active",
+            "--audit-log",
+            audit_path.to_str().expect("audit"),
+            "--adaptive-valve",
+            "--encrypt-state",
+            "--state-key",
+            secret,
+        ],
+        &reqs,
+    );
+
+    assert_eq!(resps.len(), 6);
+    assert_eq!(resps[3]["result"]["content"][0]["text"], json!("ok"));
+    assert_eq!(resps[4]["result"]["content"][0]["text"], json!("ok"));
+    assert_eq!(resps[5]["result"]["isError"], json!(true));
+    assert!(
+        resps[5]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("exceeded rate limit (2 calls/min)"),
+        "expected tightened limit 2 calls/min, got: {}",
+        resps[5]
+    );
+
+    // Plaintext audit file must not be created when --encrypt-state is active.
+    assert!(!audit_path.exists());
+    let vault_path = std::path::PathBuf::from(format!("{}.vault", audit_path.display()));
+    assert!(vault_path.exists());
+
+    let vault = Vault::from_secret(secret, b"omega-gatekeeper-state-v1", 10_000).expect("vault");
+    let decrypted =
+        String::from_utf8(vault.load_sealed(&vault_path).expect("decrypt")).expect("utf8");
+    assert!(decrypted.contains(r#""decision":"valve_tightened""#));
+    assert!(decrypted.contains(r#""decision":"blocked""#));
+
+    let _ = std::fs::remove_dir_all(dir);
+}

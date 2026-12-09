@@ -12,6 +12,8 @@ use super::mcp_auth::{
     authenticate_credential, current_unix_secs, extract_credential, AuthConfig, CallerIdentity,
     PresentedCredential,
 };
+use omega_cognitive_kernel::safety::Vault;
+
 use super::mcp_tenant::{McpAuditRecord, McpProxyMetrics, TenantContext};
 
 /// Execution mode for `omega-kernel mcp-proxy`.
@@ -74,6 +76,8 @@ pub(crate) struct McpProxyPolicy {
     pub(crate) forward_headers: BTreeMap<String, String>,
     /// Optional per-tenant call quotas keyed by `"team/project/env"`.
     pub(crate) tenants: BTreeMap<String, TenantQuotaPolicy>,
+    /// Optional bounded adaptive rate-limit valve tightening on upstream errors.
+    pub(crate) adaptive_valve: AdaptiveValvePolicy,
 }
 
 /// Per-tenant quota rule inside [`McpProxyPolicy`].
@@ -81,6 +85,33 @@ pub(crate) struct McpProxyPolicy {
 #[serde(default)]
 pub(crate) struct TenantQuotaPolicy {
     pub(crate) max_calls_per_minute: Option<usize>,
+}
+
+/// Bounded adaptive rate-limit valve configuration for `mcp-proxy`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct AdaptiveValvePolicy {
+    pub(crate) enabled: bool,
+    pub(crate) min_calls_per_minute: usize,
+    pub(crate) max_calls_per_minute: usize,
+    pub(crate) step_down: usize,
+    pub(crate) step_up: usize,
+    pub(crate) error_threshold: usize,
+    pub(crate) recovery_successes: usize,
+}
+
+impl Default for AdaptiveValvePolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            min_calls_per_minute: 2,
+            max_calls_per_minute: 60,
+            step_down: 5,
+            step_up: 2,
+            error_threshold: 2,
+            recovery_successes: 5,
+        }
+    }
 }
 
 impl Default for McpProxyPolicy {
@@ -94,6 +125,7 @@ impl Default for McpProxyPolicy {
             scopes: BTreeMap::new(),
             forward_headers: BTreeMap::new(),
             tenants: BTreeMap::new(),
+            adaptive_valve: AdaptiveValvePolicy::default(),
         }
     }
 }
@@ -129,11 +161,21 @@ impl McpProxyPolicy {
 
     pub(crate) fn validate(&self) -> Result<()> {
         match self.default_action.trim().to_ascii_lowercase().as_str() {
-            "allow" | "deny" => Ok(()),
+            "allow" | "deny" => {}
             other => {
                 bail!("invalid policy default_action {other:?}; expected \"allow\" or \"deny\"")
             }
         }
+        if self.adaptive_valve.min_calls_per_minute == 0 {
+            bail!("adaptive_valve.min_calls_per_minute must be >= 1");
+        }
+        if self.adaptive_valve.max_calls_per_minute < self.adaptive_valve.min_calls_per_minute {
+            bail!("adaptive_valve.max_calls_per_minute must be >= min_calls_per_minute");
+        }
+        if self.adaptive_valve.error_threshold == 0 || self.adaptive_valve.recovery_successes == 0 {
+            bail!("adaptive_valve thresholds must be >= 1");
+        }
+        Ok(())
     }
 }
 
@@ -151,16 +193,109 @@ pub(crate) struct ProxyPolicyEngine {
     tool_windows: BTreeMap<String, VecDeque<Instant>>,
     scope_windows: BTreeMap<String, VecDeque<Instant>>,
     tenant_windows: BTreeMap<String, VecDeque<Instant>>,
+    baseline_max_calls_per_minute: Option<usize>,
+    effective_max_calls_per_minute: Option<usize>,
+    consecutive_upstream_errors: usize,
+    consecutive_upstream_successes: usize,
 }
 
 impl ProxyPolicyEngine {
     pub(crate) fn new(policy: McpProxyPolicy) -> Self {
+        let baseline = policy
+            .max_calls_per_minute
+            .or(if policy.adaptive_valve.enabled {
+                Some(policy.adaptive_valve.max_calls_per_minute)
+            } else {
+                None
+            });
         Self {
             policy,
             tool_windows: BTreeMap::new(),
             scope_windows: BTreeMap::new(),
             tenant_windows: BTreeMap::new(),
+            baseline_max_calls_per_minute: baseline,
+            effective_max_calls_per_minute: baseline,
+            consecutive_upstream_errors: 0,
+            consecutive_upstream_successes: 0,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn effective_max_calls_per_minute(&self) -> Option<usize> {
+        self.effective_max_calls_per_minute
+    }
+
+    pub(crate) fn record_upstream_outcome(
+        &mut self,
+        ok: bool,
+        mode: ProxyMode,
+    ) -> Option<(&'static str, String)> {
+        if !self.policy.adaptive_valve.enabled {
+            return None;
+        }
+        let baseline = self.baseline_max_calls_per_minute?;
+        let current = self.effective_max_calls_per_minute.unwrap_or(baseline);
+        let cfg = &self.policy.adaptive_valve;
+
+        if !ok {
+            self.consecutive_upstream_successes = 0;
+            self.consecutive_upstream_errors += 1;
+            if self.consecutive_upstream_errors >= cfg.error_threshold {
+                self.consecutive_upstream_errors = 0;
+                let floor = cfg.min_calls_per_minute.min(baseline);
+                let next = current.saturating_sub(cfg.step_down.max(1)).max(floor);
+                if next < current {
+                    return match mode {
+                        ProxyMode::Active => {
+                            self.effective_max_calls_per_minute = Some(next);
+                            Some((
+                                "valve_tightened",
+                                format!(
+                                    "adaptive valve tightened max_calls_per_minute from {current} to {next} after upstream errors (baseline {baseline})"
+                                ),
+                            ))
+                        }
+                        ProxyMode::Shadow => Some((
+                            "shadow_valve_would_tighten",
+                            format!(
+                                "adaptive valve would tighten max_calls_per_minute from {current} to {next} after upstream errors"
+                            ),
+                        )),
+                    };
+                }
+            }
+        } else {
+            self.consecutive_upstream_errors = 0;
+            self.consecutive_upstream_successes += 1;
+            if self.consecutive_upstream_successes >= cfg.recovery_successes && current < baseline {
+                self.consecutive_upstream_successes = 0;
+                let next = current.saturating_add(cfg.step_up.max(1)).min(baseline);
+                if next > current {
+                    return match mode {
+                        ProxyMode::Active => {
+                            self.effective_max_calls_per_minute = Some(next);
+                            Some((
+                                "valve_recovered",
+                                format!(
+                                    "adaptive valve recovered max_calls_per_minute from {current} to {next} (baseline {baseline})"
+                                ),
+                            ))
+                        }
+                        ProxyMode::Shadow => None,
+                    };
+                }
+            }
+        }
+        None
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_adaptive_valve(&mut self) -> Option<String> {
+        let baseline = self.baseline_max_calls_per_minute?;
+        let prev = self.effective_max_calls_per_minute.replace(baseline);
+        self.consecutive_upstream_errors = 0;
+        self.consecutive_upstream_successes = 0;
+        prev.map(|p| format!("adaptive valve reset from {p} to baseline {baseline}"))
     }
 
     pub(crate) fn check_tenant_quota(
@@ -280,8 +415,8 @@ impl ProxyPolicyEngine {
             }
         }
 
-        // 5. Global per-tool sliding-window rate limit.
-        if let Some(limit) = self.policy.max_calls_per_minute {
+        // 5. Global per-tool sliding-window rate limit (bounded adaptive valve when enabled).
+        if let Some(limit) = self.effective_max_calls_per_minute {
             if !check_sliding_window(&mut self.tool_windows, tool_name, limit, now) {
                 return PolicyVerdict {
                     allowed: false,
@@ -652,6 +787,32 @@ fn parse_sse_jsonrpc_response(sse_body: &str) -> Result<Option<Value>> {
 }
 
 /// Transparent MCP guardrail proxy runtime.
+pub(crate) fn resolve_state_vault(
+    encrypt_state: bool,
+    state_key: Option<&str>,
+) -> Result<Option<Vault>> {
+    if !encrypt_state {
+        return Ok(None);
+    }
+    let resolved = state_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            std::env::var("OMEGA_STATE_KEY")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .ok_or_else(|| {
+            anyhow!(
+                "--encrypt-state requires --state-key <secret> or OMEGA_STATE_KEY (>= 16 chars)"
+            )
+        })?;
+    let vault = Vault::from_secret(&resolved, b"omega-gatekeeper-state-v1", 10_000)
+        .map_err(|e| anyhow!("failed to initialize encrypted state vault: {e}"))?;
+    Ok(Some(vault))
+}
+
 pub(crate) struct McpProxyServer {
     mode: ProxyMode,
     tenant: TenantContext,
@@ -663,10 +824,12 @@ pub(crate) struct McpProxyServer {
     metrics: McpProxyMetrics,
     auth: AuthConfig,
     session_identity: Option<CallerIdentity>,
+    state_vault: Option<Vault>,
+    encrypted_audit_buf: String,
 }
 
 impl McpProxyServer {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(dead_code, clippy::too_many_arguments)]
     pub(crate) fn open_with_tenant_and_auth(
         upstream_cmd: Option<&str>,
         upstream_url: Option<&str>,
@@ -679,6 +842,43 @@ impl McpProxyServer {
         metrics_out: Option<PathBuf>,
         auth: AuthConfig,
     ) -> Result<Self> {
+        Self::open_with_options(
+            upstream_cmd,
+            upstream_url,
+            mode,
+            policy,
+            auth_header,
+            audit_log,
+            tenant,
+            tenant_quota_override,
+            metrics_out,
+            auth,
+            false,
+            false,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_with_options(
+        upstream_cmd: Option<&str>,
+        upstream_url: Option<&str>,
+        mode: &str,
+        mut policy: McpProxyPolicy,
+        auth_header: Option<String>,
+        audit_log: Option<PathBuf>,
+        tenant: TenantContext,
+        tenant_quota_override: Option<usize>,
+        metrics_out: Option<PathBuf>,
+        auth: AuthConfig,
+        adaptive_valve_flag: bool,
+        encrypt_state: bool,
+        state_key: Option<&str>,
+    ) -> Result<Self> {
+        if adaptive_valve_flag {
+            policy.adaptive_valve.enabled = true;
+        }
+        let state_vault = resolve_state_vault(encrypt_state, state_key)?;
         let proxy_mode = ProxyMode::parse(mode)?;
         policy.validate()?;
         let extra_headers = policy.forward_headers.clone();
@@ -716,13 +916,15 @@ impl McpProxyServer {
             metrics: McpProxyMetrics::default(),
             auth,
             session_identity: None,
+            state_vault,
+            encrypted_audit_buf: String::new(),
         })
     }
 
     /// Writes and fsyncs the audit record BEFORE returning any tool response to the caller.
     #[allow(clippy::too_many_arguments)]
     fn write_durable_audit_entry(
-        &self,
+        &mut self,
         tenant: &TenantContext,
         tool: &str,
         decision: &str,
@@ -758,10 +960,26 @@ impl McpProxyServer {
             auth_method: identity.map(|id| id.auth_method.clone()),
         };
         let line = serde_json::to_string(&entry)?;
-        let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-        writeln!(file, "{line}")?;
-        file.flush()?;
-        file.sync_data()?;
+        if let Some(vault) = &self.state_vault {
+            let vault_path = PathBuf::from(format!("{}.vault", path.display()));
+            if self.encrypted_audit_buf.is_empty() && vault_path.exists() {
+                let existing = vault
+                    .load_sealed(&vault_path)
+                    .map_err(|e| anyhow!("failed to open existing encrypted audit vault: {e}"))?;
+                self.encrypted_audit_buf = String::from_utf8(existing)
+                    .context("encrypted audit vault payload is not UTF-8")?;
+            }
+            self.encrypted_audit_buf.push_str(&line);
+            self.encrypted_audit_buf.push('\n');
+            vault
+                .save_sealed(&vault_path, self.encrypted_audit_buf.as_bytes())
+                .map_err(|e| anyhow!("failed to seal encrypted audit vault: {e}"))?;
+        } else {
+            let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+            writeln!(file, "{line}")?;
+            file.flush()?;
+            file.sync_data()?;
+        }
         Ok(())
     }
 
@@ -852,8 +1070,9 @@ impl McpProxyServer {
                     let reason = err.to_string();
                     self.metrics.record_call("auth_denied", elapsed, None, None);
                     self.flush_metrics();
+                    let tenant_copy = self.tenant.clone();
                     if let Err(audit_err) = self.write_durable_audit_entry(
-                        &self.tenant,
+                        &tenant_copy,
                         tool_name,
                         "auth_denied",
                         None,
@@ -1012,7 +1231,18 @@ impl McpProxyServer {
             } else {
                 let fwd = self.upstream.forward(request, is_notification);
                 let elapsed = started.elapsed().as_millis() as u64;
-                let decision_label = if fwd.is_ok() {
+                let upstream_ok = match &fwd {
+                    Ok(Some(v)) => {
+                        v.get("error").is_none()
+                            && v.get("result")
+                                .and_then(|r| r.get("isError"))
+                                .and_then(|b| b.as_bool())
+                                != Some(true)
+                    }
+                    Ok(None) => true,
+                    Err(_) => false,
+                };
+                let decision_label = if upstream_ok {
                     "allow"
                 } else {
                     "upstream_error"
@@ -1020,6 +1250,7 @@ impl McpProxyServer {
                 self.metrics
                     .record_call(decision_label, elapsed, quota_limit, quota_remaining);
                 self.flush_metrics();
+                let valve_event = self.engine.record_upstream_outcome(upstream_ok, self.mode);
                 if let Err(audit_err) = self.write_durable_audit_entry(
                     &effective_tenant,
                     tool_name,
@@ -1039,6 +1270,17 @@ impl McpProxyServer {
                             }
                         })
                     });
+                }
+                if let Some((valve_decision, valve_reason)) = valve_event {
+                    let _ = self.write_durable_audit_entry(
+                        &effective_tenant,
+                        "__adaptive_valve__",
+                        valve_decision,
+                        verdict.scope.as_deref(),
+                        Some(&valve_reason),
+                        0,
+                        caller_identity.as_ref(),
+                    );
                 }
                 return match fwd {
                     Ok(resp) => resp,
@@ -1202,5 +1444,62 @@ mod tests {
             .expect("parse sse")
             .expect("json");
         assert_eq!(val["result"]["ok"], json!(true));
+    }
+
+    #[test]
+    fn adaptive_valve_tightens_recovers_and_resets_cleanly() {
+        let policy = McpProxyPolicy {
+            max_calls_per_minute: Some(10),
+            adaptive_valve: AdaptiveValvePolicy {
+                enabled: true,
+                min_calls_per_minute: 2,
+                max_calls_per_minute: 10,
+                step_down: 4,
+                step_up: 2,
+                error_threshold: 2,
+                recovery_successes: 3,
+            },
+            ..McpProxyPolicy::default()
+        };
+        let mut engine = ProxyPolicyEngine::new(policy);
+        assert_eq!(engine.effective_max_calls_per_minute(), Some(10));
+
+        // Shadow mode does not mutate effective limit.
+        assert!(engine
+            .record_upstream_outcome(false, ProxyMode::Shadow)
+            .is_none());
+        let shadow_evt = engine
+            .record_upstream_outcome(false, ProxyMode::Shadow)
+            .expect("shadow event");
+        assert_eq!(shadow_evt.0, "shadow_valve_would_tighten");
+        assert_eq!(engine.effective_max_calls_per_minute(), Some(10));
+
+        // Active mode tightens 10 -> 6 after 2 errors.
+        assert!(engine
+            .record_upstream_outcome(false, ProxyMode::Active)
+            .is_none());
+        let active_evt = engine
+            .record_upstream_outcome(false, ProxyMode::Active)
+            .expect("tighten event");
+        assert_eq!(active_evt.0, "valve_tightened");
+        assert_eq!(engine.effective_max_calls_per_minute(), Some(6));
+
+        // 3 clean successes recover 6 -> 8.
+        assert!(engine
+            .record_upstream_outcome(true, ProxyMode::Active)
+            .is_none());
+        assert!(engine
+            .record_upstream_outcome(true, ProxyMode::Active)
+            .is_none());
+        let rec_evt = engine
+            .record_upstream_outcome(true, ProxyMode::Active)
+            .expect("recovery event");
+        assert_eq!(rec_evt.0, "valve_recovered");
+        assert_eq!(engine.effective_max_calls_per_minute(), Some(8));
+
+        // Reset restores baseline 10.
+        let reset_msg = engine.reset_adaptive_valve().expect("reset");
+        assert!(reset_msg.contains("10"));
+        assert_eq!(engine.effective_max_calls_per_minute(), Some(10));
     }
 }
