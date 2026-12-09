@@ -6,7 +6,8 @@
 
 | 项目 | 基线 | 状态 | 入口 |
 | --- | --- | --- | --- |
-| **v2.0 MCP Guard** | `v1.8.3` | 活跃（准备启动 `v1.9.0`） | [路线图](./v2.0-mcp-guard/ROADMAP.md) |
+| **v2.1 Omega Gatekeeper** | `v2.0.0` | 活跃（启动 `v2.1.0` 收敛版） | [路线图](./v2.1-gatekeeper/ROADMAP.md) |
+| **v2.0 MCP Guard** | `v1.8.3` | 已发布（`v2.0.0` 三端已发） | [路线图](./v2.0-mcp-guard/ROADMAP.md) |
 | **v1.8.2 Production Hardening** | `v1.8.1` | 已完成（`v1.8.2` / `v1.8.3` 三端已发） | [项目章程](./v1.8.2-production-hardening/README.md) |
 
 ### v2.0 MCP Guard
