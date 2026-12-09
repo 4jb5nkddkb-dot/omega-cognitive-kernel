@@ -21,10 +21,17 @@ Omega MCP Guard enforces three simple rules:
 
 ### Step 1: Install the Binary (~1 min)
 
-Download a prebuilt Linux or Windows binary from [GitHub Releases](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/releases/latest), or install with Cargo:
+Download a prebuilt Linux or Windows binary from [GitHub Releases](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/releases/latest) (no Rust toolchain required), or install with Cargo:
+
+```powershell
+# Windows (PowerShell, no Rust/Cargo required)
+Invoke-WebRequest -Uri "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/releases/latest/download/omega-kernel-windows-x86_64.exe" -OutFile "omega-kernel.exe"
+.\omega-kernel.exe --version
+```
 
 ```bash
-cargo install omega-cognitive-kernel
+# Linux / macOS with Rust/Cargo installed
+cargo install omega-cognitive-kernel --locked
 ```
 
 Verify the 3 built-in templates:
@@ -86,7 +93,11 @@ No hand-written JSON required—pick the preset closest to your workload:
 Run the 30-second before/after demo locally to see a live block, a clamped adjustment, and a rollback:
 
 ```bash
+# Inside a cloned omega-cognitive-kernel repo:
 python3 examples/mcp/demo_30s.py
+
+# Or run directly without cloning the repo:
+curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kernel/main/examples/mcp/demo_30s.py | python3 -
 ```
 
 Or ask Claude / Cursor directly:

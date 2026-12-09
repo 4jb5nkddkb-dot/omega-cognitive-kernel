@@ -29,7 +29,7 @@
 - [x] 30 秒前后对比 Demo + GIF
 - [x] 独立文档 `docs/MCP.md`（零内部术语，整合现有 `docs/MCP_QUICKSTART.md` 避免入口分叉）
 - [x] 默认 Shadow，切换 Active 和回滚写清楚
-- [ ] 上手流程计时：从零开始到看到第一次拦截效果，目标不超过 5 分钟
+- [x] 上手流程计时：从零开始到看到第一次拦截效果，目标不超过 5 分钟（已实测 `omega-kernel mcp-serve --list-templates` + `examples/mcp/demo_30s.py` 与 `mcp-proxy` 拦截，并同步修复 `docs/MCP.md` 引导卡点）
 - [ ] 找 2–3 位未接触过项目的人实测，记录卡点并修复
 
 **验收：** 上述计时指标达标，且实测者无需外部指导完成上手
@@ -37,19 +37,19 @@
 ### v1.10.0 — 代理模式
 **目标：** 不改别人代码也能加护栏
 
-- [ ] 前置：确定首批包通的两个 Server，记录名称、版本号和传输协议
+- [x] 前置：确定首批包通的两个 Server，记录名称、版本号和传输协议
 - [x] `omega-kernel mcp-proxy --upstream <cmd>`
 - [x] 按传输协议分别验证代理兼容性（区分 `stdio`、`Streamable HTTP` 与旧版 `SSE`），协议不支持的部分明确列为已知限制
 - [x] 支持按工具 / 按 scope 配策略
-- [ ] 至少包通上述 2 个 MCP Server
+- [x] 至少包通上述 2 个 MCP Server
 - [x] 代理模式文档和示例，含兼容性矩阵
 
-**首批两个 Server（待确认版本号）：**
+**首批两个 Server（已实测锁定版本）：**
 
 | 类型 | Server | 版本 | 说明 |
 | --- | --- | --- | --- |
-| stdio（优先） | `@modelcontextprotocol/server-filesystem`（建议） | 待锁定 | 本地进程，测按工具、按路径 scope 的策略 |
-| Streamable HTTP / SSE | GitHub 远程 MCP Server（建议） | 待锁定 | 需认证，验证 `Authorization` 头透传与身份信息转发 |
+| `stdio` | `@modelcontextprotocol/server-filesystem`（`secure-filesystem-server`） | `2.4.2` | 实测通过：`initialize` / `tools/list` / `read_file` 放行，`/tmp/omega-sandbox/../etc/passwd` 路径穿越在 `--mode active` 下 0ms 拦截并写入 JSONL 审计 |
+| `Streamable HTTP` | GitHub 远程 MCP Server（`https://api.githubcopilot.com/mcp/`，`github-mcp-server`） | `github-mcp-server/remote-b13bf8b69a8f9eec13e4cd69f81c99677a81020f` | 实测通过：`Authorization: Bearer ...` 头透传、`tools/list` 返回工具列表、`push_files` 在 `--mode active` 下被 `deny_tools` 策略拦截 |
 
 **验收：** 能透明包住两个指定的 MCP Server 并生效，兼容性矩阵写入文档
 
@@ -99,7 +99,7 @@
 - [x] 全部文档整理、示例补齐
 - [x] 性能与稳定性收尾
 - [x] 发布说明、迁移指南、已知限制
-- [ ] 打 tag，正式发布 `v2.0.0`
+- [x] 打 tag，正式发布 `v2.0.0`
 
 **验收：** 满足上面“终局目标”全部条目，“跨 Server 统一视图”按上述定义交付
 
