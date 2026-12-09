@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-08
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v2.1.0.md).
+
+### Added
+- **Bounded Adaptive Rate-Limit Valve (`mcp-proxy`, `#352`):** Added `--adaptive-valve` (and `adaptive_valve` policy config) so consecutive upstream errors, timeouts, or `429`s tighten `effective_max_calls_per_minute` within configured bounds (`valve_tightened` / `shadow_valve_would_tighten`), clean calls recover (`valve_recovered`), and `reset_adaptive_valve()` restores baseline limits.
+- **Encrypted State & Audit Vault (`--encrypt-state`, `#352`):** Added `--encrypt-state` and `--state-key` (`OMEGA_STATE_KEY`) using `omega_cognitive_kernel::safety::Vault` (`XChaCha20-Poly1305`) to seal `<audit-log>.vault` in `mcp-proxy` and `gatekeeper_state.vault` in `mcp-serve`.
+- **Unified `mcp-view` Control Plane & 3-Line Python Gatekeeper (`#353`):** Upgraded `mcp-view` to track `valve_adjustments` / `valve_events` separately from `upstream_error_calls` and inspect `--state-dir` (`guard_scopes`), and added `examples/python/gatekeeper_3lines.py` + `docs/PYTHON_GATEKEEPER.md`.
+- **Cloudflare Pages Sandbox, Workers Gatekeeper & Tunnel Hosting (`#354`):** Added interactive browser sandbox (`site/`), zero-dependency Cloudflare Worker MCP Gatekeeper (`deploy/cloudflare-worker/` + `test_worker.mjs`), and Cloudflare Tunnel + Access guide (`deploy/cloudflare-tunnel/` + `docs/CLOUDFLARE.md`).
+
+### Changed
+- Bump the Rust crate, Python binding, and plugin manifest versions to `2.1.0`.
+
 ## [2.0.0] - 2026-12-08
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v2.0.0.md) and [upgrade guide](docs/releases/UPGRADE_GUIDE_v2.0.0.md).

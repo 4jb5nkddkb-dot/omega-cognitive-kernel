@@ -28,9 +28,9 @@
 - [x] 对齐 `README.md` 与 `bindings/python/PYTHON_README.md` 的“总门控 + 多通道”叙事
 
 ### Phase 3 — Cloudflare 三件套落地（Pages 沙箱 + Workers 门控 + Tunnel 护航）
-- [ ] **Cloudflare Pages 交互式沙箱（`site/`）**：零安装网页交互演示（支持 WASM 编译构建脚本 + 确定性引擎），访客可在浏览器直接体验 `4 → 500` 拦截、限幅放行、一键回滚与上游 `429` 自动拧阀门
-- [ ] **Cloudflare Workers 云端门控通道（`deploy/cloudflare-worker/`）**：开箱可部署的远程 MCP Streamable HTTP 门控 Worker（工具黑白名单、路径穿越拦截、限流、`Authorization` 透传与审计头）+ 自动化测试
-- [ ] **Cloudflare Tunnel + Access 自托管护航（`deploy/cloudflare-tunnel/` + `docs/CLOUDFLARE.md`）**：Oracle Cloud / 自托管主机零公网端口暴露部署 `mcp-view` + `mcp-proxy` 的一键配置与指南
+- [x] **Cloudflare Pages 交互式沙箱（`site/`）**：零安装网页交互演示（支持 WASM 编译构建脚本 + 确定性引擎），访客可在浏览器直接体验 `4 → 500` 拦截、限幅放行、一键回滚与上游 `429` 自动拧阀门
+- [x] **Cloudflare Workers 云端门控通道（`deploy/cloudflare-worker/`）**：开箱可部署的远程 MCP Streamable HTTP 门控 Worker（工具黑白名单、路径穿越拦截、限流、`Authorization` 透传与审计头）+ 自动化测试
+- [x] **Cloudflare Tunnel + Access 自托管护航（`deploy/cloudflare-tunnel/` + `docs/CLOUDFLARE.md`）**：Oracle Cloud / 自托管主机零公网端口暴露部署 `mcp-view` + `mcp-proxy` 的一键配置与指南
 
 ---
 
