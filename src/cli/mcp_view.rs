@@ -601,7 +601,7 @@ mod tests {
         assert_eq!(summary.recent_calls[1].server, "filesystem");
 
         let html = render_summary_html(&summary);
-        assert!(html.contains("Omega MCP Guard — Unified Cross-Server View"));
+        assert!(html.contains("Omega Gatekeeper — Unified Control Plane"));
         assert!(html.contains("delete_repository"));
         assert!(!html.contains("<form"));
 
