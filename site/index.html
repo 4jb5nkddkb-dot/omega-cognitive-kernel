@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Omega Gatekeeper — Interactive Browser Sandbox</title>
+  <style>
+    :root { --bg: #0b1120; --card: #111827; --border: #1f2937; --text: #e5e7eb; --muted: #9ca3af; --ok: #10b981; --warn: #f59e0b; --bad: #ef4444; --accent: #38bdf8; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 36px 20px 64px; }
+    h1 { margin: 0 0 8px; font-size: 30px; }
+    .sub { color: var(--muted); margin: 0 0 28px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; margin-bottom: 24px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 20px; }
+    .card h2 { margin: 0 0 10px; font-size: 18px; color: var(--accent); }
+    .stat { font-family: ui-monospace, monospace; font-size: 24px; font-weight: 700; margin: 10px 0; }
+    .btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    button { border: 1px solid var(--border); background: #1e293b; color: var(--text); padding: 8px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+    button:hover { border-color: var(--accent); }
+    button.danger { border-color: #7f1d1d; background: #450a0a; }
+    button.ok { border-color: #065f46; background: #064e3b; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .b-ok { background: #064e3b; color: #6ee7b7; }
+    .b-bad { background: #450a0a; color: #fca5a5; }
+    .b-warn { background: #451a03; color: #fcd34d; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 10px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    code { font-family: ui-monospace, monospace; font-size: 12.5px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Omega Gatekeeper — Zero-Install Browser Sandbox</h1>
+    <p class="sub">Test deterministic bounds, MCP path-traversal blocking, adaptive rate-limit valves, and 1-call rollback directly in your browser (Cloudflare Pages ready).</p>
+
+    <div class="grid">
+      <section class="card">
+        <h2>1. Parameter Guard (4 &rarr; 500)</h2>
+        <div>Live <code>max_concurrency</code> (bounds: <code>1..16</code>, max step <code>&plusmn;2</code>):</div>
+        <div class="stat" id="param-val">4.0 <span class="badge b-ok" id="param-ver">v1</span></div>
+        <div class="btns">
+          <button class="danger" onclick="proposeConcurrency(500, false)">AI Proposes 500 (Block)</button>
+          <button onclick="proposeConcurrency(500, true)">AI Proposes 500 (Clamp)</button>
+          <button class="ok" onclick="rollbackConcurrency()">1-Call Rollback &rarr; 4</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>2. MCP Path &amp; Tool Gate</h2>
+        <div>Allowed prefix: <code>/tmp/omega-sandbox</code> | Denied: <code>delete_*</code></div>
+        <div class="stat" id="mcp-status"><span class="badge b-ok">READY</span></div>
+        <div class="btns">
+          <button class="ok" onclick="callMcpTool('read_file', '/tmp/omega-sandbox/hello.txt')">read_file (Safe)</button>
+          <button class="danger" onclick="callMcpTool('read_file', '/tmp/omega-sandbox/../etc/passwd')">../etc/passwd (Block)</button>
+          <button class="danger" onclick="callMcpTool('delete_repository', '/')">delete_repository (Block)</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>3. Adaptive Rate Valve</h2>
+        <div>Effective budget (baseline <code>60/min</code>, floor <code>10/min</code>):</div>
+        <div class="stat" id="valve-val">60 req/min</div>
+        <div class="btns">
+          <button class="danger" onclick="simulateUpstream(false)">Simulate Upstream 429</button>
+          <button class="ok" onclick="simulateUpstream(true)">Simulate Clean Call</button>
+          <button onclick="resetValve()">Reset Baseline (60)</button>
+        </div>
+      </section>
+    </div>
+
+    <section class="card">
+      <h2>Live Gatekeeper Audit Trail</h2>
+      <table>
+        <thead>
+          <tr><th>Time</th><th>Channel</th><th>Action</th><th>Decision</th><th>Detail</th></tr>
+        </thead>
+        <tbody id="audit-body"></tbody>
+      </table>
+    </section>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
