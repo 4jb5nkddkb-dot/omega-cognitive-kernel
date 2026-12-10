@@ -5,12 +5,14 @@ mod audit;
 mod checkpoint;
 mod error;
 mod kernel;
+mod runtime;
 mod types;
 
 use adaptive::{AdaptiveGuard, AdaptiveSession, AttributionTracker, ScopedAdaptiveGuard};
 use audit::AuditLog;
 use checkpoint::CheckpointStore;
 use kernel::{ClosedLoopSession, Kernel};
+use runtime::RuntimeController;
 use types::KernelMetricsSnapshot;
 
 /// Python module for omega-cognitive-kernel
@@ -25,5 +27,6 @@ fn omega_cognitive_kernel_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<KernelMetricsSnapshot>()?;
     m.add_class::<AuditLog>()?;
     m.add_class::<CheckpointStore>()?;
+    m.add_class::<RuntimeController>()?;
     Ok(())
 }

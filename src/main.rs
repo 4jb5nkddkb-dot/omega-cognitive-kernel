@@ -1306,6 +1306,19 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
+        Commands::Top {
+            state_dir,
+            interval_secs,
+            once,
+            json,
+        } => {
+            cli::top::run_top(&cli::top::TopArgs {
+                state_dir: state_dir.clone(),
+                interval_secs: *interval_secs,
+                once: *once,
+                json: *json,
+            })?;
+        }
     }
     Ok(())
 }

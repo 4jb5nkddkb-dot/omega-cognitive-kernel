@@ -100,7 +100,7 @@
   - 提供 `deploy/systemd/omega-daemon.service` 生产模板（内置 `MemoryMax`、`CPUQuota`、`ProtectSystem=strict`、`PrivateTmp=yes`、`NoNewPrivileges=yes`、`ReadWritePaths` 最小白名单）
   - 新增 `omega-kernel init --os-profile ubuntu` 一键初始化脚本与目录权限检查
 
-- [ ] **Phase 2 — 交互外壳与 Python SDK 全面对齐**
+- [x] **Phase 2 — 交互外壳与 Python SDK 全面对齐**
   - 新增 `omega-kernel top` 终端实时状态面板（心跳、任务队列、待审批数、熔断计数、记忆增量）
   - 在 `bindings/python/` 与 `.pyi` 类型存根中暴露 Daemon 事件注入、状态查询与 HITL 审批接口，通过本地 wheel + `pytest` 验证
 
