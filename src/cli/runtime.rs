@@ -692,10 +692,13 @@ pub(crate) fn run_loop_with_queue<Q: TaskQueue>(
     } else {
         None
     };
-    if opts.enable_memory {
+    let memory_handle = if opts.enable_memory {
         let memory = build_memory_provider(&config.state_dir, state_vault)?;
-        runner = runner.with_memory_provider(memory);
-    }
+        runner = runner.with_memory_provider(Arc::clone(&memory));
+        Some(memory)
+    } else {
+        None
+    };
 
     let mut inbox = InboxConsumer::open(&config.state_dir);
     let cron_sensors: Vec<CronSensor> = opts
@@ -807,14 +810,35 @@ pub(crate) fn run_loop_with_queue<Q: TaskQueue>(
                 tripped: snapshot.tripped_tasks,
             },
         );
+        if ticks_completed.is_multiple_of(100) {
+            if let Some(mem) = &memory_handle {
+                let _ = mem.consolidate(0.99, 0.05);
+            }
+        }
         write_status_snapshot(&config.state_dir, &snapshot)?;
 
+        let stop_sentinel = config.state_dir.join("daemon.stop");
+        if stop_sentinel.exists() {
+            let _ = std::fs::remove_file(&stop_sentinel);
+            return Ok(snapshot);
+        }
         if let Some(limit) = opts.target_ticks {
             if ticks_completed >= limit {
                 return Ok(snapshot);
             }
         }
-        std::thread::sleep(Duration::from_secs(opts.heartbeat_secs.max(1)));
+        // Sleep in 200ms slices so a cooperative `daemon.stop` sentinel exits promptly.
+        let total_sleep_ms = opts.heartbeat_secs.max(1).saturating_mul(1_000);
+        let mut slept_ms = 0u64;
+        while slept_ms < total_sleep_ms {
+            if stop_sentinel.exists() {
+                let _ = std::fs::remove_file(&stop_sentinel);
+                return Ok(snapshot);
+            }
+            let chunk = (total_sleep_ms - slept_ms).min(200);
+            std::thread::sleep(Duration::from_millis(chunk));
+            slept_ms = slept_ms.saturating_add(chunk);
+        }
     }
 }
 
@@ -1386,6 +1410,38 @@ mod tests {
 
         let _guard2 = omega_cognitive_kernel::runtime::try_acquire_daemon_lock(&dir)
             .expect("lock can be re-acquired after drop");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn daemon_stops_gracefully_on_stop_sentinel() {
+        let dir = std::env::temp_dir().join(format!(
+            "omega_daemon_stop_{}",
+            omega_cognitive_kernel::new_uuid()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("daemon.stop"), b"stop").expect("write sentinel");
+
+        let cfg = RuntimeConfig {
+            state_dir: dir.clone(),
+            ..Default::default()
+        };
+        let opts = DaemonLoopOptions {
+            heartbeat_secs: 60,
+            target_ticks: None,
+            emit_heartbeat_tasks: false,
+            enable_memory: false,
+            enable_trace_log: false,
+            ..Default::default()
+        };
+        let queue = Arc::new(InMemoryTaskQueue::new());
+        let agg = Arc::new(McpToolAggregator::new(None));
+        let snap = run_loop_with_queue(queue, Arc::new(DryRunProvider), agg, &cfg, &opts)
+            .expect("graceful stop");
+        assert_eq!(snap.ticks_completed, 1);
+        assert!(!dir.join("daemon.stop").exists());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
