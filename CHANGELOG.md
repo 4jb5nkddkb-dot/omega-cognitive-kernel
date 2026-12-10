@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-10
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v3.0.0.md).
+
+### Added
+- **Hardened `systemd` + Cgroups v2 Deployment Suite (`#369`):** Added production unit template `deploy/systemd/omega-daemon.service` (`MemoryMax`, `CPUQuota`, `ProtectSystem=strict`, `PrivateTmp=yes`, `NoNewPrivileges=yes`, minimal `ReadWritePaths`) and `omega-kernel init --os-profile ubuntu` bootstrap CLI with `0700` private state directory permission auditing.
+- **Live Terminal Dashboard (`omega-kernel top`, `#370`):** Added real-time read-only terminal dashboard aggregating daemon heartbeat/PID/task queue/circuit-breaker counts, HITL approval counts, memory growth delta, causal trace/span counts, and queued inbox events (`--once`, `--interval-secs`, `--json`).
+- **Python `RuntimeController` SDK Alignment (`#370`):** Added `RuntimeController` to `bindings/python/` and `omega_cognitive_kernel_python.pyi` exposing `inject_event`, `status`, `create_approval_ticket`, `list_approvals`, `approve`, and `deny`, verified with local wheel + `pytest`.
+
+### Changed
+- Aligned `README.md` and `bindings/python/PYTHON_README.md` with the `v3.0.0` Omega Agent Runtime & Python `RuntimeController` APIs.
+- Bump the Rust crate, Python binding, and plugin manifest versions to `3.0.0`.
+
 ## [2.4.0] - 2026-12-10
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v2.4.0.md).

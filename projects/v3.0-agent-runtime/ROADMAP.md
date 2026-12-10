@@ -104,7 +104,7 @@
   - 新增 `omega-kernel top` 终端实时状态面板（心跳、任务队列、待审批数、熔断计数、记忆增量）
   - 在 `bindings/python/` 与 `.pyi` 类型存根中暴露 Daemon 事件注入、状态查询与 HITL 审批接口，通过本地 wheel + `pytest` 验证
 
-- [ ] **Phase 3 — 文档对齐、发布说明与三端发版**
+- [x] **Phase 3 — 文档对齐、发布说明与三端发版**
   - 完成 `README.md`、`bindings/python/PYTHON_README.md`、`CHANGELOG.md`、`docs/releases/RELEASE_NOTES_v3.0.0.md` 全面审计与版本一致性检查
   - 发布 GitHub Releases、crates.io、PyPI 三端并完成线上三点核验
 
