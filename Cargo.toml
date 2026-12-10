@@ -57,6 +57,8 @@ ureq = ["dep:ureq", "dep:url", "dep:rustls"]
 reqwest = ["dep:reqwest", "dep:url"]
 gui = ["dep:eframe", "dep:egui", "dep:rfd", "toml"]
 async = ["dep:tokio", "dep:futures", "reqwest"]
+# Autonomous agent runtime (async EventBus + durable task queue).
+runtime = ["std", "dep:tokio"]
 # Keep the transitive notify-types version within this crate's Rust 1.89 MSRV.
 notify = ["dep:notify", "dep:notify-types"]
 # Optional OpenTelemetry OTLP/gRPC exporter (reuses M1-1 omega_adaptive_* metric names).
@@ -92,7 +94,7 @@ clap = { version = "4.6", optional = true, features = ["derive"] }
 ureq = { version = "3.5", default-features = true, optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 
-tokio = { version = "1", optional = true, features = ["fs", "io-util", "time", "rt-multi-thread", "macros"] }
+tokio = { version = "1", optional = true, features = ["fs", "io-util", "sync", "time", "rt-multi-thread", "macros"] }
 futures = { version = "0.3", optional = true }
 reqwest = { version = "0.12", optional = true, features = ["json", "rustls-tls", "stream"] }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"], optional = true }
