@@ -12,6 +12,7 @@ pub mod mcp_client;
 pub mod provider;
 pub mod queue;
 pub mod runner;
+pub mod sensors;
 #[cfg(feature = "sqlite")]
 #[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
 pub mod sqlite_queue;
@@ -37,6 +38,10 @@ pub use provider::{
 };
 pub use queue::{InMemoryTaskQueue, TaskQueue};
 pub use runner::{TaskExecutionReport, TaskRunner};
+pub use sensors::{
+    CronSchedule, CronSensor, FileWatchConfig, FileWatchSensor, WebhookConfig, WebhookOutcome,
+    WebhookSensor, DEFAULT_FS_DEBOUNCE_MS, DEFAULT_MAX_WEBHOOK_BODY_BYTES,
+};
 #[cfg(feature = "sqlite")]
 #[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
 pub use sqlite_queue::SqliteTaskQueue;

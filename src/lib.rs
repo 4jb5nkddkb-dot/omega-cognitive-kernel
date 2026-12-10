@@ -151,11 +151,12 @@ pub use runtime::SqliteTaskQueue;
 pub use runtime::StdioMcpTransport;
 #[cfg(feature = "std")]
 pub use runtime::{
-    BudgetUsage, BudgetVerdict, BudgetViolation, ChatMessage, ChatRole, InMemoryTaskQueue,
-    McpServerPolicy, McpServerTransport, McpToolAggregator, McpTransport, ModelProvider,
-    ModelRequest, ModelResponse, OpenAiCompatibleConfig, RuntimeConfig, StepBudget,
-    TaskExecutionReport, TaskQueue, TaskRecord, TaskRunner, TaskStatus, ToolAuditRecord,
-    ToolCallRequest, ToolSpec, TriggerEvent, TriggerSource,
+    BudgetUsage, BudgetVerdict, BudgetViolation, ChatMessage, ChatRole, CronSchedule, CronSensor,
+    FileWatchConfig, FileWatchSensor, InMemoryTaskQueue, McpServerPolicy, McpServerTransport,
+    McpToolAggregator, McpTransport, ModelProvider, ModelRequest, ModelResponse,
+    OpenAiCompatibleConfig, RuntimeConfig, StepBudget, TaskExecutionReport, TaskQueue, TaskRecord,
+    TaskRunner, TaskStatus, ToolAuditRecord, ToolCallRequest, ToolSpec, TriggerEvent,
+    TriggerSource, WebhookConfig, WebhookOutcome, WebhookSensor,
 };
 #[cfg(any(feature = "runtime", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "runtime", feature = "async"))))]
