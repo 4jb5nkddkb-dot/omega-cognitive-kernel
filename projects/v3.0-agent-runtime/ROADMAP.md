@@ -85,7 +85,7 @@
   - 命中 `destructive` 工具时，任务进入 `WaitingApproval` 持久化状态，生成带 TTL 的审批单并推送通知 Webhook
   - 新增 `omega-kernel approvals list | approve <id> | deny <id>` CLI 命令，超时未审批自动按拒绝处理并落盘审计
 
-- [ ] **Phase 3 — 受限反思自愈（Bounded Reflection）**
+- [x] **Phase 3 — 受限反思自愈（Bounded Reflection）**
   - 结合 `src/critic.rs` 与 `src/planning/`，对可逆执行失败提供最多 `max_retries` 次结构化反思修正；超过阈值自动触发回滚或降级告警
 
 **`v2.4.0` 验收标准：**

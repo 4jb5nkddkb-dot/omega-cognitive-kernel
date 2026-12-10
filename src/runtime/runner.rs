@@ -7,6 +7,7 @@ use crate::runtime::mcp_client::McpToolAggregator;
 use crate::runtime::memory_store::{MemoryEntry, MemoryProvider, MemoryQuery};
 use crate::runtime::provider::{ChatMessage, ModelProvider, ModelRequest, ToolSpec};
 use crate::runtime::queue::TaskQueue;
+use crate::runtime::reflection::{BoundedReflector, ReflectionOutcome, ReflectionPolicy};
 use crate::runtime::risk::ToolRiskTier;
 use crate::runtime::trace::{TraceLog, TraceStage};
 use crate::runtime::types::{BudgetUsage, BudgetVerdict, TaskRecord, TaskStatus};
@@ -44,6 +45,7 @@ pub struct TaskRunner<Q, P> {
     memory_provider: Option<Arc<dyn MemoryProvider>>,
     approval_store: Option<Arc<ApprovalStore>>,
     approval_ttl_secs: u64,
+    reflection_policy: Option<ReflectionPolicy>,
 }
 
 impl<Q, P> TaskRunner<Q, P>
@@ -69,7 +71,15 @@ where
             memory_provider: None,
             approval_store: None,
             approval_ttl_secs: DEFAULT_APPROVAL_TTL_SECS,
+            reflection_policy: None,
         }
+    }
+
+    /// Enable bounded structured reflection and automatic checkpoint rollback for failed
+    /// `reversible_write` tool calls.
+    pub fn with_reflection_policy(mut self, policy: ReflectionPolicy) -> Self {
+        self.reflection_policy = Some(policy);
+        self
     }
 
     /// Attach a persistent HITL [`ApprovalStore`] so `destructive` tool calls suspend into
@@ -145,6 +155,7 @@ where
         let started = Instant::now();
         let mut usage = task.usage;
         let mut tool_calls_executed = 0usize;
+        let mut reflector = self.reflection_policy.map(BoundedReflector::new);
 
         self.emit_span(
             &task,
@@ -418,18 +429,27 @@ where
                     }
                 }
 
+                let risk_tier = self
+                    .aggregator
+                    .classify_tool(&call.server, &call.tool)
+                    .unwrap_or(ToolRiskTier::ReadOnly);
                 tool_calls_executed += 1;
                 let tool_start = Instant::now();
-                let (tool_output, ok) = match self.aggregator.invoke_with_approval(
-                    task.trace_id,
-                    task.task_id,
-                    &call.server,
-                    &call.tool,
-                    &call.arguments,
-                    approved_ticket_id,
-                ) {
-                    Ok(value) => (value.to_string(), true),
-                    Err(error) => (format!("{{\"error\": {:?}}}", error.to_string()), false),
+                let (invoke_res, checkpoint_id) =
+                    self.aggregator.invoke_with_approval_and_checkpoint(
+                        task.trace_id,
+                        task.task_id,
+                        &call.server,
+                        &call.tool,
+                        &call.arguments,
+                        approved_ticket_id,
+                    );
+                let (tool_output, ok, err_text) = match invoke_res {
+                    Ok(value) => (value.to_string(), true, None),
+                    Err(error) => {
+                        let msg = error.to_string();
+                        (format!("{{\"error\": {:?}}}", msg), false, Some(msg))
+                    }
                 };
                 let tool_ms = tool_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
                 self.emit_span(
@@ -441,6 +461,67 @@ where
                     ok,
                 );
                 messages.push(ChatMessage::tool_result(call.call_id, tool_output));
+
+                if let Some(ref_engine) = reflector.as_mut() {
+                    if ok {
+                        ref_engine.record_success();
+                    } else if risk_tier == ToolRiskTier::ReversibleWrite {
+                        let err_msg = err_text.as_deref().unwrap_or("unknown tool error");
+                        match ref_engine.evaluate_failure(
+                            &call.server,
+                            &call.tool,
+                            err_msg,
+                            checkpoint_id,
+                        ) {
+                            ReflectionOutcome::RetryWithPrompt { prompt, .. } => {
+                                self.emit_span(
+                                    &task,
+                                    TraceStage::Plan,
+                                    "reflection",
+                                    prompt.clone(),
+                                    0,
+                                    false,
+                                );
+                                messages.push(ChatMessage::system(prompt));
+                            }
+                            ReflectionOutcome::EscalateAndRollback {
+                                checkpoint_id,
+                                reason,
+                                ..
+                            } => {
+                                if ref_engine.policy().rollback_on_exhaustion {
+                                    if let Some(cp_id) = checkpoint_id {
+                                        self.aggregator.rollback_checkpoint(cp_id, &reason)?;
+                                    }
+                                }
+                                let final_reason = format!("rolled_back: {reason}");
+                                self.emit_span(
+                                    &task,
+                                    TraceStage::Outcome,
+                                    "rolled_back",
+                                    final_reason.clone(),
+                                    usage.elapsed_ms,
+                                    false,
+                                );
+                                self.queue.update_status(
+                                    task.task_id,
+                                    TaskStatus::Tripped,
+                                    usage,
+                                    Some(final_reason.clone()),
+                                )?;
+                                return Ok(TaskExecutionReport {
+                                    task_id: task.task_id,
+                                    trace_id: task.trace_id,
+                                    final_status: TaskStatus::Tripped,
+                                    final_output: None,
+                                    usage,
+                                    tool_calls_executed,
+                                    error: Some(final_reason),
+                                });
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -711,5 +792,102 @@ mod tests {
         assert_eq!(resumed.tool_calls_executed, 1);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn runner_reflects_and_rolls_back_checkpoint_on_exhausted_reversible_failures() {
+        use crate::runtime::risk::{CheckpointHook, InMemoryCheckpointHook, ToolRiskMatrix};
+
+        struct FlakyTransport {
+            fail_count: AtomicUsize,
+        }
+        impl McpTransport for FlakyTransport {
+            fn call_tool(&self, _server: &str, tool: &str, arguments: &Value) -> Result<Value> {
+                let remaining = self.fail_count.load(Ordering::SeqCst);
+                if remaining > 0 {
+                    self.fail_count.fetch_sub(1, Ordering::SeqCst);
+                    return Err(crate::error::OmegaError::Other(anyhow::anyhow!(
+                        "transient write conflict on {tool}"
+                    )));
+                }
+                Ok(json!({ "ok": true, "tool": tool, "args": arguments }))
+            }
+        }
+
+        // Case A: recovers on 2nd attempt within max_retries = 1 (0 rollbacks)
+        {
+            let hook = Arc::new(InMemoryCheckpointHook::new());
+            let queue = Arc::new(InMemoryTaskQueue::new());
+            let event = TriggerEvent::new("docs.sync", TriggerSource::Heartbeat, json!({}));
+            let task = TaskRecord::from_event(&event, StepBudget::default(), 5);
+            queue.enqueue(task).expect("enqueue");
+
+            let agg = Arc::new(
+                McpToolAggregator::new(None)
+                    .with_checkpoint_hook(Arc::clone(&hook) as Arc<dyn CheckpointHook>),
+            );
+            let policy = McpServerPolicy::new("notes").with_risk_matrix(
+                ToolRiskMatrix::strict_default()
+                    .with_rule("summarize", ToolRiskTier::ReversibleWrite),
+            );
+            agg.register_server(
+                policy,
+                Arc::new(FlakyTransport {
+                    fail_count: AtomicUsize::new(1),
+                }),
+            )
+            .expect("register");
+
+            let provider = Arc::new(ScriptedProvider {
+                step: AtomicUsize::new(0),
+                loop_forever: false,
+            });
+            let runner = TaskRunner::new(Arc::clone(&queue), provider, agg, "System", Vec::new())
+                .with_reflection_policy(ReflectionPolicy::with_max_retries(1));
+            let report = runner.run_next().expect("run").expect("ran");
+            assert_eq!(report.final_status, TaskStatus::Completed);
+            assert_eq!(hook.records().expect("cp").len(), 1);
+            assert_eq!(hook.rollbacks().expect("rb").len(), 0);
+        }
+
+        // Case B: keeps failing past max_retries = 1 -> triggers automatic rollback
+        {
+            let hook = Arc::new(InMemoryCheckpointHook::new());
+            let queue = Arc::new(InMemoryTaskQueue::new());
+            let event = TriggerEvent::new("docs.sync", TriggerSource::Heartbeat, json!({}));
+            let task = TaskRecord::from_event(&event, StepBudget::default(), 5);
+            queue.enqueue(task).expect("enqueue");
+
+            let agg = Arc::new(
+                McpToolAggregator::new(None)
+                    .with_checkpoint_hook(Arc::clone(&hook) as Arc<dyn CheckpointHook>),
+            );
+            let policy = McpServerPolicy::new("notes").with_risk_matrix(
+                ToolRiskMatrix::strict_default()
+                    .with_rule("summarize", ToolRiskTier::ReversibleWrite),
+            );
+            agg.register_server(
+                policy,
+                Arc::new(FlakyTransport {
+                    fail_count: AtomicUsize::new(10),
+                }),
+            )
+            .expect("register");
+
+            let provider = Arc::new(ScriptedProvider {
+                step: AtomicUsize::new(0),
+                loop_forever: true,
+            });
+            let runner = TaskRunner::new(Arc::clone(&queue), provider, agg, "System", Vec::new())
+                .with_reflection_policy(ReflectionPolicy::with_max_retries(1));
+            let report = runner.run_next().expect("run").expect("ran");
+            assert_eq!(report.final_status, TaskStatus::Tripped);
+            assert!(report
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("rolled_back"));
+            assert_eq!(hook.rollbacks().expect("rb").len(), 1);
+        }
     }
 }
