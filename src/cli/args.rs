@@ -558,6 +558,21 @@ pub(crate) enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Live terminal status dashboard for the autonomous Omega Agent Runtime.
+    Top {
+        /// Runtime state directory containing `runtime_status.json`, `approvals.json`, and `memory/`.
+        #[arg(long, default_value = ".omega-runtime")]
+        state_dir: PathBuf,
+        /// Refresh interval in seconds (when `--once` is not set).
+        #[arg(long, default_value_t = 2)]
+        interval_secs: u64,
+        /// Render a single snapshot and exit immediately.
+        #[arg(long)]
+        once: bool,
+        /// Emit machine-readable JSON snapshot and exit.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

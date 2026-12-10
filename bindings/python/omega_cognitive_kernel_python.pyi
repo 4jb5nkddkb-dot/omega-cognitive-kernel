@@ -601,3 +601,41 @@ class AttributionTracker:
     def regime(self) -> str: ...
     def good_streak(self) -> int: ...
     def bad_streak(self) -> int: ...
+
+
+class RuntimeController:
+    """Python control plane for daemon event injection, runtime status queries, and HITL approvals."""
+
+    def __init__(self, state_dir: str | PathLike[str] | None = None) -> None: ...
+    @property
+    def state_dir(self) -> str: ...
+    def inject_event(
+        self,
+        topic: str,
+        payload: Any | None = None,
+        source: str = "python-sdk",
+    ) -> dict[str, Any]: ...
+    def status(self) -> dict[str, Any]: ...
+    def create_approval_ticket(
+        self,
+        server: str,
+        tool: str,
+        arguments: Any | None = None,
+        reason: str = "destructive tool requires approval",
+        ttl_secs: int = 900,
+        trace_id: str | None = None,
+        task_id: str | None = None,
+    ) -> dict[str, Any]: ...
+    def list_approvals(self, status: str | None = None) -> list[dict[str, Any]]: ...
+    def approve(
+        self,
+        ticket_id: str,
+        actor: str = "python-sdk",
+        note: str | None = None,
+    ) -> dict[str, Any]: ...
+    def deny(
+        self,
+        ticket_id: str,
+        actor: str = "python-sdk",
+        note: str | None = None,
+    ) -> dict[str, Any]: ...
