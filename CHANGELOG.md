@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-09
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v2.3.0.md).
+
+### Added
+- **Native Environmental Sensors (`#361`):** Added `CronSchedule` / `CronSensor` (5-field cron parsing with overlap prevention), `FileWatchSensor` (canonical path whitelist, traversal guard, and debounce), and authenticated `WebhookSensor` in `src/runtime/sensors.rs`.
+- **Cross-Session Long-Term Memory Engine (`#362`):** Added model-agnostic `MemoryProvider`, `MarkdownMemoryStore` (plaintext & `Vault`-encrypted), WAL-backed `SqliteMemoryStore` (FTS5 `bm25()` with transparent lexical fallback when system SQLite lacks FTS5, plus optional Markdown mirroring), `VectorIndex` / `InMemoryVectorIndex`, and importance-decay `consolidate()`.
+- **Full-Chain Causal `TraceLog` & `mcp-view` Trace Timelines (`#363`):** Added `AuditEvent::TraceSpan` (`AuditSummary.trace_spans`), `TraceLog` / `TraceTimeline` (`Trigger -> Memory -> Plan -> Tool -> Outcome`), `TaskRunner::with_trace_log` / `with_memory_provider`, and read-only `omega-kernel mcp-view` `--trace-log`, `/api/v1/traces`, `/api/v1/traces/<trace_id>`, and HTML causal timeline rendering.
+
+### Changed
+- Bump the Rust crate, Python binding, and plugin manifest versions to `2.3.0`.
+
 ## [2.2.0] - 2026-12-09
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v2.2.0.md).

@@ -1,6 +1,6 @@
 {
   "name": "omega-cognitive-kernel",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Bounded, auditable adaptive guardrails for AI agents and API gateways via native Rust MCP server (omega-kernel mcp-serve) and bundled workflow skills.",
   "author": {
     "name": "omega-cognitive-kernel contributors",
