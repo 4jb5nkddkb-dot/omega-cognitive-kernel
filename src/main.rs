@@ -1263,6 +1263,49 @@ fn main() -> anyhow::Result<()> {
                 )?;
             }
         },
+        Commands::Init {
+            os_profile,
+            state_dir,
+            out_dir,
+            service_user,
+            memory_max,
+            cpu_quota,
+            force,
+            json,
+        } => {
+            let report = cli::init::run_init_profile(&cli::init::InitOptions {
+                os_profile,
+                state_dir,
+                out_dir,
+                service_user,
+                memory_max,
+                cpu_quota,
+                force: *force,
+            })?;
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Initialized {} OS profile (state_dir={}, out_dir={}, MemoryMax={}, CPUQuota={}).",
+                    report.os_profile,
+                    report.state_dir,
+                    report.out_dir,
+                    report.memory_max,
+                    report.cpu_quota
+                );
+                for f in &report.created_files {
+                    println!("  created: {f}");
+                }
+                for chk in &report.permission_checks {
+                    println!(
+                        "  dir: {} (mode={}, private_ok={})",
+                        chk.path,
+                        chk.mode_octal.as_deref().unwrap_or("n/a"),
+                        chk.private_ok
+                    );
+                }
+            }
+        }
     }
     Ok(())
 }

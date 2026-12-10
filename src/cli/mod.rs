@@ -1,6 +1,7 @@
 pub(crate) mod approvals;
 pub(crate) mod args;
 pub(crate) mod helpers;
+pub(crate) mod init;
 pub mod mcp;
 pub(crate) mod mcp_auth;
 pub mod mcp_policy;

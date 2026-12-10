@@ -96,7 +96,7 @@
 
 目标：提供面向 Ubuntu / Linux 云主机的生产级隔离部署套件，封版 `v3.0.0`。
 
-- [ ] **Phase 1 — `systemd` + Cgroups v2 加固部署套件**
+- [x] **Phase 1 — `systemd` + Cgroups v2 加固部署套件**
   - 提供 `deploy/systemd/omega-daemon.service` 生产模板（内置 `MemoryMax`、`CPUQuota`、`ProtectSystem=strict`、`PrivateTmp=yes`、`NoNewPrivileges=yes`、`ReadWritePaths` 最小白名单）
   - 新增 `omega-kernel init --os-profile ubuntu` 一键初始化脚本与目录权限检查
 
