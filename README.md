@@ -18,6 +18,7 @@ Instead of competing as yet another agent framework, **Omega Cognitive Kernel** 
 - **MCP Channel:** [`docs/MCP.md`](docs/MCP.md) & [`docs/MCP_PROXY.md`](docs/MCP_PROXY.md) (`mcp-serve`, `mcp-proxy` with `--adaptive-valve` & `--encrypt-state`)
 - **Python Channel:** [`docs/PYTHON_GATEKEEPER.md`](docs/PYTHON_GATEKEEPER.md) (`pip install omega-cognitive-kernel`, 3-line `AdaptiveGuard`)
 - **Unified Control Plane:** [`docs/MCP_VIEW.md`](docs/MCP_VIEW.md) (`omega-kernel mcp-view` — single read-only view across all channels)
+- **Autonomous Agent Runtime (`v3.0.0`):** [`docs/AGENT_RUNTIME.md`](docs/AGENT_RUNTIME.md) (`omega-kernel daemon`, `init --os-profile ubuntu` with hardened [`deploy/systemd/omega-daemon.service`](deploy/systemd/omega-daemon.service), `omega-kernel top`, `approvals`, model-agnostic memory, causal `TraceLog`, and Python `RuntimeController`)
 
 
 ## 🔗 在线体验
@@ -73,11 +74,11 @@ print(mgr.to_prometheus_text())  # exports omega_adaptive_param{scope="openai",.
 
 Adaptive systems often require retraining/fine-tuning or allow unrestricted code changes that are difficult to inspect and reverse. Omega takes a narrower approach: online adaptation is expressed as bounded `RuleEffect` data and validated `L2Policy` snapshots, persisted as cognitive state, and exposed through audit and replay surfaces.
 
-The latest release is `v1.8.1`. Check the linked package registries and Releases page for published artifacts and checksums.
+The latest release is `v3.0.0`. Check the linked package registries and Releases page for published artifacts and checksums.
 
 ## Project roadmap
 
-The repository's active multi-phase engineering work is catalogued in [`projects/README.md`](projects/README.md). The current `v1.8.2 Production Hardening` project uses `v1.8.1` as its stable baseline and tracks HA transport security, real coordinator integration, persistence capability boundaries, fault injection, observability, and release governance.
+The repository's multi-phase engineering work is catalogued in [`projects/README.md`](projects/README.md), including the completed [`v2.2.0 → v3.0.0` Omega Agent Runtime roadmap](projects/v3.0-agent-runtime/ROADMAP.md).
 
 ## Core concepts
 

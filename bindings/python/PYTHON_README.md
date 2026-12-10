@@ -2,7 +2,7 @@
 
 Python bindings for the training-free, auditable `RuleEffect` adaptation runtime. The package version is read dynamically from `bindings/python/Cargo.toml`, keeping it aligned with the Rust source.
 
-**Status:** stable `v1.8.1` release (source version **1.8.1**). The default observer and executor are simulations; L1 self-modification is disabled by default and bounded L2 modulation is enabled.
+**Status:** stable `v3.0.0` release (source version **3.0.0**). The default observer and executor are simulations; L1 self-modification is disabled by default and bounded L2 modulation is enabled.
 
 ## Install
 
@@ -42,6 +42,20 @@ For an end-to-end live local HTTP `429` comparison (`Shadow` vs `Active`), see [
 | **`AdaptiveSession`** | Low-level Adaptive Kernel Protocol v1 host integration with caller-controlled idempotency keys and JSON receipts. |
 | **`ClosedLoopSession`** | Preset-driven external telemetry loop with `PolicySchema` bounds and checkpoint rollback. |
 | **`Kernel`** | Full simulated L0/L1/L2 kernel loop, checkpoints, trajectory replay, and Prometheus metrics. |
+| **`RuntimeController`** | Autonomous Agent Runtime control plane (`v3.0.0`): inject daemon trigger events, inspect runtime/memory/trace status, and manage HITL approval tickets. |
+
+### `RuntimeController` Quick start (`v3.0.0` Agent Runtime)
+
+```python
+import omega_cognitive_kernel_python as ok
+
+ctrl = ok.RuntimeController(".omega-runtime")
+event = ctrl.inject_event("alerts.disk", {"usage_pct": 92}, source="monitor")
+status = ctrl.status()  # daemon heartbeat, task queue, approvals, memory, traces
+
+for ticket in ctrl.list_approvals(status="pending"):
+    ctrl.approve(ticket["ticket_id"], actor="oncall", note="verified safe")
+```
 
 ### `Kernel` Quick start
 
