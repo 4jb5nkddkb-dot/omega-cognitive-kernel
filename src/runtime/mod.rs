@@ -12,6 +12,7 @@ pub mod mcp_client;
 pub mod memory_store;
 pub mod provider;
 pub mod queue;
+pub mod risk;
 pub mod runner;
 pub mod sensors;
 #[cfg(feature = "sqlite")]
@@ -46,6 +47,10 @@ pub use provider::{
     ModelRequest, ModelResponse, OpenAiCompatibleConfig, ToolCallRequest, ToolSpec,
 };
 pub use queue::{InMemoryTaskQueue, TaskQueue};
+pub use risk::{
+    CheckpointHook, InMemoryCheckpointHook, RiskDecision, ToolCheckpointRecord, ToolRiskMatrix,
+    ToolRiskTier,
+};
 pub use runner::{TaskExecutionReport, TaskRunner};
 pub use sensors::{
     CronSchedule, CronSensor, FileWatchConfig, FileWatchSensor, WebhookConfig, WebhookOutcome,
