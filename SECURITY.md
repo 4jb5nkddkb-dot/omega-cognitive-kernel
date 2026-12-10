@@ -6,6 +6,8 @@ Omega Cognitive Kernel is a research prototype for auditable, online strategy ad
 
 The public core is designed around a bounded `RuleEffect` policy surface. L1 self-modification is disabled by default, checkpoints and rollback are available, and audit/trajectory persistence is intended to make transitions inspectable. These safeguards reduce risk but do not make an embedding application secure by themselves.
 
+For the project's governance red lines, safe operating zone, explicit non-goals, and maintainer early-warning signals, see [SECURITY_BOUNDARIES.md](SECURITY_BOUNDARIES.md).
+
 ## Reporting a vulnerability
 
 Please do not open a public GitHub issue for an unpatched security vulnerability or include sensitive reproduction details in a public pull request.
