@@ -154,8 +154,8 @@ pub use runtime::{
     McpToolAggregator, McpTransport, MemoryEntry, MemoryHit, MemoryProvider, MemoryQuery,
     ModelProvider, ModelRequest, ModelResponse, OpenAiCompatibleConfig, RuntimeConfig, StepBudget,
     TaskExecutionReport, TaskQueue, TaskRecord, TaskRunner, TaskStatus, ToolAuditRecord,
-    ToolCallRequest, ToolSpec, TriggerEvent, TriggerSource, VectorIndex, WebhookConfig,
-    WebhookOutcome, WebhookSensor,
+    ToolCallRequest, ToolSpec, TraceLog, TraceSpanEntry, TraceStage, TraceTimeline, TriggerEvent,
+    TriggerSource, VectorIndex, WebhookConfig, WebhookOutcome, WebhookSensor,
 };
 #[cfg(any(feature = "runtime", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "runtime", feature = "async"))))]

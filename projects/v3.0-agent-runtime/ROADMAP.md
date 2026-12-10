@@ -64,7 +64,7 @@
   - 预留可选 `VectorIndex` Trait 槽位，保持默认零外部重型向量库依赖
   - 任务结束后自动触发 `consolidation` 记忆归档与权重衰减
 
-- [ ] **Phase 3 — 全链路因果追踪（`TraceLog`）与 `mcp-view` 升级**
+- [x] **Phase 3 — 全链路因果追踪（`TraceLog`）与 `mcp-view` 升级**
   - 为每次自主任务分配 `trace_id`，在 `src/audit.rs` 增量记录 `TraceSpan`（同步更新 `AuditSummary::from_records` 与 `examples/event_hook_poll.rs` 穷举匹配）
   - 升级 `omega-kernel mcp-view` 展示自主任务 Trace 时间线：`Trigger -> Memory -> Plan -> Tool -> Outcome`
 

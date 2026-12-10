@@ -467,6 +467,9 @@ pub(crate) enum Commands {
         /// Optional `mcp-serve` `--state-dir` to include parameter guardrail scopes in the unified control plane.
         #[arg(long)]
         state_dir: Option<PathBuf>,
+        /// Optional runtime causal trace JSONL file (`AuditEvent::TraceSpan`) for autonomous task timelines.
+        #[arg(long)]
+        trace_log: Option<PathBuf>,
         /// Maximum number of recent tool calls included in the unified view.
         #[arg(long, default_value_t = 50)]
         recent_limit: usize,

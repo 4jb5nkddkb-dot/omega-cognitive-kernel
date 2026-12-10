@@ -17,6 +17,7 @@ pub mod sensors;
 #[cfg(feature = "sqlite")]
 #[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
 pub mod sqlite_queue;
+pub mod trace;
 pub mod types;
 
 #[cfg(any(feature = "runtime", feature = "async"))]
@@ -53,6 +54,9 @@ pub use sensors::{
 #[cfg(feature = "sqlite")]
 #[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
 pub use sqlite_queue::SqliteTaskQueue;
+pub use trace::{
+    extract_timelines_from_records, TraceLog, TraceSpanEntry, TraceStage, TraceTimeline,
+};
 pub use types::{
     BudgetUsage, BudgetVerdict, BudgetViolation, RuntimeConfig, StepBudget, TaskRecord, TaskStatus,
     TriggerEvent, TriggerSource, DEFAULT_EVENT_BUS_CAPACITY, DEFAULT_MAX_CONCURRENT_TASKS,

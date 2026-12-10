@@ -1004,26 +1004,29 @@ fn main() -> anyhow::Result<()> {
             audit_dir,
             policy_dir,
             state_dir,
+            trace_log,
             recent_limit,
             listen,
             once_json,
             html_out,
         } => {
             if *once_json {
-                let summary = cli::mcp_view::build_unified_summary_with_state(
+                let summary = cli::mcp_view::build_unified_summary_with_traces(
                     audit_log,
                     audit_dir.as_deref(),
                     policy_dir.as_deref(),
                     state_dir.as_deref(),
+                    trace_log.as_deref(),
                     *recent_limit,
                 )?;
                 println!("{}", serde_json::to_string_pretty(&summary)?);
             } else if let Some(out_path) = html_out {
-                let summary = cli::mcp_view::build_unified_summary_with_state(
+                let summary = cli::mcp_view::build_unified_summary_with_traces(
                     audit_log,
                     audit_dir.as_deref(),
                     policy_dir.as_deref(),
                     state_dir.as_deref(),
+                    trace_log.as_deref(),
                     *recent_limit,
                 )?;
                 let html = cli::mcp_view::render_summary_html(&summary);
@@ -1038,12 +1041,13 @@ fn main() -> anyhow::Result<()> {
                     out_path.display()
                 );
             } else {
-                cli::mcp_view::serve_read_only_http_with_state(
+                cli::mcp_view::serve_read_only_http_with_traces(
                     listen,
                     audit_log,
                     audit_dir.as_deref(),
                     policy_dir.as_deref(),
                     state_dir.as_deref(),
+                    trace_log.as_deref(),
                     *recent_limit,
                 )?;
             }
