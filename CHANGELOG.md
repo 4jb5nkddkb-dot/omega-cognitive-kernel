@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-10
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v2.4.0.md).
+
+### Added
+- **Three-Tier Tool Risk Matrix (`#365`):** Added `ToolRiskTier` (`read_only` / `reversible_write` / `destructive`), `ToolRiskMatrix` with strict least-privilege defaults for undeclared tools, `CheckpointHook` / `InMemoryCheckpointHook`, and `McpToolAggregator` integration.
+- **HITL Approval Suspension, Recovery & CLI (`#366`):** Added persistent `ApprovalStore` (TTL auto-expiry, `fsync` audit trail, single-use grant consumption, `HttpApprovalNotifier`), `TaskRunner` suspend/resume (`TaskStatus::WaitingApproval`), and `omega-kernel approvals list | approve <id> | deny <id>`.
+- **Bounded Reflection & Automatic Checkpoint Rollback (`#367`):** Added `ReflectionPolicy`, `ReflectionOutcome`, and `BoundedReflector` built on `src/critic.rs`, extended `CheckpointHook::rollback_checkpoint`, and wired bounded self-healing retries + auto-rollback into `TaskRunner`.
+
+### Changed
+- Bump the Rust crate, Python binding, and plugin manifest versions to `2.4.0`.
+
 ## [2.3.0] - 2026-12-09
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v2.3.0.md).
