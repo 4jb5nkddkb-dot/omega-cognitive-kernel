@@ -442,44 +442,106 @@ impl WebhookSensor {
     pub fn accept_one(&self, listener: &std::net::TcpListener) -> Result<WebhookOutcome> {
         use std::io::{BufRead, BufReader, Read, Write};
 
+        const MAX_HTTP_LINE_BYTES: usize = 8192;
+        const MAX_HTTP_HEADERS: usize = 64;
+
+        fn read_line_bounded<R: BufRead>(
+            reader: &mut R,
+            max_bytes: usize,
+        ) -> std::result::Result<Option<String>, &'static str> {
+            let mut buf = Vec::new();
+            let n = reader
+                .take((max_bytes + 1) as u64)
+                .read_until(b'\n', &mut buf)
+                .map_err(|_| "io error reading HTTP line")?;
+            if n == 0 {
+                return Ok(None);
+            }
+            if buf.len() > max_bytes {
+                return Err("HTTP header/request line exceeded 8192 byte safety limit");
+            }
+            Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+        }
+
         let (mut stream, _) = listener.accept().map_err(|error| {
             OmegaError::Other(anyhow::anyhow!("webhook accept failed: {error}"))
         })?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        // Ensure accepted socket is blocking with bounded I/O timeouts even when listener is non-blocking.
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
 
         let mut reader = BufReader::new(stream.try_clone().map_err(|error| {
             OmegaError::Other(anyhow::anyhow!("clone webhook stream failed: {error}"))
         })?);
 
-        let mut request_line = String::new();
-        reader.read_line(&mut request_line).map_err(|error| {
-            OmegaError::Other(anyhow::anyhow!("read webhook request line failed: {error}"))
-        })?;
+        let mut bad_outcome: Option<WebhookOutcome> = None;
+        let request_line = match read_line_bounded(&mut reader, MAX_HTTP_LINE_BYTES) {
+            Ok(Some(line)) => line,
+            Ok(None) => String::new(),
+            Err(msg) => {
+                bad_outcome = Some(WebhookOutcome {
+                    status_code: 431,
+                    event: None,
+                    message: msg.into(),
+                });
+                String::new()
+            }
+        };
         let mut parts = request_line.split_whitespace();
         let method = parts.next().unwrap_or("");
         let path = parts.next().unwrap_or("");
 
         let mut headers = Vec::new();
         let mut content_length = 0usize;
-        loop {
-            let mut line = String::new();
-            let n = reader.read_line(&mut line).map_err(|error| {
-                OmegaError::Other(anyhow::anyhow!("read webhook header failed: {error}"))
-            })?;
-            if n == 0 || line == "\r\n" || line == "\n" {
-                break;
-            }
-            if let Some((name, val)) = line.split_once(':') {
-                let name = name.trim().to_string();
-                let val = val.trim().to_string();
-                if name.eq_ignore_ascii_case("content-length") {
-                    content_length = val.parse().unwrap_or(0);
+        if bad_outcome.is_none() {
+            loop {
+                match read_line_bounded(&mut reader, MAX_HTTP_LINE_BYTES) {
+                    Ok(None) => break,
+                    Ok(Some(line)) if line == "\r\n" || line == "\n" => break,
+                    Ok(Some(line)) => {
+                        if headers.len() >= MAX_HTTP_HEADERS {
+                            bad_outcome = Some(WebhookOutcome {
+                                status_code: 431,
+                                event: None,
+                                message: format!("too many HTTP headers (max {MAX_HTTP_HEADERS})"),
+                            });
+                            break;
+                        }
+                        if let Some((name, val)) = line.split_once(':') {
+                            let name = name.trim().to_string();
+                            let val = val.trim().to_string();
+                            if name.eq_ignore_ascii_case("content-length") {
+                                match val.parse::<usize>() {
+                                    Ok(parsed) => content_length = parsed,
+                                    Err(_) => {
+                                        bad_outcome = Some(WebhookOutcome {
+                                            status_code: 400,
+                                            event: None,
+                                            message: "invalid Content-Length header".into(),
+                                        });
+                                        break;
+                                    }
+                                }
+                            }
+                            headers.push((name, val));
+                        }
+                    }
+                    Err(msg) => {
+                        bad_outcome = Some(WebhookOutcome {
+                            status_code: 431,
+                            event: None,
+                            message: msg.into(),
+                        });
+                        break;
+                    }
                 }
-                headers.push((name, val));
             }
         }
 
-        let outcome = if content_length > self.config.max_body_bytes {
+        let outcome = if let Some(early) = bad_outcome {
+            early
+        } else if content_length > self.config.max_body_bytes {
             WebhookOutcome {
                 status_code: 413,
                 event: None,
@@ -505,6 +567,7 @@ impl WebhookSensor {
             404 => "Not Found",
             405 => "Method Not Allowed",
             413 => "Payload Too Large",
+            431 => "Request Header Fields Too Large",
             _ => "Error",
         };
         let resp_body = json!({
@@ -634,5 +697,50 @@ mod tests {
         let ev = ok.event.expect("emitted webhook event");
         assert_eq!(ev.topic, "webhook.test");
         assert_eq!(ev.payload["source"], "ci");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn webhook_sensor_rejects_oversized_headers_and_invalid_content_length() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+
+        let sensor = WebhookSensor::new(WebhookConfig {
+            endpoint: "/hooks/test".into(),
+            topic: "webhook.test".into(),
+            api_key: "secret-key-123".into(),
+            max_body_bytes: DEFAULT_MAX_WEBHOOK_BODY_BYTES,
+        })
+        .expect("valid webhook");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let sensor_clone = sensor.clone();
+        let handle = std::thread::spawn(move || {
+            let bad_len = sensor_clone.accept_one(&listener).expect("accept bad len");
+            let too_big_hdr = sensor_clone.accept_one(&listener).expect("accept big hdr");
+            (bad_len, too_big_hdr)
+        });
+
+        let mut s1 = TcpStream::connect(addr).expect("connect 1");
+        s1.write_all(
+            b"POST /hooks/test HTTP/1.1\r\nAuthorization: Bearer secret-key-123\r\nContent-Length: nope\r\n\r\n",
+        )
+        .expect("write 1");
+        let mut r1 = String::new();
+        let _ = s1.read_to_string(&mut r1);
+        assert!(r1.starts_with("HTTP/1.1 400"));
+
+        let mut s2 = TcpStream::connect(addr).expect("connect 2");
+        let huge_val = "x".repeat(9000);
+        let req2 = format!("POST /hooks/test HTTP/1.1\r\nX-Huge: {huge_val}\r\n\r\n");
+        s2.write_all(req2.as_bytes()).expect("write 2");
+        let mut r2 = String::new();
+        let _ = s2.read_to_string(&mut r2);
+        assert!(r2.starts_with("HTTP/1.1 431"));
+
+        let (bad_len, too_big_hdr) = handle.join().expect("join");
+        assert_eq!(bad_len.status_code, 400);
+        assert_eq!(too_big_hdr.status_code, 431);
     }
 }

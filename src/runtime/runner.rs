@@ -11,8 +11,15 @@ use crate::runtime::reflection::{BoundedReflector, ReflectionOutcome, Reflection
 use crate::runtime::risk::ToolRiskTier;
 use crate::runtime::trace::{TraceLog, TraceStage};
 use crate::runtime::types::{BudgetUsage, BudgetVerdict, TaskRecord, TaskStatus};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Instant;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct WaitingApprovalCheckpoint {
+    messages: Vec<ChatMessage>,
+    pending_calls: Vec<crate::runtime::provider::ToolCallRequest>,
+}
 
 /// Summary returned after executing one claimed runtime task.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,65 +158,79 @@ where
         Ok(Some(report))
     }
 
-    fn execute_claimed(&self, task: TaskRecord) -> Result<TaskExecutionReport> {
+    fn execute_claimed(&self, mut task: TaskRecord) -> Result<TaskExecutionReport> {
         let started = Instant::now();
         let mut usage = task.usage;
         let mut tool_calls_executed = 0usize;
         let mut reflector = self.reflection_policy.map(BoundedReflector::new);
 
-        self.emit_span(
-            &task,
-            TraceStage::Trigger,
-            task.topic.clone(),
-            task.payload.to_string(),
-            0,
-            true,
-        );
+        let restored_checkpoint = task
+            .resume_checkpoint
+            .take()
+            .and_then(|raw| serde_json::from_value::<WaitingApprovalCheckpoint>(raw).ok());
+        let mut pending_calls: Vec<crate::runtime::provider::ToolCallRequest>;
+        let mut messages: Vec<ChatMessage>;
 
-        let mut messages = vec![ChatMessage::system(self.system_prompt.clone())];
-        if let Some(memory) = &self.memory_provider {
-            let mem_start = Instant::now();
-            let mut query = MemoryQuery::new(task.topic.clone());
-            query.limit = 5;
-            match memory.recall(&query) {
-                Ok(hits) => {
-                    let mem_ms = mem_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                    self.emit_span(
-                        &task,
-                        TraceStage::Memory,
-                        "recall",
-                        format!("recalled {} entries", hits.len()),
-                        mem_ms,
-                        true,
-                    );
-                    if !hits.is_empty() {
-                        let context = hits
-                            .iter()
-                            .map(|h| format!("- {}: {}", h.entry.title, h.entry.content))
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        messages.push(ChatMessage::system(format!(
-                            "Recalled long-term memory:\n{context}"
-                        )));
+        if let Some(cp) = restored_checkpoint {
+            messages = cp.messages;
+            pending_calls = cp.pending_calls;
+            let _ = self.queue.save_resume_checkpoint(task.task_id, None);
+        } else {
+            pending_calls = Vec::new();
+            self.emit_span(
+                &task,
+                TraceStage::Trigger,
+                task.topic.clone(),
+                task.payload.to_string(),
+                0,
+                true,
+            );
+
+            messages = vec![ChatMessage::system(self.system_prompt.clone())];
+            if let Some(memory) = &self.memory_provider {
+                let mem_start = Instant::now();
+                let mut query = MemoryQuery::new(task.topic.clone());
+                query.limit = 5;
+                match memory.recall(&query) {
+                    Ok(hits) => {
+                        let mem_ms = mem_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                        self.emit_span(
+                            &task,
+                            TraceStage::Memory,
+                            "recall",
+                            format!("recalled {} entries", hits.len()),
+                            mem_ms,
+                            true,
+                        );
+                        if !hits.is_empty() {
+                            let context = hits
+                                .iter()
+                                .map(|h| format!("- {}: {}", h.entry.title, h.entry.content))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            messages.push(ChatMessage::system(format!(
+                                "Recalled long-term memory:\n{context}"
+                            )));
+                        }
+                    }
+                    Err(error) => {
+                        let mem_ms = mem_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                        self.emit_span(
+                            &task,
+                            TraceStage::Memory,
+                            "recall",
+                            format!("memory recall failed: {error}"),
+                            mem_ms,
+                            false,
+                        );
                     }
                 }
-                Err(error) => {
-                    let mem_ms = mem_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                    self.emit_span(
-                        &task,
-                        TraceStage::Memory,
-                        "recall",
-                        format!("memory recall failed: {error}"),
-                        mem_ms,
-                        false,
-                    );
-                }
             }
+            messages.push(ChatMessage::user(format!(
+                "Topic: {}\nPayload: {}",
+                task.topic, task.payload
+            )));
         }
-        messages.push(ChatMessage::user(format!(
-            "Topic: {}\nPayload: {}",
-            task.topic, task.payload
-        )));
 
         loop {
             usage.elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
@@ -240,140 +261,144 @@ where
                 });
             }
 
-            let step_start = Instant::now();
-            let request = ModelRequest {
-                model: None,
-                messages: messages.clone(),
-                tools: self.available_tools.clone(),
-                temperature: Some(0.0),
-            };
-            let response = match self.provider.complete(&request) {
-                Ok(resp) => resp,
-                Err(error) => {
-                    let reason = format!("model provider failed: {error}");
-                    let step_elapsed =
-                        step_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                    self.emit_span(
-                        &task,
-                        TraceStage::Plan,
-                        self.provider.provider_name(),
-                        reason.clone(),
-                        step_elapsed,
-                        false,
-                    );
-                    self.emit_span(
-                        &task,
-                        TraceStage::Outcome,
-                        "failed",
-                        reason.clone(),
-                        started.elapsed().as_millis().min(u64::MAX as u128) as u64,
-                        false,
-                    );
-                    self.queue.update_status(
-                        task.task_id,
-                        TaskStatus::Failed,
-                        usage,
-                        Some(reason.clone()),
-                    )?;
-                    return Ok(TaskExecutionReport {
-                        task_id: task.task_id,
-                        trace_id: task.trace_id,
-                        final_status: TaskStatus::Failed,
-                        final_output: None,
-                        usage,
-                        tool_calls_executed,
-                        error: Some(reason),
-                    });
-                }
-            };
-
-            let step_elapsed = step_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
-            usage.record_step(response.tokens_used, step_elapsed);
-            usage.elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-            self.emit_span(
-                &task,
-                TraceStage::Plan,
-                self.provider.provider_name(),
-                format!(
-                    "step={} tokens={} tool_calls={}",
-                    usage.steps,
-                    response.tokens_used,
-                    response.tool_calls.len()
-                ),
-                step_elapsed,
-                true,
-            );
-
-            if response.tool_calls.is_empty() {
-                if let BudgetVerdict::Tripped(violation) = task.budget.check(&usage) {
-                    let reason = format!("budget circuit breaker tripped: {violation}");
-                    self.emit_span(
-                        &task,
-                        TraceStage::Outcome,
-                        "tripped",
-                        reason.clone(),
-                        usage.elapsed_ms,
-                        false,
-                    );
-                    self.queue.update_status(
-                        task.task_id,
-                        TaskStatus::Tripped,
-                        usage,
-                        Some(reason.clone()),
-                    )?;
-                    return Ok(TaskExecutionReport {
-                        task_id: task.task_id,
-                        trace_id: task.trace_id,
-                        final_status: TaskStatus::Tripped,
-                        final_output: None,
-                        usage,
-                        tool_calls_executed,
-                        error: Some(reason),
-                    });
-                }
-                if let Some(memory) = &self.memory_provider {
-                    if let Some(summary_text) = &response.content {
-                        let entry = MemoryEntry::new(
-                            "runtime",
-                            format!("Task {}", task.topic),
-                            summary_text.clone(),
-                            vec![task.topic.clone()],
-                            0.7,
-                        )
-                        .with_trace(task.trace_id);
-                        let _ = memory.store(entry);
-                        let _ = memory.consolidate(0.95, 0.05);
+            if pending_calls.is_empty() {
+                let step_start = Instant::now();
+                let request = ModelRequest {
+                    model: None,
+                    messages: messages.clone(),
+                    tools: self.available_tools.clone(),
+                    temperature: Some(0.0),
+                };
+                let response = match self.provider.complete(&request) {
+                    Ok(resp) => resp,
+                    Err(error) => {
+                        let reason = format!("model provider failed: {error}");
+                        let step_elapsed =
+                            step_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                        self.emit_span(
+                            &task,
+                            TraceStage::Plan,
+                            self.provider.provider_name(),
+                            reason.clone(),
+                            step_elapsed,
+                            false,
+                        );
+                        self.emit_span(
+                            &task,
+                            TraceStage::Outcome,
+                            "failed",
+                            reason.clone(),
+                            started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                            false,
+                        );
+                        self.queue.update_status(
+                            task.task_id,
+                            TaskStatus::Failed,
+                            usage,
+                            Some(reason.clone()),
+                        )?;
+                        return Ok(TaskExecutionReport {
+                            task_id: task.task_id,
+                            trace_id: task.trace_id,
+                            final_status: TaskStatus::Failed,
+                            final_output: None,
+                            usage,
+                            tool_calls_executed,
+                            error: Some(reason),
+                        });
                     }
-                }
+                };
+
+                let step_elapsed = step_start.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                usage.record_step(response.tokens_used, step_elapsed);
+                usage.elapsed_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
                 self.emit_span(
                     &task,
-                    TraceStage::Outcome,
-                    "completed",
-                    response
-                        .content
-                        .clone()
-                        .unwrap_or_else(|| "completed without text output".into()),
-                    usage.elapsed_ms,
+                    TraceStage::Plan,
+                    self.provider.provider_name(),
+                    format!(
+                        "step={} tokens={} tool_calls={}",
+                        usage.steps,
+                        response.tokens_used,
+                        response.tool_calls.len()
+                    ),
+                    step_elapsed,
                     true,
                 );
-                self.queue
-                    .update_status(task.task_id, TaskStatus::Completed, usage, None)?;
-                return Ok(TaskExecutionReport {
-                    task_id: task.task_id,
-                    trace_id: task.trace_id,
-                    final_status: TaskStatus::Completed,
-                    final_output: response.content,
-                    usage,
-                    tool_calls_executed,
-                    error: None,
-                });
+
+                if response.tool_calls.is_empty() {
+                    if let BudgetVerdict::Tripped(violation) = task.budget.check(&usage) {
+                        let reason = format!("budget circuit breaker tripped: {violation}");
+                        self.emit_span(
+                            &task,
+                            TraceStage::Outcome,
+                            "tripped",
+                            reason.clone(),
+                            usage.elapsed_ms,
+                            false,
+                        );
+                        self.queue.update_status(
+                            task.task_id,
+                            TaskStatus::Tripped,
+                            usage,
+                            Some(reason.clone()),
+                        )?;
+                        return Ok(TaskExecutionReport {
+                            task_id: task.task_id,
+                            trace_id: task.trace_id,
+                            final_status: TaskStatus::Tripped,
+                            final_output: None,
+                            usage,
+                            tool_calls_executed,
+                            error: Some(reason),
+                        });
+                    }
+                    if let Some(memory) = &self.memory_provider {
+                        if let Some(summary_text) = &response.content {
+                            let entry = MemoryEntry::new(
+                                "runtime",
+                                format!("Task {}", task.topic),
+                                summary_text.clone(),
+                                vec![task.topic.clone()],
+                                0.7,
+                            )
+                            .with_trace(task.trace_id);
+                            let _ = memory.store(entry);
+                            let _ = memory.consolidate(0.95, 0.05);
+                        }
+                    }
+                    self.emit_span(
+                        &task,
+                        TraceStage::Outcome,
+                        "completed",
+                        response
+                            .content
+                            .clone()
+                            .unwrap_or_else(|| "completed without text output".into()),
+                        usage.elapsed_ms,
+                        true,
+                    );
+                    self.queue
+                        .update_status(task.task_id, TaskStatus::Completed, usage, None)?;
+                    return Ok(TaskExecutionReport {
+                        task_id: task.task_id,
+                        trace_id: task.trace_id,
+                        final_status: TaskStatus::Completed,
+                        final_output: response.content,
+                        usage,
+                        tool_calls_executed,
+                        error: None,
+                    });
+                }
+
+                if let Some(text) = &response.content {
+                    messages.push(ChatMessage::assistant(text.clone()));
+                }
+                pending_calls = response.tool_calls;
             }
 
-            if let Some(text) = &response.content {
-                messages.push(ChatMessage::assistant(text.clone()));
-            }
-
-            for call in response.tool_calls {
+            let calls_to_run = std::mem::take(&mut pending_calls);
+            for (idx, call) in calls_to_run.iter().enumerate() {
                 let mut approved_ticket_id = None;
                 if let Some(approvals) = &self.approval_store {
                     if self
@@ -401,6 +426,17 @@ where
                                 ),
                                 self.approval_ttl_secs,
                             )?;
+                            let checkpoint = WaitingApprovalCheckpoint {
+                                messages: messages.clone(),
+                                pending_calls: calls_to_run[idx..].to_vec(),
+                            };
+                            let cp_val = serde_json::to_value(&checkpoint).map_err(|e| {
+                                crate::OmegaError::Persist(format!(
+                                    "serialize WaitingApprovalCheckpoint: {e}"
+                                ))
+                            })?;
+                            self.queue
+                                .save_resume_checkpoint(task.task_id, Some(cp_val))?;
                             let reason = format!("waiting_approval:{}", ticket.ticket_id);
                             self.emit_span(
                                 &task,
@@ -432,7 +468,7 @@ where
                 let risk_tier = self
                     .aggregator
                     .classify_tool(&call.server, &call.tool)
-                    .unwrap_or(ToolRiskTier::ReadOnly);
+                    .unwrap_or(ToolRiskTier::Destructive);
                 tool_calls_executed += 1;
                 let tool_start = Instant::now();
                 let (invoke_res, checkpoint_id) =
@@ -460,7 +496,7 @@ where
                     tool_ms,
                     ok,
                 );
-                messages.push(ChatMessage::tool_result(call.call_id, tool_output));
+                messages.push(ChatMessage::tool_result(call.call_id.clone(), tool_output));
 
                 if let Some(ref_engine) = reflector.as_mut() {
                     if ok {
@@ -781,8 +817,6 @@ mod tests {
         approvals
             .approve(ticket_id, "operator", Some("approved for test".into()))
             .expect("approve");
-        // Reset scripted provider step so resumed run issues the same tool call then finishes
-        provider.step.store(0, Ordering::SeqCst);
 
         let resumed = runner
             .resume_waiting_task(task.task_id)
@@ -889,5 +923,136 @@ mod tests {
                 .contains("rolled_back"));
             assert_eq!(hook.rollbacks().expect("rb").len(), 1);
         }
+    }
+
+    #[test]
+    fn hitl_resume_preserves_checkpoint_without_reexecuting_prior_steps() {
+        use crate::runtime::approvals::ApprovalStatus;
+        use crate::runtime::provider::ChatRole;
+        use crate::runtime::risk::ToolRiskMatrix;
+        struct MultiStepHitlProvider {
+            calls: AtomicUsize,
+        }
+        impl ModelProvider for MultiStepHitlProvider {
+            fn provider_name(&self) -> &str {
+                "hitl-multi-step"
+            }
+            fn complete(&self, request: &ModelRequest) -> Result<ModelResponse> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                let has_tool_result = request.messages.iter().any(|m| m.role == ChatRole::Tool);
+                if !has_tool_result && n == 0 {
+                    Ok(ModelResponse {
+                        content: Some("Running read then destructive".into()),
+                        tool_calls: vec![
+                            ToolCallRequest {
+                                call_id: "c1".into(),
+                                server: "fs".into(),
+                                tool: "read_status".into(),
+                                arguments: json!({}),
+                            },
+                            ToolCallRequest {
+                                call_id: "c2".into(),
+                                server: "fs".into(),
+                                tool: "wipe_temp".into(),
+                                arguments: json!({"target": "/tmp/a"}),
+                            },
+                        ],
+                        tokens_used: 20,
+                    })
+                } else {
+                    Ok(ModelResponse {
+                        content: Some("All done after approval".into()),
+                        tool_calls: Vec::new(),
+                        tokens_used: 10,
+                    })
+                }
+            }
+        }
+
+        struct CountingTransport {
+            read_calls: AtomicUsize,
+            wipe_calls: AtomicUsize,
+        }
+        impl McpTransport for CountingTransport {
+            fn call_tool(&self, _server: &str, tool: &str, _arguments: &Value) -> Result<Value> {
+                if tool == "read_status" {
+                    self.read_calls.fetch_add(1, Ordering::SeqCst);
+                } else if tool == "wipe_temp" {
+                    self.wipe_calls.fetch_add(1, Ordering::SeqCst);
+                }
+                Ok(json!({"ok": true, "tool": tool}))
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("omega_hitl_cp_{}", crate::new_uuid()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let approvals =
+            Arc::new(ApprovalStore::open(dir.join("approvals.json")).expect("approvals"));
+        let queue = Arc::new(InMemoryTaskQueue::new());
+        let event = TriggerEvent::new("ops.hitl", TriggerSource::Heartbeat, json!({}));
+        let task = TaskRecord::from_event(&event, StepBudget::default(), 5);
+        let task_id = task.task_id;
+        queue.enqueue(task).expect("enqueue");
+
+        let transport = Arc::new(CountingTransport {
+            read_calls: AtomicUsize::new(0),
+            wipe_calls: AtomicUsize::new(0),
+        });
+        let agg = Arc::new(McpToolAggregator::new(None));
+        agg.register_server(
+            McpServerPolicy::new("fs").with_risk_matrix(
+                ToolRiskMatrix::strict_default()
+                    .with_rule("read_status", ToolRiskTier::ReadOnly)
+                    .with_rule("wipe_temp", ToolRiskTier::Destructive),
+            ),
+            Arc::clone(&transport) as Arc<dyn McpTransport>,
+        )
+        .expect("register");
+
+        let provider = Arc::new(MultiStepHitlProvider {
+            calls: AtomicUsize::new(0),
+        });
+        let runner1 = TaskRunner::new(
+            Arc::clone(&queue),
+            Arc::clone(&provider),
+            Arc::clone(&agg),
+            "System",
+            Vec::new(),
+        )
+        .with_approval_store(Arc::clone(&approvals));
+
+        let r1 = runner1.run_next().expect("run 1").expect("task 1");
+        assert_eq!(r1.final_status, TaskStatus::WaitingApproval);
+        assert_eq!(transport.read_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(transport.wipe_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+
+        let pending = approvals
+            .list(Some(ApprovalStatus::Pending))
+            .expect("pending");
+        assert_eq!(pending.len(), 1);
+        approvals
+            .approve(pending[0].ticket_id, "operator", Some("ok".into()))
+            .expect("approve");
+
+        let runner2 = TaskRunner::new(
+            Arc::clone(&queue),
+            Arc::clone(&provider),
+            Arc::clone(&agg),
+            "System",
+            Vec::new(),
+        )
+        .with_approval_store(Arc::clone(&approvals));
+        let r2 = runner2
+            .resume_waiting_task(task_id)
+            .expect("resume")
+            .expect("report");
+        assert_eq!(r2.final_status, TaskStatus::Completed);
+        assert_eq!(transport.read_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(transport.wipe_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

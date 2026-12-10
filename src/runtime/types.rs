@@ -379,6 +379,10 @@ pub struct TaskRecord {
     pub updated_at: UtcTimestamp,
     /// Number of times a worker has claimed this task.
     pub attempts: u32,
+    /// Optional serialized runner checkpoint used to resume `WaitingApproval` tasks without
+    /// re-running earlier tool steps or model turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_checkpoint: Option<Value>,
 }
 
 impl TaskRecord {
@@ -399,6 +403,7 @@ impl TaskRecord {
             created_at: now,
             updated_at: now,
             attempts: 0,
+            resume_checkpoint: None,
         }
     }
 
