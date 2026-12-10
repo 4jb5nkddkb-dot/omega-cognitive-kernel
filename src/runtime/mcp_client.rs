@@ -3,6 +3,7 @@
 
 use crate::error::{OmegaError, Result};
 use crate::now_utc;
+use crate::runtime::risk::{CheckpointHook, RiskDecision, ToolRiskMatrix, ToolRiskTier};
 use crate::types::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -54,6 +55,9 @@ pub struct McpServerPolicy {
     pub adaptive_valve_step: u32,
     /// Consecutive upstream failures required before tightening the adaptive valve.
     pub error_threshold: u32,
+    /// Optional three-tier risk classification matrix (`read_only` / `reversible_write` / `destructive`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_matrix: Option<ToolRiskMatrix>,
 }
 
 impl McpServerPolicy {
@@ -67,7 +71,15 @@ impl McpServerPolicy {
             adaptive_valve_min: 5,
             adaptive_valve_step: 5,
             error_threshold: 3,
+            risk_matrix: None,
         }
+    }
+
+    /// Attach a three-tier [`ToolRiskMatrix`] to enforce `read_only`, `reversible_write`
+    /// (auto-checkpoint), and `destructive` (HITL approval) guardrails.
+    pub fn with_risk_matrix(mut self, matrix: ToolRiskMatrix) -> Self {
+        self.risk_matrix = Some(matrix);
+        self
     }
 
     /// Validate policy bounds so the adaptive valve remains strictly bounded.
@@ -311,6 +323,7 @@ pub struct McpToolAggregator {
     servers: Mutex<BTreeMap<String, RegisteredServer>>,
     audit_log_path: Option<PathBuf>,
     audit_lock: Mutex<()>,
+    checkpoint_hook: Option<Arc<dyn CheckpointHook>>,
 }
 
 impl std::fmt::Debug for McpToolAggregator {
@@ -334,7 +347,31 @@ impl McpToolAggregator {
             servers: Mutex::new(BTreeMap::new()),
             audit_log_path,
             audit_lock: Mutex::new(()),
+            checkpoint_hook: None,
         }
+    }
+
+    /// Attach a [`CheckpointHook`] invoked automatically before `reversible_write` tools execute.
+    pub fn with_checkpoint_hook(mut self, hook: Arc<dyn CheckpointHook>) -> Self {
+        self.checkpoint_hook = Some(hook);
+        self
+    }
+
+    /// Inspect the effective [`ToolRiskTier`] for `tool` on `server` (defaults to `ReadOnly`
+    /// when no risk matrix is configured on the server policy).
+    pub fn classify_tool(&self, server: &str, tool: &str) -> Result<ToolRiskTier> {
+        let guard = self
+            .servers
+            .lock()
+            .map_err(|_| OmegaError::Persist("MCP aggregator lock poisoned".into()))?;
+        let entry = guard
+            .get(server)
+            .ok_or_else(|| OmegaError::Config(format!("unknown MCP server '{server}'")))?;
+        Ok(entry
+            .policy
+            .risk_matrix
+            .as_ref()
+            .map_or(ToolRiskTier::ReadOnly, |m| m.classify(server, tool)))
     }
 
     /// Register a downstream MCP server with its policy and transport.
@@ -448,7 +485,41 @@ impl McpToolAggregator {
             };
 
             let effective = entry.effective_max_calls_per_minute;
+            let risk_decision = entry
+                .policy
+                .risk_matrix
+                .as_ref()
+                .map(|m| m.evaluate(server, tool));
             if let Err(reason) = entry.policy.check_tool_allowed(tool) {
+                let record = ToolAuditRecord {
+                    trace_id,
+                    task_id,
+                    server: server.to_string(),
+                    tool: tool.to_string(),
+                    allowed: false,
+                    reason: reason.clone(),
+                    effective_max_calls_per_minute: effective,
+                    recorded_at: now_utc(),
+                };
+                (None, record, Some(OmegaError::ExecutionBlocked(reason)))
+            } else if let Some(RiskDecision::RequireApproval { reason }) = risk_decision {
+                let record = ToolAuditRecord {
+                    trace_id,
+                    task_id,
+                    server: server.to_string(),
+                    tool: tool.to_string(),
+                    allowed: false,
+                    reason: reason.clone(),
+                    effective_max_calls_per_minute: effective,
+                    recorded_at: now_utc(),
+                };
+                (None, record, Some(OmegaError::ExecutionBlocked(reason)))
+            } else if matches!(risk_decision, Some(RiskDecision::AllowWithCheckpoint))
+                && self.checkpoint_hook.is_none()
+            {
+                let reason = format!(
+                    "checkpoint_required: reversible_write tool '{server}/{tool}' cannot run without a CheckpointHook"
+                );
                 let record = ToolAuditRecord {
                     trace_id,
                     task_id,
@@ -510,6 +581,11 @@ impl McpToolAggregator {
         }
 
         let transport = transport.expect("allowed call always carries a transport");
+        if self.classify_tool(server, tool)? == ToolRiskTier::ReversibleWrite {
+            if let Some(hook) = &self.checkpoint_hook {
+                let _ = hook.create_checkpoint(trace_id, task_id, server, tool, arguments)?;
+            }
+        }
         let outcome = transport.call_tool(server, tool, arguments);
 
         // Update bounded adaptive valve based on upstream outcome.
@@ -624,5 +700,51 @@ mod tests {
         assert_eq!(first.tool, "delete_all");
 
         let _ = std::fs::remove_file(&audit_path);
+    }
+
+    #[test]
+    fn aggregator_enforces_three_tier_risk_matrix_and_auto_checkpoint() {
+        use crate::runtime::risk::InMemoryCheckpointHook;
+
+        let hook = Arc::new(InMemoryCheckpointHook::new());
+        let agg = McpToolAggregator::new(None)
+            .with_checkpoint_hook(Arc::clone(&hook) as Arc<dyn CheckpointHook>);
+        let matrix = ToolRiskMatrix::strict_default()
+            .with_rule("read_*", ToolRiskTier::ReadOnly)
+            .with_rule("write_draft", ToolRiskTier::ReversibleWrite);
+        let policy = McpServerPolicy::new("docs").with_risk_matrix(matrix);
+        agg.register_server(
+            policy,
+            Arc::new(MockTransport {
+                should_fail: AtomicBool::new(false),
+                calls: AtomicUsize::new(0),
+            }),
+        )
+        .expect("register");
+
+        let trace_id = crate::new_uuid();
+        let task_id = crate::new_uuid();
+
+        // 1. read_only -> allowed directly, no checkpoint
+        agg.invoke(trace_id, task_id, "docs", "read_page", &json!({}))
+            .expect("read_only allowed");
+        assert_eq!(hook.records().expect("records").len(), 0);
+
+        // 2. reversible_write -> auto-checkpoint created before execution
+        agg.invoke(
+            trace_id,
+            task_id,
+            "docs",
+            "write_draft",
+            &json!({"title": "v2.4"}),
+        )
+        .expect("reversible_write allowed with checkpoint");
+        assert_eq!(hook.records().expect("records").len(), 1);
+
+        // 3. undeclared tool -> defaults to destructive -> blocked awaiting approval
+        let err = agg
+            .invoke(trace_id, task_id, "docs", "drop_workspace", &json!({}))
+            .expect_err("undeclared tool must default to destructive");
+        assert!(err.to_string().contains("approval_required"));
     }
 }
