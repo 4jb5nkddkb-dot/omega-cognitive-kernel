@@ -81,7 +81,7 @@
   - 在 `mcp-policy` 中扩展工具风险分级：`read_only`（直接放行）、`reversible_write`（自动创建 `checkpoint` 后放行）、`destructive`（强制挂起等待审批）
   - 对未显式声明分级的工具采用最小权限默认策略
 
-- [ ] **Phase 2 — HITL 审批挂起与恢复工作流**
+- [x] **Phase 2 — HITL 审批挂起与恢复工作流**
   - 命中 `destructive` 工具时，任务进入 `WaitingApproval` 持久化状态，生成带 TTL 的审批单并推送通知 Webhook
   - 新增 `omega-kernel approvals list | approve <id> | deny <id>` CLI 命令，超时未审批自动按拒绝处理并落盘审计
 

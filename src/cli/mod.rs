@@ -1,3 +1,4 @@
+pub(crate) mod approvals;
 pub(crate) mod args;
 pub(crate) mod helpers;
 pub mod mcp;

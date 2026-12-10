@@ -5,6 +5,7 @@
 //! as an event-driven, crash-recoverable background runtime while keeping `no_std`,
 //! `wasm32`, and Rust 1.89 MSRV core boundaries untouched.
 
+pub mod approvals;
 #[cfg(any(feature = "runtime", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "runtime", feature = "async"))))]
 pub mod bus;
@@ -21,6 +22,12 @@ pub mod sqlite_queue;
 pub mod trace;
 pub mod types;
 
+#[cfg(feature = "ureq")]
+#[cfg_attr(docsrs, doc(cfg(feature = "ureq")))]
+pub use approvals::HttpApprovalNotifier;
+pub use approvals::{
+    ApprovalNotifier, ApprovalStatus, ApprovalStore, ApprovalTicket, DEFAULT_APPROVAL_TTL_SECS,
+};
 #[cfg(any(feature = "runtime", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "runtime", feature = "async"))))]
 pub use bus::{EventBus, EventSubscription};

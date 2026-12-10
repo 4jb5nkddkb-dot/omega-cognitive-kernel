@@ -4,7 +4,7 @@ mod cli;
 use omega_cognitive_kernel::prelude::*;
 
 use clap::Parser;
-use cli::args::{Cli, Commands, McpPolicyAction, RuntimeAction};
+use cli::args::{ApprovalsAction, Cli, Commands, McpPolicyAction, RuntimeAction};
 #[cfg(feature = "sqlite")]
 use cli::helpers::sqlite_store_path;
 use cli::helpers::{
@@ -1220,6 +1220,47 @@ fn main() -> anyhow::Result<()> {
         Commands::Runtime { action } => match action {
             RuntimeAction::Status { state_dir, json } => {
                 cli::runtime::print_runtime_status(state_dir, *json)?;
+            }
+        },
+        Commands::Approvals { action } => match action {
+            ApprovalsAction::List {
+                state_dir,
+                status,
+                json,
+            } => {
+                cli::approvals::run_approvals_list(state_dir, status.as_deref(), *json)?;
+            }
+            ApprovalsAction::Approve {
+                id,
+                state_dir,
+                actor,
+                note,
+                json,
+            } => {
+                cli::approvals::run_approvals_decide(
+                    state_dir,
+                    id,
+                    true,
+                    actor,
+                    note.as_deref(),
+                    *json,
+                )?;
+            }
+            ApprovalsAction::Deny {
+                id,
+                state_dir,
+                actor,
+                note,
+                json,
+            } => {
+                cli::approvals::run_approvals_decide(
+                    state_dir,
+                    id,
+                    false,
+                    actor,
+                    note.as_deref(),
+                    *json,
+                )?;
             }
         },
     }

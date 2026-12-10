@@ -462,6 +462,20 @@ impl McpToolAggregator {
         tool: &str,
         arguments: &Value,
     ) -> Result<Value> {
+        self.invoke_with_approval(trace_id, task_id, server, tool, arguments, None)
+    }
+
+    /// Invoke `tool` on `server`, optionally supplying a verified HITL `approval_ticket_id`
+    /// to authorize a `destructive` tool call.
+    pub fn invoke_with_approval(
+        &self,
+        trace_id: Uuid,
+        task_id: Uuid,
+        server: &str,
+        tool: &str,
+        arguments: &Value,
+        approval_ticket_id: Option<Uuid>,
+    ) -> Result<Value> {
         let (transport, decision_record, block_error) = {
             let mut guard = self
                 .servers
@@ -503,17 +517,31 @@ impl McpToolAggregator {
                 };
                 (None, record, Some(OmegaError::ExecutionBlocked(reason)))
             } else if let Some(RiskDecision::RequireApproval { reason }) = risk_decision {
-                let record = ToolAuditRecord {
-                    trace_id,
-                    task_id,
-                    server: server.to_string(),
-                    tool: tool.to_string(),
-                    allowed: false,
-                    reason: reason.clone(),
-                    effective_max_calls_per_minute: effective,
-                    recorded_at: now_utc(),
-                };
-                (None, record, Some(OmegaError::ExecutionBlocked(reason)))
+                if let Some(ticket_id) = approval_ticket_id {
+                    let record = ToolAuditRecord {
+                        trace_id,
+                        task_id,
+                        server: server.to_string(),
+                        tool: tool.to_string(),
+                        allowed: true,
+                        reason: format!("allowed_with_approval:{ticket_id}"),
+                        effective_max_calls_per_minute: effective,
+                        recorded_at: now_utc(),
+                    };
+                    (Some(Arc::clone(&entry.transport)), record, None)
+                } else {
+                    let record = ToolAuditRecord {
+                        trace_id,
+                        task_id,
+                        server: server.to_string(),
+                        tool: tool.to_string(),
+                        allowed: false,
+                        reason: reason.clone(),
+                        effective_max_calls_per_minute: effective,
+                        recorded_at: now_utc(),
+                    };
+                    (None, record, Some(OmegaError::ExecutionBlocked(reason)))
+                }
             } else if matches!(risk_decision, Some(RiskDecision::AllowWithCheckpoint))
                 && self.checkpoint_hook.is_none()
             {
