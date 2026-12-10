@@ -1,23 +1,73 @@
 //! CLI implementation for `omega-kernel daemon` and `omega-kernel runtime status`.
+//!
+//! Wires the full autonomous Omega Agent Runtime event/sensor/approval closed loop:
+//! - Offset-tracked durable consumption of `<state_dir>/events_inbox.jsonl`
+//!   (interoperable with Python `RuntimeController.inject_event`).
+//! - Native `CronSensor`, debounced `FileWatchSensor`, and authenticated `WebhookSensor`.
+//! - Persistent `ApprovalStore` (TTL expiry sweep + automatic `WaitingApproval` resume/reject).
+//! - Long-term `MemoryProvider` (`SqliteMemoryStore` + Markdown mirror or `MarkdownMemoryStore`),
+//!   full-chain causal `TraceLog`, and bounded reflection retries (`ReflectionPolicy`).
 
 use anyhow::{Context, Result};
 use omega_cognitive_kernel::runtime::{
-    BudgetUsage, InMemoryTaskQueue, McpServerPolicy, McpServerTransport, McpToolAggregator,
-    McpTransport, ModelProvider, ModelRequest, ModelResponse, OpenAiCompatibleConfig,
-    RuntimeConfig, StepBudget, TaskQueue, TaskRecord, TaskRunner, TaskStatus, TriggerEvent,
-    TriggerSource, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOKENS, DEFAULT_WALL_CLOCK_TIMEOUT_MS,
+    ApprovalStatus, ApprovalStore, BudgetUsage, CronSensor, FileWatchConfig, FileWatchSensor,
+    InMemoryTaskQueue, MarkdownMemoryStore, McpServerPolicy, McpServerTransport, McpToolAggregator,
+    McpTransport, MemoryProvider, ModelProvider, ModelRequest, ModelResponse,
+    OpenAiCompatibleConfig, ReflectionPolicy, RuntimeConfig, StepBudget, TaskQueue, TaskRecord,
+    TaskRunner, TaskStatus, TraceLog, TriggerEvent, TriggerSource, WebhookConfig, WebhookSensor,
+    DEFAULT_APPROVAL_TTL_SECS, DEFAULT_FS_DEBOUNCE_MS, DEFAULT_MAX_REFLECTION_RETRIES,
+    DEFAULT_MAX_STEPS, DEFAULT_MAX_TOKENS, DEFAULT_MAX_WEBHOOK_BODY_BYTES,
+    DEFAULT_WALL_CLOCK_TIMEOUT_MS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Declarative MCP server entry in a daemon TOML/JSON configuration file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct DaemonMcpServerSpec {
     pub(crate) policy: McpServerPolicy,
     pub(crate) transport: McpServerTransport,
+}
+
+/// Declarative cron sensor entry in `daemon.toml` / JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct DaemonCronSpec {
+    pub(crate) topic: String,
+    pub(crate) expression: String,
+}
+
+fn default_debounce_ms() -> u64 {
+    DEFAULT_FS_DEBOUNCE_MS
+}
+
+fn default_max_webhook_body_bytes() -> usize {
+    DEFAULT_MAX_WEBHOOK_BODY_BYTES
+}
+
+/// Declarative debounced file-watch sensor entry in `daemon.toml` / JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct DaemonFileWatchSpec {
+    pub(crate) topic: String,
+    pub(crate) allowed_roots: Vec<PathBuf>,
+    #[serde(default = "default_debounce_ms")]
+    pub(crate) debounce_ms: u64,
+}
+
+/// Declarative authenticated HTTP webhook ingress in `daemon.toml` / JSON.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct DaemonWebhookSpec {
+    pub(crate) bind_addr: String,
+    pub(crate) endpoint: String,
+    pub(crate) topic: String,
+    pub(crate) api_key: String,
+    #[serde(default = "default_max_webhook_body_bytes")]
+    pub(crate) max_body_bytes: usize,
 }
 
 /// Optional configuration file loaded by `omega-kernel daemon --daemon-config`.
@@ -41,9 +91,25 @@ pub(crate) struct DaemonConfigFile {
     pub(crate) model: Option<OpenAiCompatibleConfig>,
     #[serde(default)]
     pub(crate) mcp_servers: Vec<DaemonMcpServerSpec>,
+    #[serde(default)]
+    pub(crate) cron_sensors: Vec<DaemonCronSpec>,
+    #[serde(default)]
+    pub(crate) file_watch_sensors: Vec<DaemonFileWatchSpec>,
+    #[serde(default)]
+    pub(crate) webhook: Option<DaemonWebhookSpec>,
+    #[serde(default)]
+    pub(crate) approval_ttl_secs: Option<u64>,
+    #[serde(default)]
+    pub(crate) reflection_max_retries: Option<u32>,
+    #[serde(default)]
+    pub(crate) enable_memory: Option<bool>,
+    #[serde(default)]
+    pub(crate) enable_trace_log: Option<bool>,
+    #[serde(default)]
+    pub(crate) emit_heartbeat_tasks: Option<bool>,
 }
 
-/// Persisted snapshot written to `<state_dir>/runtime_status.json` for `runtime status`.
+/// Persisted snapshot written to `<state_dir>/runtime_status.json` for `runtime status` & `top`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct RuntimeStatusSnapshot {
     pub(crate) pid: u32,
@@ -62,6 +128,14 @@ pub(crate) struct RuntimeStatusSnapshot {
     pub(crate) completed_tasks: usize,
     pub(crate) failed_tasks: usize,
     pub(crate) tripped_tasks: usize,
+    #[serde(default)]
+    pub(crate) inbox_events_consumed: u64,
+    #[serde(default)]
+    pub(crate) sensor_events_emitted: u64,
+    #[serde(default)]
+    pub(crate) approvals_resumed: u64,
+    #[serde(default)]
+    pub(crate) approvals_rejected: u64,
 }
 
 /// CLI options for `omega-kernel daemon`.
@@ -76,6 +150,40 @@ pub(crate) struct DaemonArgs {
     pub(crate) encrypt_state: bool,
     pub(crate) once: bool,
     pub(crate) max_ticks: Option<u64>,
+}
+
+/// Resolved runtime loop options shared by `run_daemon` and tests.
+#[derive(Debug, Clone)]
+pub(crate) struct DaemonLoopOptions {
+    pub(crate) system_prompt: String,
+    pub(crate) heartbeat_secs: u64,
+    pub(crate) target_ticks: Option<u64>,
+    pub(crate) emit_heartbeat_tasks: bool,
+    pub(crate) approval_ttl_secs: u64,
+    pub(crate) reflection_max_retries: u32,
+    pub(crate) enable_memory: bool,
+    pub(crate) enable_trace_log: bool,
+    pub(crate) cron_sensors: Vec<DaemonCronSpec>,
+    pub(crate) file_watch_sensors: Vec<DaemonFileWatchSpec>,
+    pub(crate) webhook: Option<DaemonWebhookSpec>,
+}
+
+impl Default for DaemonLoopOptions {
+    fn default() -> Self {
+        Self {
+            system_prompt: "You are Omega Agent Runtime. Operate strictly within policy.".into(),
+            heartbeat_secs: 1,
+            target_ticks: Some(1),
+            emit_heartbeat_tasks: true,
+            approval_ttl_secs: DEFAULT_APPROVAL_TTL_SECS,
+            reflection_max_retries: DEFAULT_MAX_REFLECTION_RETRIES,
+            enable_memory: true,
+            enable_trace_log: true,
+            cron_sensors: Vec::new(),
+            file_watch_sensors: Vec::new(),
+            webhook: None,
+        }
+    }
 }
 
 /// Fallback provider used when no external LLM endpoint is configured (safe local heartbeat mode).
@@ -174,6 +282,254 @@ fn build_aggregator(
     Ok(agg)
 }
 
+fn build_memory_provider(state_dir: &Path) -> Result<Arc<dyn MemoryProvider>> {
+    let mem_dir = state_dir.join("memory");
+    let md_store = MarkdownMemoryStore::open(&mem_dir)?;
+    #[cfg(feature = "sqlite")]
+    {
+        let db_path = mem_dir.join("memory.sqlite");
+        let sqlite = omega_cognitive_kernel::runtime::SqliteMemoryStore::open(&db_path)?
+            .with_markdown_mirror(md_store);
+        Ok(Arc::new(sqlite))
+    }
+    #[cfg(not(feature = "sqlite"))]
+    {
+        Ok(Arc::new(md_store))
+    }
+}
+
+/// Offset-tracked consumer for `<state_dir>/events_inbox.jsonl`.
+struct InboxConsumer {
+    inbox_path: PathBuf,
+    offset_path: PathBuf,
+    offset: u64,
+}
+
+impl InboxConsumer {
+    fn open(state_dir: &Path) -> Self {
+        let inbox_path = state_dir.join("events_inbox.jsonl");
+        let offset_path = state_dir.join("events_inbox.offset");
+        let offset = std::fs::read_to_string(&offset_path)
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        Self {
+            inbox_path,
+            offset_path,
+            offset,
+        }
+    }
+
+    fn drain_new_events(&mut self) -> Result<Vec<TriggerEvent>> {
+        if !self.inbox_path.exists() {
+            return Ok(Vec::new());
+        }
+        let meta = std::fs::metadata(&self.inbox_path)?;
+        let file_len = meta.len();
+        if file_len < self.offset {
+            // File was truncated or rotated; resync from start.
+            self.offset = 0;
+        }
+        if file_len == self.offset {
+            return Ok(Vec::new());
+        }
+
+        let mut file = std::fs::File::open(&self.inbox_path)?;
+        file.seek(SeekFrom::Start(self.offset))?;
+        let mut buf = String::new();
+        file.read_to_string(&mut buf)?;
+
+        // Only advance through the last complete newline so partial writes are never lost.
+        let Some(last_nl) = buf.rfind('\n') else {
+            return Ok(Vec::new());
+        };
+        let complete = &buf[..=last_nl];
+        let mut events = Vec::new();
+        for line in complete.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(event) = serde_json::from_str::<TriggerEvent>(trimmed) {
+                events.push(event);
+            }
+        }
+        self.offset = self.offset.saturating_add(complete.len() as u64);
+        std::fs::write(&self.offset_path, self.offset.to_string())?;
+        Ok(events)
+    }
+}
+
+/// Polls configured directories using a debounced, path-whitelisted [`FileWatchSensor`].
+struct FileWatchPoller {
+    sensor: FileWatchSensor,
+    roots: Vec<PathBuf>,
+    fingerprints: HashMap<PathBuf, (u64, u128)>,
+}
+
+impl FileWatchPoller {
+    fn new(spec: &DaemonFileWatchSpec) -> Result<Self> {
+        let cfg = FileWatchConfig {
+            topic: spec.topic.clone(),
+            allowed_roots: spec.allowed_roots.clone(),
+            debounce_ms: spec.debounce_ms,
+        };
+        let sensor = FileWatchSensor::new(cfg)?;
+        Ok(Self {
+            sensor,
+            roots: spec.allowed_roots.clone(),
+            fingerprints: HashMap::new(),
+        })
+    }
+
+    fn poll(&mut self) -> Vec<TriggerEvent> {
+        let mut events = Vec::new();
+        let now = Instant::now();
+        for root in &self.roots {
+            if !root.exists() {
+                continue;
+            }
+            let mut stack = vec![root.clone()];
+            while let Some(dir) = stack.pop() {
+                let Ok(entries) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let Ok(meta) = entry.metadata() else {
+                        continue;
+                    };
+                    if meta.is_dir() {
+                        stack.push(path);
+                        continue;
+                    }
+                    if !meta.is_file() {
+                        continue;
+                    }
+                    let mtime_ns = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0);
+                    let fp = (meta.len(), mtime_ns);
+                    let kind = match self.fingerprints.get(&path) {
+                        None => Some("created"),
+                        Some(prev) if *prev != fp => Some("modified"),
+                        Some(_) => None,
+                    };
+                    if let Some(change_kind) = kind {
+                        self.fingerprints.insert(path.clone(), fp);
+                        if let Some(ev) = self.sensor.evaluate_change(&path, change_kind, now) {
+                            events.push(ev);
+                        }
+                    }
+                }
+            }
+        }
+        events
+    }
+}
+
+/// Non-blocking local HTTP webhook ingress poller backed by [`WebhookSensor`].
+struct WebhookPoller {
+    sensor: WebhookSensor,
+    listener: TcpListener,
+}
+
+impl WebhookPoller {
+    fn bind(spec: &DaemonWebhookSpec) -> Result<Self> {
+        let cfg = WebhookConfig {
+            endpoint: spec.endpoint.clone(),
+            topic: spec.topic.clone(),
+            api_key: spec.api_key.clone(),
+            max_body_bytes: spec.max_body_bytes,
+        };
+        let sensor = WebhookSensor::new(cfg)?;
+        let listener = TcpListener::bind(&spec.bind_addr)
+            .with_context(|| format!("failed to bind webhook listener on {}", spec.bind_addr))?;
+        listener
+            .set_nonblocking(true)
+            .context("failed to set webhook listener non-blocking")?;
+        Ok(Self { sensor, listener })
+    }
+
+    fn poll(&self) -> Vec<TriggerEvent> {
+        let mut events = Vec::new();
+        for _ in 0..32 {
+            match self.sensor.accept_one(&self.listener) {
+                Ok(outcome) => {
+                    if let Some(ev) = outcome.event {
+                        events.push(ev);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        events
+    }
+}
+
+/// Sweep expired TTL approvals and automatically resume approved or fail denied/expired
+/// `WaitingApproval` tasks in the queue.
+fn reconcile_waiting_approvals<Q: TaskQueue, P: ModelProvider>(
+    queue: &Q,
+    runner: &TaskRunner<Q, P>,
+    approval_store: &ApprovalStore,
+) -> Result<(u64, u64)> {
+    let _ = approval_store.expire_stale()?;
+    let waiting = queue.list_by_status(TaskStatus::WaitingApproval, 128)?;
+    if waiting.is_empty() {
+        return Ok((0, 0));
+    }
+    let all_tickets = approval_store.list(None)?;
+    let mut resumed = 0u64;
+    let mut rejected = 0u64;
+
+    for task in waiting {
+        let mut has_approved = false;
+        let mut has_pending = false;
+        let mut rejected_reason: Option<&'static str> = None;
+
+        for ticket in all_tickets.iter().filter(|t| t.task_id == task.task_id) {
+            match ticket.status {
+                ApprovalStatus::Approved if !ticket.consumed => {
+                    has_approved = true;
+                }
+                ApprovalStatus::Pending => {
+                    has_pending = true;
+                }
+                ApprovalStatus::Denied => {
+                    rejected_reason = Some("approval ticket denied by operator");
+                }
+                ApprovalStatus::Expired => {
+                    if rejected_reason.is_none() {
+                        rejected_reason = Some("approval ticket expired (TTL exceeded)");
+                    }
+                }
+                ApprovalStatus::Approved => {}
+            }
+        }
+
+        if has_approved {
+            if runner.resume_waiting_task(task.task_id)?.is_some() {
+                resumed = resumed.saturating_add(1);
+            }
+        } else if !has_pending {
+            if let Some(reason) = rejected_reason {
+                queue.update_status(
+                    task.task_id,
+                    TaskStatus::Failed,
+                    task.usage,
+                    Some(reason.to_string()),
+                )?;
+                rejected = rejected.saturating_add(1);
+            }
+        }
+    }
+    Ok((resumed, rejected))
+}
+
 fn write_status_snapshot(state_dir: &Path, snapshot: &RuntimeStatusSnapshot) -> Result<()> {
     let status_path = state_dir.join("runtime_status.json");
     let json = serde_json::to_string_pretty(snapshot)?;
@@ -182,14 +538,12 @@ fn write_status_snapshot(state_dir: &Path, snapshot: &RuntimeStatusSnapshot) -> 
     Ok(())
 }
 
-fn run_loop_with_queue<Q: TaskQueue>(
+pub(crate) fn run_loop_with_queue<Q: TaskQueue>(
     queue: Arc<Q>,
     provider: Arc<dyn ModelProvider>,
     aggregator: Arc<McpToolAggregator>,
     config: &RuntimeConfig,
-    system_prompt: String,
-    heartbeat_secs: u64,
-    target_ticks: Option<u64>,
+    opts: &DaemonLoopOptions,
 ) -> Result<RuntimeStatusSnapshot> {
     let recovered = queue.recover_interrupted()?;
     let started_at = omega_cognitive_kernel::now_utc_string();
@@ -208,25 +562,105 @@ fn run_loop_with_queue<Q: TaskQueue>(
         }
     }
 
-    let runner = TaskRunner::new(
+    let approval_store = Arc::new(ApprovalStore::open(
+        config.state_dir.join("approvals.json"),
+    )?);
+    let mut runner = TaskRunner::new(
         Arc::clone(&queue),
         Arc::new(DynProvider(provider)),
         aggregator,
-        system_prompt,
+        opts.system_prompt.clone(),
         Vec::new(),
-    );
+    )
+    .with_approval_store(Arc::clone(&approval_store))
+    .with_approval_ttl_secs(opts.approval_ttl_secs)
+    .with_reflection_policy(ReflectionPolicy::with_max_retries(
+        opts.reflection_max_retries,
+    ));
+
+    if opts.enable_trace_log {
+        let trace_log = Arc::new(TraceLog::new(config.state_dir.join("runtime-trace.jsonl")));
+        runner = runner.with_trace_log(trace_log);
+    }
+    if opts.enable_memory {
+        let memory = build_memory_provider(&config.state_dir)?;
+        runner = runner.with_memory_provider(memory);
+    }
+
+    let mut inbox = InboxConsumer::open(&config.state_dir);
+    let cron_sensors: Vec<CronSensor> = opts
+        .cron_sensors
+        .iter()
+        .map(|spec| CronSensor::new(spec.topic.clone(), &spec.expression))
+        .collect::<omega_cognitive_kernel::Result<Vec<_>>>()?;
+    let mut file_pollers: Vec<FileWatchPoller> = opts
+        .file_watch_sensors
+        .iter()
+        .map(FileWatchPoller::new)
+        .collect::<Result<Vec<_>>>()?;
+    let webhook_poller = match &opts.webhook {
+        Some(spec) => Some(WebhookPoller::bind(spec)?),
+        None => None,
+    };
 
     let mut ticks_completed = 0u64;
+    let mut inbox_events_consumed = 0u64;
+    let mut sensor_events_emitted = 0u64;
+    let mut approvals_resumed = 0u64;
+    let mut approvals_rejected = 0u64;
+
     loop {
         ticks_completed += 1;
-        let event = TriggerEvent::new(
-            "heartbeat.tick",
-            TriggerSource::Heartbeat,
-            json!({ "tick": ticks_completed }),
-        );
-        let task = TaskRecord::from_event(&event, config.default_budget, 0);
-        queue.enqueue(task)?;
 
+        // 1. Reconcile HITL approvals (expire stale, resume approved, fail denied/expired).
+        let (resumed, rejected) = reconcile_waiting_approvals(&*queue, &runner, &approval_store)?;
+        approvals_resumed = approvals_resumed.saturating_add(resumed);
+        approvals_rejected = approvals_rejected.saturating_add(rejected);
+
+        // 2. Drain durable events_inbox.jsonl (e.g., Python RuntimeController.inject_event).
+        for event in inbox.drain_new_events()? {
+            let task = TaskRecord::from_event(&event, config.default_budget, 10);
+            queue.enqueue(task)?;
+            inbox_events_consumed = inbox_events_consumed.saturating_add(1);
+        }
+
+        // 3. Poll native sensors (Cron, FileWatch, Webhook).
+        let now = omega_cognitive_kernel::now_utc();
+        for sensor in &cron_sensors {
+            if let Some(event) = sensor.poll(now) {
+                let task = TaskRecord::from_event(&event, config.default_budget, 5);
+                queue.enqueue(task)?;
+                sensor_events_emitted = sensor_events_emitted.saturating_add(1);
+                sensor.mark_finished();
+            }
+        }
+        for poller in &mut file_pollers {
+            for event in poller.poll() {
+                let task = TaskRecord::from_event(&event, config.default_budget, 5);
+                queue.enqueue(task)?;
+                sensor_events_emitted = sensor_events_emitted.saturating_add(1);
+            }
+        }
+        if let Some(wh) = &webhook_poller {
+            for event in wh.poll() {
+                let task = TaskRecord::from_event(&event, config.default_budget, 8);
+                queue.enqueue(task)?;
+                sensor_events_emitted = sensor_events_emitted.saturating_add(1);
+            }
+        }
+
+        // 4. Emit periodic heartbeat task (when enabled).
+        if opts.emit_heartbeat_tasks {
+            let event = TriggerEvent::new(
+                "heartbeat.tick",
+                TriggerSource::Heartbeat,
+                json!({ "tick": ticks_completed }),
+            );
+            let task = TaskRecord::from_event(&event, config.default_budget, 0);
+            queue.enqueue(task)?;
+        }
+
+        // 5. Execute all currently queued tasks under budget, risk, HITL & reflection guardrails.
         while let Some(_report) = runner.run_next()? {}
 
         let snapshot = RuntimeStatusSnapshot {
@@ -234,7 +668,7 @@ fn run_loop_with_queue<Q: TaskQueue>(
             state_dir: config.state_dir.display().to_string(),
             provider: provider_name.clone(),
             encrypt_state: config.encrypt_state,
-            heartbeat_interval_secs: heartbeat_secs,
+            heartbeat_interval_secs: opts.heartbeat_secs,
             budget: config.default_budget,
             started_at: started_at.clone(),
             last_heartbeat_at: omega_cognitive_kernel::now_utc_string(),
@@ -246,15 +680,19 @@ fn run_loop_with_queue<Q: TaskQueue>(
             completed_tasks: queue.count_by_status(TaskStatus::Completed)?,
             failed_tasks: queue.count_by_status(TaskStatus::Failed)?,
             tripped_tasks: queue.count_by_status(TaskStatus::Tripped)?,
+            inbox_events_consumed,
+            sensor_events_emitted,
+            approvals_resumed,
+            approvals_rejected,
         };
         write_status_snapshot(&config.state_dir, &snapshot)?;
 
-        if let Some(limit) = target_ticks {
+        if let Some(limit) = opts.target_ticks {
             if ticks_completed >= limit {
                 return Ok(snapshot);
             }
         }
-        std::thread::sleep(Duration::from_secs(heartbeat_secs.max(1)));
+        std::thread::sleep(Duration::from_secs(opts.heartbeat_secs.max(1)));
     }
 }
 
@@ -305,10 +743,25 @@ pub(crate) fn run_daemon(args: &DaemonArgs) -> Result<RuntimeStatusSnapshot> {
         None => Arc::new(DryRunProvider),
     };
 
-    let system_prompt = file_cfg
-        .system_prompt
-        .unwrap_or_else(|| "You are Omega Agent Runtime. Operate strictly within policy.".into());
-    let target_ticks = if args.once { Some(1) } else { args.max_ticks };
+    let opts = DaemonLoopOptions {
+        system_prompt: file_cfg.system_prompt.unwrap_or_else(|| {
+            "You are Omega Agent Runtime. Operate strictly within policy.".into()
+        }),
+        heartbeat_secs,
+        target_ticks: if args.once { Some(1) } else { args.max_ticks },
+        emit_heartbeat_tasks: file_cfg.emit_heartbeat_tasks.unwrap_or(true),
+        approval_ttl_secs: file_cfg
+            .approval_ttl_secs
+            .unwrap_or(DEFAULT_APPROVAL_TTL_SECS),
+        reflection_max_retries: file_cfg
+            .reflection_max_retries
+            .unwrap_or(DEFAULT_MAX_REFLECTION_RETRIES),
+        enable_memory: file_cfg.enable_memory.unwrap_or(true),
+        enable_trace_log: file_cfg.enable_trace_log.unwrap_or(true),
+        cron_sensors: file_cfg.cron_sensors,
+        file_watch_sensors: file_cfg.file_watch_sensors,
+        webhook: file_cfg.webhook,
+    };
 
     #[cfg(feature = "sqlite")]
     {
@@ -316,29 +769,13 @@ pub(crate) fn run_daemon(args: &DaemonArgs) -> Result<RuntimeStatusSnapshot> {
         let queue = Arc::new(omega_cognitive_kernel::runtime::SqliteTaskQueue::open(
             &queue_path,
         )?);
-        run_loop_with_queue(
-            queue,
-            provider,
-            aggregator,
-            &runtime_cfg,
-            system_prompt,
-            heartbeat_secs,
-            target_ticks,
-        )
+        run_loop_with_queue(queue, provider, aggregator, &runtime_cfg, &opts)
     }
 
     #[cfg(not(feature = "sqlite"))]
     {
         let queue = Arc::new(InMemoryTaskQueue::new());
-        run_loop_with_queue(
-            queue,
-            provider,
-            aggregator,
-            &runtime_cfg,
-            system_prompt,
-            heartbeat_secs,
-            target_ticks,
-        )
+        run_loop_with_queue(queue, provider, aggregator, &runtime_cfg, &opts)
     }
 }
 
@@ -380,6 +817,13 @@ pub(crate) fn print_runtime_status(state_dir: &Path, json: bool) -> Result<()> {
             snapshot.tripped_tasks
         );
         println!(
+            "  Closed Loop:    inbox_consumed={} sensor_events={} approvals_resumed={} approvals_rejected={}",
+            snapshot.inbox_events_consumed,
+            snapshot.sensor_events_emitted,
+            snapshot.approvals_resumed,
+            snapshot.approvals_rejected
+        );
+        println!(
             "  Budget:         max_steps={} max_tokens={} timeout_ms={}",
             snapshot.budget.max_steps,
             snapshot.budget.max_tokens,
@@ -404,6 +848,8 @@ fn _budget_usage_marker() -> BudgetUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use omega_cognitive_kernel::runtime::{ToolCallRequest, ToolRiskMatrix, ToolRiskTier};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn daemon_once_persists_status_and_loads_cleanly() {
@@ -433,6 +879,7 @@ mod tests {
         let loaded = load_runtime_status(&dir).expect("load runtime status");
         assert_eq!(loaded.ticks_completed, 1);
         assert_eq!(loaded.completed_tasks, 1);
+        assert!(dir.join("runtime-trace.jsonl").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -455,5 +902,250 @@ mod tests {
             max_ticks: None,
         };
         assert!(run_daemon(&args).is_err());
+    }
+
+    #[test]
+    fn daemon_consumes_inbox_events_with_offset_dedup_and_writes_trace() {
+        let dir = std::env::temp_dir().join(format!(
+            "omega_daemon_inbox_{}",
+            omega_cognitive_kernel::new_uuid()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create state dir");
+
+        let e1 = TriggerEvent::new(
+            "alerts.cpu",
+            TriggerSource::Manual {
+                actor: "python-sdk".into(),
+            },
+            json!({"pct": 95}),
+        );
+        let e2 = TriggerEvent::new(
+            "alerts.disk",
+            TriggerSource::Manual {
+                actor: "python-sdk".into(),
+            },
+            json!({"pct": 91}),
+        );
+        let inbox_content = format!(
+            "{}\n{}\n",
+            serde_json::to_string(&e1).expect("ser e1"),
+            serde_json::to_string(&e2).expect("ser e2")
+        );
+        std::fs::write(dir.join("events_inbox.jsonl"), inbox_content).expect("write inbox");
+
+        let args = DaemonArgs {
+            daemon_config: None,
+            state_dir: dir.clone(),
+            heartbeat_secs: 1,
+            max_steps: 4,
+            max_tokens: 4_000,
+            timeout_ms: 10_000,
+            encrypt_state: false,
+            once: true,
+            max_ticks: None,
+        };
+        let snap1 = run_daemon(&args).expect("first daemon run");
+        assert_eq!(snap1.inbox_events_consumed, 2);
+        assert_eq!(snap1.completed_tasks, 3); // 2 inbox + 1 heartbeat
+        assert!(dir.join("events_inbox.offset").exists());
+
+        // Second run must not re-consume the already-offset inbox events.
+        let snap2 = run_daemon(&args).expect("second daemon run");
+        assert_eq!(snap2.inbox_events_consumed, 0);
+
+        let trace_log = TraceLog::new(dir.join("runtime-trace.jsonl"));
+        let timelines = trace_log.list_timelines(32).expect("list timelines");
+        assert!(timelines.len() >= 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn daemon_polls_cron_and_file_watch_sensors() {
+        let dir = std::env::temp_dir().join(format!(
+            "omega_daemon_sensors_{}",
+            omega_cognitive_kernel::new_uuid()
+        ));
+        let watch_dir = dir.join("watch_inbox");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&watch_dir).expect("create watch dir");
+        std::fs::write(watch_dir.join("report.txt"), "new drop").expect("write watched file");
+
+        let cfg = RuntimeConfig {
+            state_dir: dir.clone(),
+            default_budget: StepBudget {
+                max_steps: 4,
+                max_tokens: 4_000,
+                wall_clock_timeout_ms: 10_000,
+            },
+            ..Default::default()
+        };
+        let opts = DaemonLoopOptions {
+            emit_heartbeat_tasks: false,
+            cron_sensors: vec![DaemonCronSpec {
+                topic: "cron.every_minute".into(),
+                expression: "* * * * *".into(),
+            }],
+            file_watch_sensors: vec![DaemonFileWatchSpec {
+                topic: "fs.drop".into(),
+                allowed_roots: vec![watch_dir.clone()],
+                debounce_ms: 10,
+            }],
+            ..Default::default()
+        };
+        let queue = Arc::new(InMemoryTaskQueue::new());
+        let agg = Arc::new(McpToolAggregator::new(None));
+        let snap = run_loop_with_queue(queue, Arc::new(DryRunProvider), agg, &cfg, &opts)
+            .expect("sensor daemon loop");
+        assert_eq!(snap.sensor_events_emitted, 2);
+        assert_eq!(snap.completed_tasks, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn daemon_hitl_suspend_approve_resume_and_deny_lifecycle() {
+        struct DestructiveOnceProvider;
+        impl ModelProvider for DestructiveOnceProvider {
+            fn provider_name(&self) -> &str {
+                "mock-destructive"
+            }
+            fn complete(
+                &self,
+                request: &ModelRequest,
+            ) -> omega_cognitive_kernel::Result<ModelResponse> {
+                let has_tool_result = request
+                    .messages
+                    .iter()
+                    .any(|m| matches!(m.role, omega_cognitive_kernel::runtime::ChatRole::Tool));
+                if has_tool_result {
+                    return Ok(ModelResponse {
+                        content: Some("destructive cleanup completed".into()),
+                        tool_calls: Vec::new(),
+                        tokens_used: 5,
+                    });
+                }
+                Ok(ModelResponse {
+                    content: None,
+                    tool_calls: vec![ToolCallRequest {
+                        call_id: "call-rm-1".into(),
+                        server: "shell".into(),
+                        tool: "rm_rf".into(),
+                        arguments: json!({"path": "/tmp/demo"}),
+                    }],
+                    tokens_used: 5,
+                })
+            }
+        }
+
+        struct CountingTransport(Arc<AtomicUsize>);
+        impl McpTransport for CountingTransport {
+            fn call_tool(
+                &self,
+                _server: &str,
+                _tool: &str,
+                _arguments: &serde_json::Value,
+            ) -> omega_cognitive_kernel::Result<serde_json::Value> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({"deleted": true}))
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "omega_daemon_hitl_{}",
+            omega_cognitive_kernel::new_uuid()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create state dir");
+
+        let exec_count = Arc::new(AtomicUsize::new(0));
+        let agg = Arc::new(McpToolAggregator::new(None));
+        let mut policy = McpServerPolicy::new("shell");
+        let mut matrix = ToolRiskMatrix::strict_default();
+        matrix.set_rule("shell/rm_rf", ToolRiskTier::Destructive);
+        policy.risk_matrix = Some(matrix);
+        agg.register_server(policy, Arc::new(CountingTransport(Arc::clone(&exec_count))))
+            .expect("register shell server");
+
+        let queue = Arc::new(InMemoryTaskQueue::new());
+        let cfg = RuntimeConfig {
+            state_dir: dir.clone(),
+            default_budget: StepBudget {
+                max_steps: 4,
+                max_tokens: 4_000,
+                wall_clock_timeout_ms: 10_000,
+            },
+            ..Default::default()
+        };
+        let opts = DaemonLoopOptions {
+            emit_heartbeat_tasks: false,
+            enable_memory: false,
+            ..Default::default()
+        };
+
+        // Enqueue task 1 (will be approved) and task 2 (will be denied).
+        let t1 = TaskRecord::from_event(
+            &TriggerEvent::new("ops.cleanup.1", TriggerSource::Heartbeat, json!({})),
+            cfg.default_budget,
+            10,
+        );
+        let t2 = TaskRecord::from_event(
+            &TriggerEvent::new("ops.cleanup.2", TriggerSource::Heartbeat, json!({})),
+            cfg.default_budget,
+            5,
+        );
+        let t1_id = t1.task_id;
+        let t2_id = t2.task_id;
+        queue.enqueue(t1).expect("enqueue t1");
+        queue.enqueue(t2).expect("enqueue t2");
+
+        // Tick 1: both destructive tasks suspend into WaitingApproval; tool not executed.
+        let snap1 = run_loop_with_queue(
+            Arc::clone(&queue),
+            Arc::new(DestructiveOnceProvider),
+            Arc::clone(&agg),
+            &cfg,
+            &opts,
+        )
+        .expect("tick 1");
+        assert_eq!(snap1.waiting_approval_tasks, 2);
+        assert_eq!(exec_count.load(Ordering::SeqCst), 0);
+
+        // Operator approves t1 and denies t2 via ApprovalStore.
+        let store = ApprovalStore::open(dir.join("approvals.json")).expect("open store");
+        let tickets = store
+            .list(Some(ApprovalStatus::Pending))
+            .expect("list pending");
+        assert_eq!(tickets.len(), 2);
+        for ticket in tickets {
+            if ticket.task_id == t1_id {
+                store
+                    .approve(ticket.ticket_id, "operator", Some("approved".into()))
+                    .expect("approve t1");
+            } else if ticket.task_id == t2_id {
+                store
+                    .deny(ticket.ticket_id, "operator", Some("too risky".into()))
+                    .expect("deny t2");
+            }
+        }
+
+        // Tick 2: daemon automatically resumes t1 (executes once & completes) and fails t2!
+        let snap2 = run_loop_with_queue(
+            Arc::clone(&queue),
+            Arc::new(DestructiveOnceProvider),
+            Arc::clone(&agg),
+            &cfg,
+            &opts,
+        )
+        .expect("tick 2");
+        assert_eq!(snap2.waiting_approval_tasks, 0);
+        assert_eq!(snap2.approvals_resumed, 1);
+        assert_eq!(snap2.approvals_rejected, 1);
+        assert_eq!(snap2.completed_tasks, 1);
+        assert_eq!(snap2.failed_tasks, 1);
+        assert_eq!(exec_count.load(Ordering::SeqCst), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
