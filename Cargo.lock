@@ -2597,7 +2597,7 @@ dependencies = [
 
 [[package]]
 name = "omega-cognitive-kernel"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
