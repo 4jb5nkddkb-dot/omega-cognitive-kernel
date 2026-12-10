@@ -148,23 +148,23 @@ pub use persist::{KernelSnapshot, CURRENT_SCHEMA_VERSION, DEFAULT_STATE_PATH};
 pub use runtime::StdioMcpTransport;
 #[cfg(feature = "std")]
 pub use runtime::{
-    BudgetUsage, BudgetVerdict, BudgetViolation, ChatMessage, ChatRole, CheckpointHook,
-    ConsolidationReport, CronSchedule, CronSensor, FileWatchConfig, FileWatchSensor,
-    InMemoryCheckpointHook, InMemoryTaskQueue, InMemoryVectorIndex, MarkdownMemoryStore,
-    McpServerPolicy, McpServerTransport, McpToolAggregator, McpTransport, MemoryEntry, MemoryHit,
-    MemoryProvider, MemoryQuery, ModelProvider, ModelRequest, ModelResponse,
-    OpenAiCompatibleConfig, RiskDecision, RuntimeConfig, StepBudget, TaskExecutionReport,
-    TaskQueue, TaskRecord, TaskRunner, TaskStatus, ToolAuditRecord, ToolCallRequest,
-    ToolCheckpointRecord, ToolRiskMatrix, ToolRiskTier, ToolSpec, TraceLog, TraceSpanEntry,
-    TraceStage, TraceTimeline, TriggerEvent, TriggerSource, VectorIndex, WebhookConfig,
-    WebhookOutcome, WebhookSensor,
+    ApprovalNotifier, ApprovalStatus, ApprovalStore, ApprovalTicket, BudgetUsage, BudgetVerdict,
+    BudgetViolation, ChatMessage, ChatRole, CheckpointHook, ConsolidationReport, CronSchedule,
+    CronSensor, FileWatchConfig, FileWatchSensor, InMemoryCheckpointHook, InMemoryTaskQueue,
+    InMemoryVectorIndex, MarkdownMemoryStore, McpServerPolicy, McpServerTransport,
+    McpToolAggregator, McpTransport, MemoryEntry, MemoryHit, MemoryProvider, MemoryQuery,
+    ModelProvider, ModelRequest, ModelResponse, OpenAiCompatibleConfig, RiskDecision,
+    RuntimeConfig, StepBudget, TaskExecutionReport, TaskQueue, TaskRecord, TaskRunner, TaskStatus,
+    ToolAuditRecord, ToolCallRequest, ToolCheckpointRecord, ToolRiskMatrix, ToolRiskTier, ToolSpec,
+    TraceLog, TraceSpanEntry, TraceStage, TraceTimeline, TriggerEvent, TriggerSource, VectorIndex,
+    WebhookConfig, WebhookOutcome, WebhookSensor,
 };
 #[cfg(any(feature = "runtime", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "runtime", feature = "async"))))]
 pub use runtime::{EventBus, EventSubscription};
 #[cfg(all(feature = "std", feature = "ureq"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "ureq"))))]
-pub use runtime::{HttpMcpTransport, OpenAiCompatibleProvider};
+pub use runtime::{HttpApprovalNotifier, HttpMcpTransport, OpenAiCompatibleProvider};
 #[cfg(feature = "sqlite")]
 #[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
 pub use runtime::{SqliteMemoryStore, SqliteTaskQueue};

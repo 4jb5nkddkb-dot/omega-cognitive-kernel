@@ -526,6 +526,61 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: RuntimeAction,
     },
+    /// Manage Human-in-the-Loop (HITL) approval tickets for destructive runtime tool calls.
+    Approvals {
+        #[command(subcommand)]
+        action: ApprovalsAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum ApprovalsAction {
+    /// List HITL approval tickets (automatically sweeps expired TTL tickets first).
+    List {
+        /// Runtime state directory containing `approvals.json`.
+        #[arg(long, default_value = ".omega-runtime")]
+        state_dir: PathBuf,
+        /// Optional status filter: `pending`, `approved`, `denied`, or `expired`.
+        #[arg(long)]
+        status: Option<String>,
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Approve a pending HITL approval ticket so the suspended task can resume.
+    Approve {
+        /// Approval ticket UUID.
+        id: String,
+        /// Runtime state directory containing `approvals.json`.
+        #[arg(long, default_value = ".omega-runtime")]
+        state_dir: PathBuf,
+        /// Operator identity recorded in the approval audit log.
+        #[arg(long, default_value = "operator")]
+        actor: String,
+        /// Optional review note.
+        #[arg(long)]
+        note: Option<String>,
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Deny a pending HITL approval ticket and record the decision in the audit log.
+    Deny {
+        /// Approval ticket UUID.
+        id: String,
+        /// Runtime state directory containing `approvals.json`.
+        #[arg(long, default_value = ".omega-runtime")]
+        state_dir: PathBuf,
+        /// Operator identity recorded in the approval audit log.
+        #[arg(long, default_value = "operator")]
+        actor: String,
+        /// Optional denial reason.
+        #[arg(long)]
+        note: Option<String>,
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

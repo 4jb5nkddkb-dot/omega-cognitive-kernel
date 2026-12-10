@@ -2,10 +2,12 @@
 //! and [`McpToolAggregator`] under hard [`StepBudget`] guardrails.
 
 use crate::error::Result;
+use crate::runtime::approvals::{ApprovalStore, DEFAULT_APPROVAL_TTL_SECS};
 use crate::runtime::mcp_client::McpToolAggregator;
 use crate::runtime::memory_store::{MemoryEntry, MemoryProvider, MemoryQuery};
 use crate::runtime::provider::{ChatMessage, ModelProvider, ModelRequest, ToolSpec};
 use crate::runtime::queue::TaskQueue;
+use crate::runtime::risk::ToolRiskTier;
 use crate::runtime::trace::{TraceLog, TraceStage};
 use crate::runtime::types::{BudgetUsage, BudgetVerdict, TaskRecord, TaskStatus};
 use std::sync::Arc;
@@ -40,6 +42,8 @@ pub struct TaskRunner<Q, P> {
     available_tools: Vec<ToolSpec>,
     trace_log: Option<Arc<TraceLog>>,
     memory_provider: Option<Arc<dyn MemoryProvider>>,
+    approval_store: Option<Arc<ApprovalStore>>,
+    approval_ttl_secs: u64,
 }
 
 impl<Q, P> TaskRunner<Q, P>
@@ -63,7 +67,35 @@ where
             available_tools,
             trace_log: None,
             memory_provider: None,
+            approval_store: None,
+            approval_ttl_secs: DEFAULT_APPROVAL_TTL_SECS,
         }
+    }
+
+    /// Attach a persistent HITL [`ApprovalStore`] so `destructive` tool calls suspend into
+    /// [`TaskStatus::WaitingApproval`] with a TTL ticket instead of failing immediately.
+    pub fn with_approval_store(mut self, approval_store: Arc<ApprovalStore>) -> Self {
+        self.approval_store = Some(approval_store);
+        self
+    }
+
+    /// Configure the TTL (in seconds) assigned to newly created HITL approval tickets.
+    pub fn with_approval_ttl_secs(mut self, ttl_secs: u64) -> Self {
+        self.approval_ttl_secs = ttl_secs.max(1);
+        self
+    }
+
+    /// Resume a task previously suspended in [`TaskStatus::WaitingApproval`] after its
+    /// approval ticket has been approved by an operator.
+    pub fn resume_waiting_task(&self, task_id: uuid::Uuid) -> Result<Option<TaskExecutionReport>> {
+        let Some(task) = self.queue.get(task_id)? else {
+            return Ok(None);
+        };
+        if task.status != TaskStatus::WaitingApproval {
+            return Ok(None);
+        }
+        let report = self.execute_claimed(task)?;
+        Ok(Some(report))
     }
 
     /// Attach a durable [`TraceLog`] to record `Trigger -> Memory -> Plan -> Tool -> Outcome` spans.
@@ -331,14 +363,70 @@ where
             }
 
             for call in response.tool_calls {
+                let mut approved_ticket_id = None;
+                if let Some(approvals) = &self.approval_store {
+                    if self
+                        .aggregator
+                        .classify_tool(&call.server, &call.tool)
+                        .unwrap_or(ToolRiskTier::ReadOnly)
+                        == ToolRiskTier::Destructive
+                    {
+                        if let Some(ticket) = approvals.consume_approved_for_call(
+                            task.task_id,
+                            &call.server,
+                            &call.tool,
+                        )? {
+                            approved_ticket_id = Some(ticket.ticket_id);
+                        } else {
+                            let ticket = approvals.create_ticket(
+                                task.trace_id,
+                                task.task_id,
+                                call.server.clone(),
+                                call.tool.clone(),
+                                call.arguments.clone(),
+                                format!(
+                                    "approval_required: destructive tool '{}/{}'",
+                                    call.server, call.tool
+                                ),
+                                self.approval_ttl_secs,
+                            )?;
+                            let reason = format!("waiting_approval:{}", ticket.ticket_id);
+                            self.emit_span(
+                                &task,
+                                TraceStage::Outcome,
+                                "waiting_approval",
+                                reason.clone(),
+                                usage.elapsed_ms,
+                                false,
+                            );
+                            self.queue.update_status(
+                                task.task_id,
+                                TaskStatus::WaitingApproval,
+                                usage,
+                                Some(reason.clone()),
+                            )?;
+                            return Ok(TaskExecutionReport {
+                                task_id: task.task_id,
+                                trace_id: task.trace_id,
+                                final_status: TaskStatus::WaitingApproval,
+                                final_output: None,
+                                usage,
+                                tool_calls_executed,
+                                error: Some(reason),
+                            });
+                        }
+                    }
+                }
+
                 tool_calls_executed += 1;
                 let tool_start = Instant::now();
-                let (tool_output, ok) = match self.aggregator.invoke(
+                let (tool_output, ok) = match self.aggregator.invoke_with_approval(
                     task.trace_id,
                     task.task_id,
                     &call.server,
                     &call.tool,
                     &call.arguments,
+                    approved_ticket_id,
                 ) {
                     Ok(value) => (value.to_string(), true),
                     Err(error) => (format!("{{\"error\": {:?}}}", error.to_string()), false),
@@ -552,6 +640,75 @@ mod tests {
             vec!["trigger", "memory", "plan", "tool", "plan", "outcome"]
         );
         assert!(timeline.all_ok);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn runner_suspends_destructive_tool_for_hitl_and_resumes_after_approve() {
+        use crate::new_uuid;
+        use crate::runtime::approvals::ApprovalStatus;
+        use crate::runtime::risk::ToolRiskMatrix;
+
+        let base = std::env::temp_dir().join(format!("omega_runner_hitl_{}", new_uuid()));
+        let _ = std::fs::remove_dir_all(&base);
+        let approvals = Arc::new(ApprovalStore::open(base.join("approvals.json")).expect("store"));
+
+        let queue = Arc::new(InMemoryTaskQueue::new());
+        let event = TriggerEvent::new(
+            "ops.cleanup",
+            TriggerSource::Manual {
+                actor: "admin".into(),
+            },
+            json!({"target": "old_branch"}),
+        );
+        let task = TaskRecord::from_event(&event, StepBudget::default(), 5);
+        queue.enqueue(task.clone()).expect("enqueue");
+
+        // Strict risk matrix: `summarize` is undeclared -> defaults to Destructive
+        let agg = Arc::new(McpToolAggregator::new(None));
+        let policy =
+            McpServerPolicy::new("notes").with_risk_matrix(ToolRiskMatrix::strict_default());
+        agg.register_server(policy, Arc::new(EchoMcp))
+            .expect("register");
+
+        let provider = Arc::new(ScriptedProvider {
+            step: AtomicUsize::new(0),
+            loop_forever: false,
+        });
+        let runner = TaskRunner::new(
+            Arc::clone(&queue),
+            Arc::clone(&provider),
+            agg,
+            "You are Omega Runtime.",
+            Vec::new(),
+        )
+        .with_approval_store(Arc::clone(&approvals));
+
+        // 1. First run suspends into WaitingApproval without executing the destructive tool
+        let first = runner.run_next().expect("run 1").expect("task ran");
+        assert_eq!(first.final_status, TaskStatus::WaitingApproval);
+        assert_eq!(first.tool_calls_executed, 0);
+
+        let pending = approvals
+            .list(Some(ApprovalStatus::Pending))
+            .expect("list pending");
+        assert_eq!(pending.len(), 1);
+        let ticket_id = pending[0].ticket_id;
+
+        // 2. Operator approves the ticket and resumes the waiting task
+        approvals
+            .approve(ticket_id, "operator", Some("approved for test".into()))
+            .expect("approve");
+        // Reset scripted provider step so resumed run issues the same tool call then finishes
+        provider.step.store(0, Ordering::SeqCst);
+
+        let resumed = runner
+            .resume_waiting_task(task.task_id)
+            .expect("resume")
+            .expect("task resumed");
+        assert_eq!(resumed.final_status, TaskStatus::Completed);
+        assert_eq!(resumed.tool_calls_executed, 1);
 
         let _ = std::fs::remove_dir_all(&base);
     }
