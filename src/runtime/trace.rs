@@ -157,11 +157,48 @@ impl TraceLog {
     }
 
     /// List up to `limit` most recent causal trace timelines from the audit log.
+    ///
+    /// For logs larger than 4 MiB, reads only the trailing 4 MiB window so long-running
+    /// daemons and dashboards remain bounded in memory and latency.
     pub fn list_timelines(&self, limit: usize) -> Result<Vec<TraceTimeline>> {
-        let records = AuditLog {
-            path: self.path.clone(),
+        const MAX_TRACE_TAIL_BYTES: u64 = 4 * 1024 * 1024;
+        if !self.path.exists() {
+            return Ok(Vec::new());
         }
-        .read_all()?;
+        let meta = std::fs::metadata(&self.path)
+            .map_err(|e| crate::OmegaError::Persist(format!("stat trace log: {e}")))?;
+        if meta.len() <= MAX_TRACE_TAIL_BYTES {
+            let records = AuditLog {
+                path: self.path.clone(),
+            }
+            .read_all()?;
+            return Ok(extract_timelines_from_records(&records, limit));
+        }
+
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = std::fs::File::open(&self.path)
+            .map_err(|e| crate::OmegaError::Persist(format!("open trace log: {e}")))?;
+        let start = meta.len().saturating_sub(MAX_TRACE_TAIL_BYTES);
+        file.seek(SeekFrom::Start(start))
+            .map_err(|e| crate::OmegaError::Persist(format!("seek trace log: {e}")))?;
+        let mut raw_bytes = Vec::new();
+        file.read_to_end(&mut raw_bytes)
+            .map_err(|e| crate::OmegaError::Persist(format!("read trace log tail: {e}")))?;
+        let slice_bytes = match raw_bytes.iter().position(|&b| b == b'\n') {
+            Some(idx) if start > 0 => &raw_bytes[idx + 1..],
+            _ => raw_bytes.as_slice(),
+        };
+        let slice = String::from_utf8_lossy(slice_bytes);
+        let mut records = Vec::new();
+        for line in slice.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(rec) = serde_json::from_str::<AuditRecord>(trimmed) {
+                records.push(rec);
+            }
+        }
         Ok(extract_timelines_from_records(&records, limit))
     }
 }
@@ -313,6 +350,44 @@ mod tests {
 
         let all = log.list_timelines(10).expect("list");
         assert_eq!(all.len(), 1);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn trace_log_list_timelines_reads_tail_for_large_files() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("omega_trace_tail_{}.jsonl", new_uuid()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut f = std::fs::File::create(&path).expect("create large trace");
+            // Write > 4 MiB of padding lines so tail-seek path triggers.
+            let pad_line =
+                "{\"ts\":\"2026-01-01T00:00:00Z\",\"event\":{\"type\":\"note\",\"msg\":\""
+                    .to_string()
+                    + &"x".repeat(1000)
+                    + "\"}}\n";
+            for _ in 0..4300 {
+                f.write_all(pad_line.as_bytes()).expect("write pad");
+            }
+        }
+        let log = TraceLog::new(&path);
+        let trace_id = new_uuid();
+        let task_id = new_uuid();
+        log.record_span(
+            trace_id,
+            task_id,
+            TraceStage::Outcome,
+            "completed",
+            "tail-verified",
+            12,
+            true,
+        )
+        .expect("record tail span");
+
+        let timelines = log.list_timelines(10).expect("list tail timelines");
+        assert_eq!(timelines.len(), 1);
+        assert_eq!(timelines[0].trace_id, trace_id);
 
         let _ = std::fs::remove_file(&path);
     }

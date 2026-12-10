@@ -207,11 +207,17 @@ impl McpTransport for HttpMcpTransport {
                 self.url
             ))
         })?;
-        let raw_text = resp.body_mut().read_to_string().map_err(|error| {
-            OmegaError::Other(anyhow::anyhow!(
-                "failed to read MCP HTTP JSON-RPC response body: {error}"
-            ))
-        })?;
+        const MAX_MCP_HTTP_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+        let raw_text = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_MCP_HTTP_RESPONSE_BYTES)
+            .read_to_string()
+            .map_err(|error| {
+                OmegaError::Other(anyhow::anyhow!(
+                    "failed to read MCP HTTP JSON-RPC response body: {error}"
+                ))
+            })?;
         let body: Value = serde_json::from_str(&raw_text).map_err(|error| {
             OmegaError::Other(anyhow::anyhow!(
                 "failed to decode MCP HTTP JSON-RPC response: {error}"
@@ -248,10 +254,22 @@ impl StdioMcpTransport {
 #[cfg(any(unix, windows))]
 impl McpTransport for StdioMcpTransport {
     fn call_tool(&self, _server: &str, tool: &str, arguments: &Value) -> Result<Value> {
-        use std::io::{BufRead, BufReader};
-        use std::process::{Command, Stdio};
+        use std::io::{BufRead, BufReader, Read};
+        use std::process::{Child, Command, Stdio};
 
-        let mut child = Command::new(&self.command)
+        const MAX_STDIO_MCP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+
+        struct ChildGuard(Option<Child>);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                if let Some(mut child) = self.0.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+
+        let spawned = Command::new(&self.command)
             .args(&self.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -263,6 +281,11 @@ impl McpTransport for StdioMcpTransport {
                     self.command
                 ))
             })?;
+        let mut guard = ChildGuard(Some(spawned));
+        let child = guard
+            .0
+            .as_mut()
+            .ok_or_else(|| OmegaError::Other(anyhow::anyhow!("missing spawned child")))?;
 
         let request = json!({
             "jsonrpc": "2.0",
@@ -283,17 +306,26 @@ impl McpTransport for StdioMcpTransport {
             stdin.flush().map_err(|error| {
                 OmegaError::Other(anyhow::anyhow!("flush stdio MCP request: {error}"))
             })?;
+            // Explicitly drop stdin so EOF-sensitive stdio servers flush and exit cleanly.
+            drop(stdin);
         }
 
         let stdout = child.stdout.take().ok_or_else(|| {
             OmegaError::Other(anyhow::anyhow!("stdio MCP server missing stdout pipe"))
         })?;
-        let mut reader = BufReader::new(stdout);
+        let mut reader = BufReader::new(stdout.take((MAX_STDIO_MCP_RESPONSE_BYTES + 1) as u64));
         let mut response_line = String::new();
         reader.read_line(&mut response_line).map_err(|error| {
             OmegaError::Other(anyhow::anyhow!("read stdio MCP response: {error}"))
         })?;
-        let _ = child.wait();
+        if response_line.len() > MAX_STDIO_MCP_RESPONSE_BYTES {
+            return Err(OmegaError::Other(anyhow::anyhow!(
+                "stdio MCP response exceeded {MAX_STDIO_MCP_RESPONSE_BYTES} byte safety limit"
+            )));
+        }
+        if let Some(mut child) = guard.0.take() {
+            let _ = child.wait();
+        }
 
         let body: Value = serde_json::from_str(response_line.trim()).map_err(|error| {
             OmegaError::Other(anyhow::anyhow!(
@@ -831,5 +863,22 @@ mod tests {
             .invoke(trace_id, task_id, "docs", "drop_workspace", &json!({}))
             .expect_err("undeclared tool must default to destructive");
         assert!(err.to_string().contains("approval_required"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdio_transport_rejects_oversized_response_and_reaps_child() {
+        // Spawn a shell that ignores stdin and emits > 2 MiB of stdout.
+        let transport = StdioMcpTransport::new(
+            "sh",
+            vec![
+                "-c".into(),
+                "head -c 2200000 /dev/zero | tr '\\0' 'a'; printf '\\n'".into(),
+            ],
+        );
+        let err = transport
+            .call_tool("srv", "big", &json!({}))
+            .expect_err("oversized stdio MCP response must fail");
+        assert!(err.to_string().contains("byte safety limit"));
     }
 }
