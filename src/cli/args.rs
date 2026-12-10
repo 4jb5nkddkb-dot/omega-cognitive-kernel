@@ -485,6 +485,57 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: McpPolicyAction,
     },
+    /// Run the autonomous Omega Agent Runtime daemon loop (event-driven heartbeat, task queue, MCP aggregator).
+    Daemon {
+        /// Optional TOML or JSON daemon configuration file.
+        #[arg(long)]
+        daemon_config: Option<PathBuf>,
+        /// Directory storing runtime status, SQLite task queue, and fsync MCP audit log.
+        #[arg(long, default_value = ".omega-runtime")]
+        state_dir: PathBuf,
+        /// Heartbeat wake-up interval in seconds.
+        #[arg(long, default_value_t = 30)]
+        heartbeat_secs: u64,
+        /// Hard maximum reasoning steps per task before circuit-breaking.
+        #[arg(long, default_value_t = omega_cognitive_kernel::runtime::DEFAULT_MAX_STEPS)]
+        max_steps: u32,
+        /// Hard maximum token budget per task before circuit-breaking.
+        #[arg(long, default_value_t = omega_cognitive_kernel::runtime::DEFAULT_MAX_TOKENS)]
+        max_tokens: u64,
+        /// Hard wall-clock timeout in milliseconds per task before circuit-breaking.
+        #[arg(long, default_value_t = omega_cognitive_kernel::runtime::DEFAULT_WALL_CLOCK_TIMEOUT_MS)]
+        timeout_ms: u64,
+        /// Mark runtime state for encrypted vault protection.
+        #[arg(long)]
+        encrypt_state: bool,
+        /// Run in foreground (recommended under systemd or containers).
+        #[arg(long)]
+        foreground: bool,
+        /// Execute a single heartbeat cycle and exit cleanly.
+        #[arg(long)]
+        once: bool,
+        /// Optional maximum number of heartbeat ticks before exiting.
+        #[arg(long)]
+        max_ticks: Option<u64>,
+    },
+    /// Inspect autonomous Omega Agent Runtime status.
+    Runtime {
+        #[command(subcommand)]
+        action: RuntimeAction,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum RuntimeAction {
+    /// Display persisted runtime daemon status and task counts.
+    Status {
+        /// Runtime state directory containing `runtime_status.json`.
+        #[arg(long, default_value = ".omega-runtime")]
+        state_dir: PathBuf,
+        /// Emit machine-readable JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

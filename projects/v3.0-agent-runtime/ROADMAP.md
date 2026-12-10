@@ -28,19 +28,19 @@
 
 目标：跑通“后台常驻 + 事件队列 + 可插拔模型 + 门控下主动调用 MCP”的最小自主闭环。
 
-- [ ] **Phase 1 — `runtime` Feature 骨架、配置契约与 `EventBus`（分支：`feat/v2.2-runtime-bus`）**
+- [x] **Phase 1 — `runtime` Feature 骨架、配置契约与 `EventBus`（分支：`feat/v2.2-runtime-bus`）**
   - 在 `Cargo.toml` 新增可选 `runtime` Feature（默认不破坏 `no_std` / `wasm32` / `minimal` 构建）
   - 新增 `src/runtime/` 模块：定义 `RuntimeConfig`、`TriggerEvent`、`TaskRecord`、`StepBudget`（`max_steps`、`token_budget`、`wall_clock_timeout`）与异步 `EventBus`
   - 基于 SQLite（复用 `sqlite` Feature）实现崩溃可恢复的持久化任务队列与状态机（`Queued` / `Running` / `WaitingApproval` / `Completed` / `Failed` / `Tripped`）
   - 单元测试覆盖事件路由、预算超限熔断与进程重启恢复
 
-- [ ] **Phase 2 — 模型无关推理层与 Outbound MCP 聚合器（分支：`feat/v2.2-llm-mcp-client`）**
+- [x] **Phase 2 — 模型无关推理层与 Outbound MCP 聚合器（分支：`feat/v2.2-llm-mcp-client`）**
   - 扩展 `src/llm/` 定义 `ModelProvider` Trait，内置 OpenAI 兼容 HTTP 适配器（支持本地 Ollama / vLLM 与云端 API 热切换）
   - 新增 Outbound MCP Client 聚合器，支持在配置中注册多个下游 MCP Server（stdio / Streamable HTTP）
   - 所有 Daemon 发起的工具调用强制经过现有 `mcp-policy` 与 `AdaptiveValvePolicy` 检查，并在调用前写入 `fsync` 审计日志
   - 集成测试覆盖本地 mock LLM + mock MCP Server 端到端闭环及策略拦截场景
 
-- [ ] **Phase 3 — `omega-kernel daemon` CLI 入口与端到端冒烟（分支：`feat/v2.2-daemon-cli`）**
+- [x] **Phase 3 — `omega-kernel daemon` CLI 入口与端到端冒烟（分支：`feat/v2.2-daemon-cli`）**
   - 在 `src/cli/` 新增 `omega-kernel daemon`（`--config`、`--state-dir`、`--foreground`、`--encrypt-state`）与 `omega-kernel runtime status`
   - 补充 `docs/AGENT_RUNTIME.md` 快速上手文档与最小示例配置
   - 全套 CI 验证（`cargo fmt`、`clippy -D warnings`、`--features sqlite-bundled`、`--no-default-features`、`bindings/python`）

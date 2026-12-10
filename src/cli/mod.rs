@@ -6,3 +6,4 @@ pub mod mcp_policy;
 pub mod mcp_proxy;
 pub(crate) mod mcp_tenant;
 pub(crate) mod mcp_view;
+pub(crate) mod runtime;
