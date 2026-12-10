@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use super::mcp_policy::PolicyStore;
 use super::mcp_tenant::{query_audit_file, AuditQuery};
+use omega_cognitive_kernel::audit::AuditLog;
+use omega_cognitive_kernel::runtime::trace::{extract_timelines_from_records, TraceTimeline};
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct ServerStats {
@@ -80,6 +82,7 @@ pub(crate) struct UnifiedSummary {
     pub(crate) guard_scopes: Vec<GuardScopeSummary>,
     pub(crate) valve_events: Vec<RecentCallEntry>,
     pub(crate) recent_calls: Vec<RecentCallEntry>,
+    pub(crate) runtime_traces: Vec<TraceTimeline>,
 }
 
 fn collect_audit_files(audit_logs: &[PathBuf], audit_dir: Option<&Path>) -> Result<Vec<PathBuf>> {
@@ -196,11 +199,58 @@ pub(crate) fn build_unified_summary(
     build_unified_summary_with_state(audit_logs, audit_dir, policy_dir, None, recent_limit)
 }
 
+fn collect_runtime_traces(
+    trace_log: Option<&Path>,
+    state_dir: Option<&Path>,
+    limit: usize,
+) -> Result<Vec<TraceTimeline>> {
+    let candidate = match trace_log {
+        Some(path) => Some(path.to_path_buf()),
+        None => state_dir
+            .map(|dir| dir.join("runtime-trace.jsonl"))
+            .filter(|path| path.exists()),
+    };
+    let Some(path) = candidate else {
+        return Ok(Vec::new());
+    };
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let records = AuditLog { path: path.clone() }
+        .read_all()
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "failed to read runtime trace log {}: {error}",
+                path.display()
+            )
+        })?;
+    Ok(extract_timelines_from_records(&records, limit.max(1)))
+}
+
+#[allow(dead_code)]
 pub(crate) fn build_unified_summary_with_state(
     audit_logs: &[PathBuf],
     audit_dir: Option<&Path>,
     policy_dir: Option<&Path>,
     state_dir: Option<&Path>,
+    recent_limit: usize,
+) -> Result<UnifiedSummary> {
+    build_unified_summary_with_traces(
+        audit_logs,
+        audit_dir,
+        policy_dir,
+        state_dir,
+        None,
+        recent_limit,
+    )
+}
+
+pub(crate) fn build_unified_summary_with_traces(
+    audit_logs: &[PathBuf],
+    audit_dir: Option<&Path>,
+    policy_dir: Option<&Path>,
+    state_dir: Option<&Path>,
+    trace_log: Option<&Path>,
     recent_limit: usize,
 ) -> Result<UnifiedSummary> {
     let files = collect_audit_files(audit_logs, audit_dir)?;
@@ -309,6 +359,7 @@ pub(crate) fn build_unified_summary_with_state(
         .sort_by_key(|a| std::cmp::Reverse(a.ts_ms));
     summary.valve_events.truncate(recent_limit.max(1));
     summary.recent_calls = all_calls;
+    summary.runtime_traces = collect_runtime_traces(trace_log, state_dir, recent_limit)?;
     Ok(summary)
 }
 
@@ -369,6 +420,34 @@ pub(crate) fn render_summary_html(summary: &UnifiedSummary) -> String {
         call_rows.push_str("<tr><td colspan=\"7\">No tool calls recorded.</td></tr>\n");
     }
 
+    let mut trace_rows = String::new();
+    for t in &summary.runtime_traces {
+        let chain = t
+            .spans
+            .iter()
+            .map(|s| format!("{}:{}", s.stage.to_ascii_uppercase(), s.label))
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        let status_label = if t.all_ok { "OK" } else { "ERROR" };
+        let trace_id_str = t.trace_id.to_string();
+        let short_trace: String = trace_id_str.chars().take(8).collect();
+        let short_task: String = t.task_id.to_string().chars().take(8).collect();
+        trace_rows.push_str(&format!(
+            "<tr><td><a href=\"/api/v1/traces/{}\"><code>{}</code></a></td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td><code>{}</code></td></tr>\n",
+            html_escape(&trace_id_str),
+            html_escape(&short_trace),
+            html_escape(&short_task),
+            html_escape(&chain),
+            t.total_duration_ms,
+            status_label
+        ));
+    }
+    if trace_rows.is_empty() {
+        trace_rows.push_str(
+            "<tr><td colspan=\"5\">No autonomous runtime traces recorded yet.</td></tr>\n",
+        );
+    }
+
     format!(
         r#"<!DOCTYPE html>
 <html lang="en">
@@ -411,6 +490,11 @@ pub(crate) fn render_summary_html(summary: &UnifiedSummary) -> String {
     <thead><tr><th>Policy</th><th>Active Version</th><th>SHA-256 Prefix</th></tr></thead>
     <tbody>{}</tbody>
   </table>
+  <h2>Autonomous Runtime Traces (Trigger -&gt; Memory -&gt; Plan -&gt; Tool -&gt; Outcome)</h2>
+  <table>
+    <thead><tr><th>Trace ID</th><th>Task ID</th><th>Causal Chain</th><th>Duration (ms)</th><th>Status</th></tr></thead>
+    <tbody>{}</tbody>
+  </table>
   <h2>Recent Tool Calls &amp; Policy Hits</h2>
   <table>
     <thead><tr><th>Timestamp (ms)</th><th>Server</th><th>Tenant</th><th>Caller</th><th>Tool</th><th>Decision</th><th>Reason</th></tr></thead>
@@ -427,6 +511,7 @@ pub(crate) fn render_summary_html(summary: &UnifiedSummary) -> String {
         summary.quota_exceeded_calls + summary.auth_denied_calls,
         server_rows,
         policy_rows,
+        trace_rows,
         call_rows
     )
 }
@@ -465,12 +550,33 @@ pub(crate) fn serve_read_only_http(
     )
 }
 
+#[allow(dead_code)]
 pub(crate) fn serve_read_only_http_with_state(
     listen_addr: &str,
     audit_logs: &[PathBuf],
     audit_dir: Option<&Path>,
     policy_dir: Option<&Path>,
     state_dir: Option<&Path>,
+    recent_limit: usize,
+) -> Result<()> {
+    serve_read_only_http_with_traces(
+        listen_addr,
+        audit_logs,
+        audit_dir,
+        policy_dir,
+        state_dir,
+        None,
+        recent_limit,
+    )
+}
+
+pub(crate) fn serve_read_only_http_with_traces(
+    listen_addr: &str,
+    audit_logs: &[PathBuf],
+    audit_dir: Option<&Path>,
+    policy_dir: Option<&Path>,
+    state_dir: Option<&Path>,
+    trace_log: Option<&Path>,
     recent_limit: usize,
 ) -> Result<()> {
     let listener = TcpListener::bind(listen_addr)
@@ -507,11 +613,12 @@ pub(crate) fn serve_read_only_http_with_state(
             continue;
         }
 
-        let summary = build_unified_summary_with_state(
+        let summary = build_unified_summary_with_traces(
             audit_logs,
             audit_dir,
             policy_dir,
             state_dir,
+            trace_log,
             recent_limit,
         )?;
         match path {
@@ -526,6 +633,46 @@ pub(crate) fn serve_read_only_http_with_state(
                     body,
                     "",
                 );
+            }
+            "/api/v1/traces" => {
+                let json_body = serde_json::to_string_pretty(&summary.runtime_traces)?;
+                let body = if method == "HEAD" { "" } else { &json_body };
+                write_http(
+                    stream,
+                    200,
+                    "OK",
+                    "application/json; charset=utf-8",
+                    body,
+                    "",
+                );
+            }
+            p if p.starts_with("/api/v1/traces/") => {
+                let target_id = p.trim_start_matches("/api/v1/traces/");
+                if let Some(found) = summary
+                    .runtime_traces
+                    .iter()
+                    .find(|t| t.trace_id.to_string().eq_ignore_ascii_case(target_id))
+                {
+                    let json_body = serde_json::to_string_pretty(found)?;
+                    let body = if method == "HEAD" { "" } else { &json_body };
+                    write_http(
+                        stream,
+                        200,
+                        "OK",
+                        "application/json; charset=utf-8",
+                        body,
+                        "",
+                    );
+                } else {
+                    write_http(
+                        stream,
+                        404,
+                        "Not Found",
+                        "application/json",
+                        r#"{"error":"trace not found"}"#,
+                        "",
+                    );
+                }
             }
             "/" | "/index.html" => {
                 let html = render_summary_html(&summary);
@@ -604,6 +751,83 @@ mod tests {
         assert!(html.contains("Omega Gatekeeper — Unified Control Plane"));
         assert!(html.contains("delete_repository"));
         assert!(!html.contains("<form"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unified_summary_includes_runtime_trace_timelines_and_renders_html() {
+        use omega_cognitive_kernel::new_uuid;
+        use omega_cognitive_kernel::runtime::trace::{TraceLog, TraceStage};
+
+        let dir = std::env::temp_dir().join(format!("omega-view-trace-test-{}", new_uuid()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let trace_file = dir.join("runtime-trace.jsonl");
+        let log = TraceLog::new(&trace_file);
+        let trace_id = new_uuid();
+        let task_id = new_uuid();
+
+        log.record_span(
+            trace_id,
+            task_id,
+            TraceStage::Trigger,
+            "webhook.alert",
+            "disk>90%",
+            0,
+            true,
+        )
+        .expect("trigger");
+        log.record_span(
+            trace_id,
+            task_id,
+            TraceStage::Memory,
+            "recall",
+            "recalled 1 entry",
+            2,
+            true,
+        )
+        .expect("memory");
+        log.record_span(
+            trace_id,
+            task_id,
+            TraceStage::Plan,
+            "ollama",
+            "step=1",
+            30,
+            true,
+        )
+        .expect("plan");
+        log.record_span(
+            trace_id,
+            task_id,
+            TraceStage::Tool,
+            "ops/df_check",
+            "ok",
+            10,
+            true,
+        )
+        .expect("tool");
+        log.record_span(
+            trace_id,
+            task_id,
+            TraceStage::Outcome,
+            "completed",
+            "cleaned tmp",
+            42,
+            true,
+        )
+        .expect("outcome");
+
+        let summary = build_unified_summary_with_traces(&[], None, None, Some(&dir), None, 20)
+            .expect("summary with auto-discovered trace");
+        assert_eq!(summary.runtime_traces.len(), 1);
+        assert_eq!(summary.runtime_traces[0].trace_id, trace_id);
+        assert_eq!(summary.runtime_traces[0].spans.len(), 5);
+
+        let html = render_summary_html(&summary);
+        assert!(html.contains("Autonomous Runtime Traces"));
+        assert!(html.contains("TRIGGER:webhook.alert -&gt; MEMORY:recall -&gt; PLAN:ollama -&gt; TOOL:ops/df_check -&gt; OUTCOME:completed"));
+        assert!(html.contains(&format!("/api/v1/traces/{trace_id}")));
 
         let _ = fs::remove_dir_all(dir);
     }

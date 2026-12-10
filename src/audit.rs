@@ -162,6 +162,23 @@ pub enum AuditEvent {
         /// Most recent external step identifier already processed.
         last_step_id: u64,
     },
+    /// A causal span emitted during an autonomous runtime task execution.
+    TraceSpan {
+        /// Causal trace identifier tying together Trigger -> Memory -> Plan -> Tool -> Outcome.
+        trace_id: Uuid,
+        /// Runtime task identifier associated with this span.
+        task_id: Uuid,
+        /// Pipeline stage (`"trigger"`, `"memory"`, `"plan"`, `"tool"`, or `"outcome"`).
+        stage: String,
+        /// Short label identifying the trigger topic, provider, tool, or terminal status.
+        label: String,
+        /// Concise summary of inputs, recalled count, decision, or outcome.
+        detail: String,
+        /// Measured duration of this span in milliseconds.
+        duration_ms: u64,
+        /// Whether this span succeeded (`true`) or errored/tripped (`false`).
+        ok: bool,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +219,8 @@ pub struct AuditSummary {
     pub l2_modulation_proposals: usize,
     /// Number of L2 modulation commits.
     pub l2_modulation_commits: usize,
+    /// Number of autonomous runtime causal trace spans.
+    pub trace_spans: usize,
     /// Timestamp of the first record, if the input was non-empty.
     pub first_ts: Option<crate::UtcTimestamp>,
     /// Timestamp of the last record, if the input was non-empty.
@@ -265,6 +284,7 @@ impl AuditSummary {
                 AuditEvent::ExternalStep { .. } => s.steps += 1,
                 AuditEvent::ExternalRollback { .. } => s.rollbacks += 1,
                 AuditEvent::ExternalStepDuplicate { .. } => {}
+                AuditEvent::TraceSpan { .. } => s.trace_spans += 1,
             }
         }
         let mut counts: Vec<_> = actions.into_iter().collect();
@@ -374,6 +394,7 @@ impl AuditLog {
                 AuditEvent::Step { goal, .. } => *goal = "[REDACTED]".into(),
                 AuditEvent::Checkpoint { label, .. } => *label = "[REDACTED]".into(),
                 AuditEvent::TaskEpisode { task, .. } => *task = "[REDACTED]".into(),
+                AuditEvent::TraceSpan { detail, .. } => *detail = "[REDACTED]".into(),
                 _ => {}
             }
         }
