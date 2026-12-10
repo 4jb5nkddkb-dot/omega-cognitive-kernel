@@ -209,6 +209,13 @@ pub(crate) fn render_top_screen(snap: &TopSnapshot) -> String {
             d.budget.max_tokens,
             d.budget.wall_clock_timeout_ms
         ));
+        out.push_str(&format!(
+            " CLOSED LOOP  inbox_consumed={}  sensor_events={}  resumed={}  rejected={}\n",
+            d.inbox_events_consumed,
+            d.sensor_events_emitted,
+            d.approvals_resumed,
+            d.approvals_rejected
+        ));
     } else {
         out.push_str(" DAEMON       OFFLINE (no runtime_status.json found)\n");
         out.push_str("------------------------------------------------------------------------\n");
@@ -315,6 +322,10 @@ mod tests {
             completed_tasks: 9,
             failed_tasks: 0,
             tripped_tasks: 1,
+            inbox_events_consumed: 2,
+            sensor_events_emitted: 3,
+            approvals_resumed: 1,
+            approvals_rejected: 0,
         };
         std::fs::write(
             dir.join("runtime_status.json"),
