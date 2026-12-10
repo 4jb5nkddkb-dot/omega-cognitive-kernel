@@ -4,7 +4,7 @@ mod cli;
 use omega_cognitive_kernel::prelude::*;
 
 use clap::Parser;
-use cli::args::{Cli, Commands, McpPolicyAction};
+use cli::args::{Cli, Commands, McpPolicyAction, RuntimeAction};
 #[cfg(feature = "sqlite")]
 use cli::helpers::sqlite_store_path;
 use cli::helpers::{
@@ -1180,6 +1180,42 @@ fn main() -> anyhow::Result<()> {
                     }
                     None => print!("{lines}"),
                 }
+            }
+        },
+        Commands::Daemon {
+            daemon_config,
+            state_dir,
+            heartbeat_secs,
+            max_steps,
+            max_tokens,
+            timeout_ms,
+            encrypt_state,
+            foreground: _,
+            once,
+            max_ticks,
+        } => {
+            let snapshot = cli::runtime::run_daemon(&cli::runtime::DaemonArgs {
+                daemon_config: daemon_config.clone(),
+                state_dir: state_dir.clone(),
+                heartbeat_secs: *heartbeat_secs,
+                max_steps: *max_steps,
+                max_tokens: *max_tokens,
+                timeout_ms: *timeout_ms,
+                encrypt_state: *encrypt_state,
+                once: *once,
+                max_ticks: *max_ticks,
+            })?;
+            println!(
+                "Omega Agent Runtime finished {} tick(s) (completed={}, tripped={}, state_dir={})",
+                snapshot.ticks_completed,
+                snapshot.completed_tasks,
+                snapshot.tripped_tasks,
+                snapshot.state_dir
+            );
+        }
+        Commands::Runtime { action } => match action {
+            RuntimeAction::Status { state_dir, json } => {
+                cli::runtime::print_runtime_status(state_dir, *json)?;
             }
         },
     }
