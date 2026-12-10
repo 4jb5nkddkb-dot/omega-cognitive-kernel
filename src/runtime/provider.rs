@@ -356,11 +356,17 @@ impl ModelProvider for OpenAiCompatibleProvider {
             ))
         })?;
 
-        let raw_text = response.body_mut().read_to_string().map_err(|error| {
-            OmegaError::Other(anyhow::anyhow!(
-                "failed to read OpenAI-compatible response body: {error}"
-            ))
-        })?;
+        const MAX_LLM_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+        let raw_text = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_LLM_RESPONSE_BYTES)
+            .read_to_string()
+            .map_err(|error| {
+                OmegaError::Other(anyhow::anyhow!(
+                    "failed to read OpenAI-compatible response body: {error}"
+                ))
+            })?;
         let raw: Value = serde_json::from_str(&raw_text).map_err(|error| {
             OmegaError::Other(anyhow::anyhow!(
                 "failed to decode OpenAI-compatible response JSON: {error}"

@@ -387,7 +387,36 @@ impl InboxConsumer {
             // File was truncated or rotated; resync from start.
             self.offset = 0;
         }
+        const INBOX_ROTATE_THRESHOLD_BYTES: u64 = 1024 * 1024;
         if file_len == self.offset {
+            if file_len >= INBOX_ROTATE_THRESHOLD_BYTES {
+                let rotated = self.inbox_path.with_extension("jsonl.rotated");
+                if std::fs::rename(&self.inbox_path, &rotated).is_ok() {
+                    // Drain any bytes appended between stat and rename before removing rotated file.
+                    let mut trailing = Vec::new();
+                    if let Ok(mut f) = std::fs::File::open(&rotated) {
+                        if f.seek(SeekFrom::Start(self.offset)).is_ok() {
+                            let mut tail = String::new();
+                            if f.read_to_string(&mut tail).is_ok() {
+                                for line in tail.lines() {
+                                    let trimmed = line.trim();
+                                    if !trimmed.is_empty() {
+                                        if let Ok(ev) =
+                                            serde_json::from_str::<TriggerEvent>(trimmed)
+                                        {
+                                            trailing.push(ev);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let _ = std::fs::remove_file(&rotated);
+                    self.offset = 0;
+                    write_atomic_file(&self.offset_path, b"0")?;
+                    return Ok(trailing);
+                }
+            }
             return Ok(Vec::new());
         }
 
@@ -1271,6 +1300,48 @@ mod tests {
         let events2 = poller.poll();
         assert!(events2.is_empty());
         assert_eq!(poller.fingerprints.len(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inbox_consumer_rotates_after_reaching_threshold() {
+        let dir = std::env::temp_dir().join(format!(
+            "omega_inbox_rotate_{}",
+            omega_cognitive_kernel::new_uuid()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let inbox_path = dir.join("events_inbox.jsonl");
+        let offset_path = dir.join("events_inbox.offset");
+
+        // Write > 1 MiB of valid TriggerEvent lines.
+        let ev = TriggerEvent::new(
+            "ops.ping",
+            TriggerSource::Heartbeat,
+            json!({"pad": "x".repeat(1024)}),
+        );
+        let line = format!("{}\n", serde_json::to_string(&ev).expect("serialize"));
+        let mut buf = Vec::new();
+        while buf.len() < 1024 * 1024 + 4096 {
+            buf.extend_from_slice(line.as_bytes());
+        }
+        std::fs::write(&inbox_path, &buf).expect("write large inbox");
+
+        let mut consumer = InboxConsumer::open(&dir);
+        let first = consumer.drain_new_events().expect("consume initial batch");
+        assert!(!first.is_empty());
+        assert_eq!(consumer.offset, buf.len() as u64);
+
+        // Next poll sees file_len == offset >= 1 MiB and rotates cleanly.
+        let second = consumer.drain_new_events().expect("rotate on idle");
+        assert!(second.is_empty());
+        assert_eq!(consumer.offset, 0);
+        assert!(!inbox_path.exists());
+        assert_eq!(
+            std::fs::read_to_string(&offset_path).expect("read offset"),
+            "0"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
