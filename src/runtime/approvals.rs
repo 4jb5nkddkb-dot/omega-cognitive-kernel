@@ -3,6 +3,7 @@
 
 use crate::error::{OmegaError, Result};
 use crate::{new_uuid, now_utc};
+#[cfg(not(target_arch = "wasm32"))]
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -208,6 +209,7 @@ impl ApprovalStore {
             .write(true)
             .open(&self.lock_path)
             .map_err(|error| OmegaError::Persist(format!("open approval lock file: {error}")))?;
+        #[cfg(not(target_arch = "wasm32"))]
         lock_file
             .lock_exclusive()
             .map_err(|error| OmegaError::Persist(format!("lock approval store: {error}")))?;

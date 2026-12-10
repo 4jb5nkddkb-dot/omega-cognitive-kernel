@@ -88,6 +88,7 @@ pub struct StateFileLockGuard {
 /// Acquire an exclusive advisory lock on `<state_dir>/events_inbox.lock` for safe multi-process
 /// appending and rotation of `events_inbox.jsonl`.
 pub fn acquire_inbox_lock(state_dir: &std::path::Path) -> crate::error::Result<StateFileLockGuard> {
+    #[cfg(not(target_arch = "wasm32"))]
     use fs2::FileExt;
     crate::private_fs::create_dir_all(state_dir).map_err(|error| {
         crate::error::OmegaError::Persist(format!("create runtime state_dir: {error}"))
@@ -139,6 +140,7 @@ pub fn append_inbox_event(
 pub fn try_acquire_daemon_lock(
     state_dir: &std::path::Path,
 ) -> crate::error::Result<StateFileLockGuard> {
+    #[cfg(not(target_arch = "wasm32"))]
     use fs2::FileExt;
     crate::private_fs::create_dir_all(state_dir).map_err(|error| {
         crate::error::OmegaError::Persist(format!("create runtime state_dir: {error}"))
@@ -152,6 +154,7 @@ pub fn try_acquire_daemon_lock(
         .map_err(|error| {
             crate::error::OmegaError::Persist(format!("open daemon lock file: {error}"))
         })?;
+    #[cfg(not(target_arch = "wasm32"))]
     file.try_lock_exclusive().map_err(|error| {
         crate::error::OmegaError::ExecutionBlocked(format!(
             "another omega-kernel daemon is already running for state_dir {} ({error})",
