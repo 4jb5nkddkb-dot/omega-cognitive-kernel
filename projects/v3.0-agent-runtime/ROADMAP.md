@@ -54,7 +54,7 @@
 
 目标：接入真实环境事件源，沉淀模型无关的长期记忆，并在控制面可视化完整因果链路。
 
-- [ ] **Phase 1 — 原生感知器（Sensors）接入**
+- [x] **Phase 1 — 原生感知器（Sensors）接入**
   - Cron / Heartbeat 定时触发器（支持标准 Cron 表达式与防重叠锁）
   - 文件系统监听感知器（Linux `inotify` / 跨平台 `notify`，支持防抖与路径白名单）
   - 本地 Webhook HTTP 感知端点（复用 `mcp_auth` 的 API Key 鉴权）

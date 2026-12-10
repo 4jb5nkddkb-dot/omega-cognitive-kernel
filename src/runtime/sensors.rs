@@ -1,0 +1,638 @@
+//! Native environment sensors (Cron/Heartbeat, debounced File-System watcher, and
+//! authenticated local Webhook HTTP ingress) that emit [`TriggerEvent`] messages on demand.
+
+use crate::error::{OmegaError, Result};
+use crate::runtime::types::{TriggerEvent, TriggerSource};
+use crate::types::UtcTimestamp;
+use chrono::{Datelike, Timelike};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Default maximum inbound webhook body size (64 KiB) to prevent memory DoS.
+pub const DEFAULT_MAX_WEBHOOK_BODY_BYTES: usize = 64 * 1024;
+/// Default debounce window for file-system change notifications (500 ms).
+pub const DEFAULT_FS_DEBOUNCE_MS: u64 = 500;
+
+/// Parsed standard 5-field cron schedule (`minute hour day_of_month month day_of_week`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CronSchedule {
+    expression: String,
+    minutes: BTreeSet<u32>,
+    hours: BTreeSet<u32>,
+    days_of_month: BTreeSet<u32>,
+    months: BTreeSet<u32>,
+    days_of_week: BTreeSet<u32>,
+}
+
+impl CronSchedule {
+    /// Parse a standard 5-field cron expression supporting `*`, `*/step`, values, lists, and ranges.
+    pub fn parse(expression: &str) -> Result<Self> {
+        let fields: Vec<&str> = expression.split_whitespace().collect();
+        if fields.len() != 5 {
+            return Err(OmegaError::Config(format!(
+                "cron expression '{expression}' must have exactly 5 fields (min hour dom month dow)"
+            )));
+        }
+        Ok(Self {
+            expression: expression.trim().to_string(),
+            minutes: parse_cron_field(fields[0], 0, 59)?,
+            hours: parse_cron_field(fields[1], 0, 23)?,
+            days_of_month: parse_cron_field(fields[2], 1, 31)?,
+            months: parse_cron_field(fields[3], 1, 12)?,
+            days_of_week: parse_cron_field(fields[4], 0, 6)?,
+        })
+    }
+
+    /// Original cron expression string.
+    pub fn expression(&self) -> &str {
+        &self.expression
+    }
+
+    /// Returns `true` if `timestamp` (UTC) matches this cron schedule.
+    pub fn matches(&self, timestamp: UtcTimestamp) -> bool {
+        let Some(dt) = chrono::DateTime::<chrono::Utc>::from_timestamp(timestamp.timestamp(), 0)
+        else {
+            return false;
+        };
+        let dow = dt.weekday().num_days_from_sunday();
+        self.minutes.contains(&dt.minute())
+            && self.hours.contains(&dt.hour())
+            && self.days_of_month.contains(&dt.day())
+            && self.months.contains(&dt.month())
+            && self.days_of_week.contains(&dow)
+    }
+}
+
+fn parse_cron_field(field: &str, min: u32, max: u32) -> Result<BTreeSet<u32>> {
+    let mut values = BTreeSet::new();
+    for part in field.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            return Err(OmegaError::Config(format!(
+                "empty cron segment in '{field}'"
+            )));
+        }
+        let (range_part, step) = if let Some((lhs, rhs)) = part.split_once('/') {
+            let step: u32 = rhs.parse().map_err(|_| {
+                OmegaError::Config(format!("invalid cron step '{rhs}' in '{field}'"))
+            })?;
+            if step == 0 {
+                return Err(OmegaError::Config(format!(
+                    "cron step must be > 0 in '{field}'"
+                )));
+            }
+            (lhs, step)
+        } else {
+            (part, 1)
+        };
+
+        let (start, end) = if range_part == "*" {
+            (min, max)
+        } else if let Some((s, e)) = range_part.split_once('-') {
+            let start: u32 = s.parse().map_err(|_| {
+                OmegaError::Config(format!("invalid cron range start '{s}' in '{field}'"))
+            })?;
+            let end: u32 = e.parse().map_err(|_| {
+                OmegaError::Config(format!("invalid cron range end '{e}' in '{field}'"))
+            })?;
+            (start, end)
+        } else {
+            let single: u32 = range_part.parse().map_err(|_| {
+                OmegaError::Config(format!("invalid cron value '{range_part}' in '{field}'"))
+            })?;
+            (single, single)
+        };
+
+        if start < min || end > max || start > end {
+            return Err(OmegaError::Config(format!(
+                "cron value '{part}' out of bounds ({min}..={max})"
+            )));
+        }
+
+        let mut cur = start;
+        while cur <= end {
+            values.insert(cur);
+            match cur.checked_add(step) {
+                Some(next) => cur = next,
+                None => break,
+            }
+        }
+    }
+    Ok(values)
+}
+
+/// Cron/Heartbeat trigger sensor with built-in anti-overlap locking so slow runs never double-fire.
+#[derive(Debug)]
+pub struct CronSensor {
+    topic: String,
+    schedule: CronSchedule,
+    in_flight: AtomicBool,
+    last_fired_minute: Mutex<Option<i64>>,
+}
+
+impl CronSensor {
+    /// Create a [`CronSensor`] emitting events on `topic` according to `expression`.
+    pub fn new(topic: impl Into<String>, expression: &str) -> Result<Self> {
+        let topic = topic.into();
+        if topic.trim().is_empty() {
+            return Err(OmegaError::Config(
+                "CronSensor topic must not be empty".into(),
+            ));
+        }
+        let schedule = CronSchedule::parse(expression)?;
+        Ok(Self {
+            topic,
+            schedule,
+            in_flight: AtomicBool::new(false),
+            last_fired_minute: Mutex::new(None),
+        })
+    }
+
+    /// Evaluate `now` and emit a [`TriggerEvent`] if the schedule matches, has not already fired
+    /// during the same UTC minute, and no prior invocation is still in flight.
+    ///
+    /// Call [`Self::mark_finished`] once the triggered task completes to release the anti-overlap lock.
+    pub fn poll(&self, now: UtcTimestamp) -> Option<TriggerEvent> {
+        if !self.schedule.matches(now) {
+            return None;
+        }
+        let minute_bucket = now.timestamp().div_euclid(60);
+        let mut last_guard = self.last_fired_minute.lock().ok()?;
+        if *last_guard == Some(minute_bucket) {
+            return None;
+        }
+        if self
+            .in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return None;
+        }
+        *last_guard = Some(minute_bucket);
+        Some(TriggerEvent::new(
+            self.topic.clone(),
+            TriggerSource::Cron {
+                schedule: self.schedule.expression().to_string(),
+            },
+            json!({ "schedule": self.schedule.expression(), "minute_bucket": minute_bucket }),
+        ))
+    }
+
+    /// Release the anti-overlap lock after the triggered task finishes.
+    pub fn mark_finished(&self) {
+        self.in_flight.store(false, Ordering::SeqCst);
+    }
+
+    /// Returns `true` if a triggered task is currently marked in flight.
+    pub fn is_in_flight(&self) -> bool {
+        self.in_flight.load(Ordering::SeqCst)
+    }
+}
+
+/// Configuration for [`FileWatchSensor`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileWatchConfig {
+    /// Event topic emitted for accepted path changes (e.g. `"fs.inbox"`).
+    pub topic: String,
+    /// Whitelisted root directories; any path outside these roots or containing `..` is rejected.
+    pub allowed_roots: Vec<PathBuf>,
+    /// Debounce window in milliseconds per unique path.
+    pub debounce_ms: u64,
+}
+
+impl FileWatchConfig {
+    /// Validate configuration invariants.
+    pub fn validate(&self) -> Result<()> {
+        if self.topic.trim().is_empty() {
+            return Err(OmegaError::Config(
+                "FileWatchConfig.topic must not be empty".into(),
+            ));
+        }
+        if self.allowed_roots.is_empty() {
+            return Err(OmegaError::Config(
+                "FileWatchConfig.allowed_roots must contain at least one directory".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Debounced, path-whitelisted file-system change sensor.
+#[derive(Debug)]
+pub struct FileWatchSensor {
+    config: FileWatchConfig,
+    last_seen: Mutex<HashMap<PathBuf, Instant>>,
+}
+
+impl FileWatchSensor {
+    /// Construct a validated [`FileWatchSensor`].
+    pub fn new(config: FileWatchConfig) -> Result<Self> {
+        config.validate()?;
+        Ok(Self {
+            config,
+            last_seen: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Check whether `path` is lexically safe (no `..` components) and inside `allowed_roots`.
+    pub fn is_path_allowed(&self, path: &Path) -> bool {
+        if path.components().any(|c| matches!(c, Component::ParentDir)) {
+            return false;
+        }
+        self.config
+            .allowed_roots
+            .iter()
+            .any(|root| path.starts_with(root))
+    }
+
+    /// Evaluate a candidate file change at `now`, returning `Some(TriggerEvent)` if allowed and
+    /// outside the debounce window.
+    pub fn evaluate_change(&self, path: &Path, kind: &str, now: Instant) -> Option<TriggerEvent> {
+        if !self.is_path_allowed(path) {
+            return None;
+        }
+        let debounce = Duration::from_millis(self.config.debounce_ms);
+        let mut seen = self.last_seen.lock().ok()?;
+        if let Some(prev) = seen.get(path) {
+            if now.duration_since(*prev) < debounce {
+                return None;
+            }
+        }
+        seen.insert(path.to_path_buf(), now);
+        let path_str = path.display().to_string();
+        Some(TriggerEvent::new(
+            self.config.topic.clone(),
+            TriggerSource::FileSystem {
+                path: path_str.clone(),
+            },
+            json!({ "path": path_str, "kind": kind }),
+        ))
+    }
+}
+
+/// Configuration for [`WebhookSensor`] (authenticated local HTTP ingress).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebhookConfig {
+    /// Logical endpoint path accepted by this sensor (e.g. `"/hooks/ingest"`).
+    pub endpoint: String,
+    /// Event topic emitted on authenticated requests (e.g. `"webhook.ingest"`).
+    pub topic: String,
+    /// Required API key checked in constant time against `Authorization: Bearer` or `X-API-Key`.
+    pub api_key: String,
+    /// Maximum accepted HTTP body size in bytes.
+    pub max_body_bytes: usize,
+}
+
+impl WebhookConfig {
+    /// Validate webhook configuration.
+    pub fn validate(&self) -> Result<()> {
+        if !self.endpoint.starts_with('/') {
+            return Err(OmegaError::Config(
+                "WebhookConfig.endpoint must start with '/'".into(),
+            ));
+        }
+        if self.topic.trim().is_empty() {
+            return Err(OmegaError::Config(
+                "WebhookConfig.topic must not be empty".into(),
+            ));
+        }
+        if self.api_key.trim().is_empty() {
+            return Err(OmegaError::Config(
+                "WebhookConfig.api_key must not be empty".into(),
+            ));
+        }
+        if self.max_body_bytes == 0 {
+            return Err(OmegaError::Config(
+                "WebhookConfig.max_body_bytes must be greater than 0".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Outcome returned when [`WebhookSensor::handle_http_request`] validates a request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WebhookOutcome {
+    /// HTTP status code (`202`, `400`, `401`, `404`, `405`, `413`).
+    pub status_code: u16,
+    /// Emitted event when `status_code == 202`.
+    pub event: Option<TriggerEvent>,
+    /// Short human/machine diagnostic message.
+    pub message: String,
+}
+
+/// Authenticated HTTP webhook sensor producing [`TriggerEvent`] messages.
+#[derive(Debug, Clone)]
+pub struct WebhookSensor {
+    config: WebhookConfig,
+}
+
+impl WebhookSensor {
+    /// Construct a validated [`WebhookSensor`].
+    pub fn new(config: WebhookConfig) -> Result<Self> {
+        config.validate()?;
+        Ok(Self { config })
+    }
+
+    /// Validate an HTTP request (method, path, API key header, body size, JSON payload).
+    pub fn handle_http_request(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> WebhookOutcome {
+        if !method.eq_ignore_ascii_case("POST") {
+            return WebhookOutcome {
+                status_code: 405,
+                event: None,
+                message: "method not allowed; use POST".into(),
+            };
+        }
+        let clean_path = path.split('?').next().unwrap_or(path);
+        if clean_path != self.config.endpoint {
+            return WebhookOutcome {
+                status_code: 404,
+                event: None,
+                message: format!("unknown webhook endpoint '{clean_path}'"),
+            };
+        }
+        if body.len() > self.config.max_body_bytes {
+            return WebhookOutcome {
+                status_code: 413,
+                event: None,
+                message: format!(
+                    "payload exceeds max_body_bytes ({})",
+                    self.config.max_body_bytes
+                ),
+            };
+        }
+
+        let provided_key = headers.iter().find_map(|(k, v)| {
+            if k.eq_ignore_ascii_case("x-api-key") {
+                Some(v.trim())
+            } else if k.eq_ignore_ascii_case("authorization") {
+                v.trim()
+                    .strip_prefix("Bearer ")
+                    .or_else(|| v.trim().strip_prefix("bearer "))
+                    .map(str::trim)
+            } else {
+                None
+            }
+        });
+
+        let authorized = provided_key
+            .map(|k| constant_time_eq(k.as_bytes(), self.config.api_key.as_bytes()))
+            .unwrap_or(false);
+        if !authorized {
+            return WebhookOutcome {
+                status_code: 401,
+                event: None,
+                message: "unauthorized: invalid or missing API key".into(),
+            };
+        }
+
+        let payload: Value = if body.is_empty() {
+            json!({})
+        } else {
+            match serde_json::from_slice(body) {
+                Ok(v) => v,
+                Err(error) => {
+                    return WebhookOutcome {
+                        status_code: 400,
+                        event: None,
+                        message: format!("invalid JSON payload: {error}"),
+                    };
+                }
+            }
+        };
+
+        let event = TriggerEvent::new(
+            self.config.topic.clone(),
+            TriggerSource::Webhook {
+                endpoint: self.config.endpoint.clone(),
+            },
+            payload,
+        );
+        WebhookOutcome {
+            status_code: 202,
+            event: Some(event),
+            message: "accepted".into(),
+        }
+    }
+
+    /// Accept and serve a single HTTP/1.1 connection on `listener`, returning the [`WebhookOutcome`].
+    #[cfg(any(unix, windows))]
+    pub fn accept_one(&self, listener: &std::net::TcpListener) -> Result<WebhookOutcome> {
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        let (mut stream, _) = listener.accept().map_err(|error| {
+            OmegaError::Other(anyhow::anyhow!("webhook accept failed: {error}"))
+        })?;
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+
+        let mut reader = BufReader::new(stream.try_clone().map_err(|error| {
+            OmegaError::Other(anyhow::anyhow!("clone webhook stream failed: {error}"))
+        })?);
+
+        let mut request_line = String::new();
+        reader.read_line(&mut request_line).map_err(|error| {
+            OmegaError::Other(anyhow::anyhow!("read webhook request line failed: {error}"))
+        })?;
+        let mut parts = request_line.split_whitespace();
+        let method = parts.next().unwrap_or("");
+        let path = parts.next().unwrap_or("");
+
+        let mut headers = Vec::new();
+        let mut content_length = 0usize;
+        loop {
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).map_err(|error| {
+                OmegaError::Other(anyhow::anyhow!("read webhook header failed: {error}"))
+            })?;
+            if n == 0 || line == "\r\n" || line == "\n" {
+                break;
+            }
+            if let Some((name, val)) = line.split_once(':') {
+                let name = name.trim().to_string();
+                let val = val.trim().to_string();
+                if name.eq_ignore_ascii_case("content-length") {
+                    content_length = val.parse().unwrap_or(0);
+                }
+                headers.push((name, val));
+            }
+        }
+
+        let outcome = if content_length > self.config.max_body_bytes {
+            WebhookOutcome {
+                status_code: 413,
+                event: None,
+                message: format!(
+                    "payload exceeds max_body_bytes ({})",
+                    self.config.max_body_bytes
+                ),
+            }
+        } else {
+            let mut body = vec![0u8; content_length];
+            if content_length > 0 {
+                reader.read_exact(&mut body).map_err(|error| {
+                    OmegaError::Other(anyhow::anyhow!("read webhook body failed: {error}"))
+                })?;
+            }
+            self.handle_http_request(method, path, &headers, &body)
+        };
+
+        let status_text = match outcome.status_code {
+            202 => "Accepted",
+            400 => "Bad Request",
+            401 => "Unauthorized",
+            404 => "Not Found",
+            405 => "Method Not Allowed",
+            413 => "Payload Too Large",
+            _ => "Error",
+        };
+        let resp_body = json!({
+            "status": outcome.status_code,
+            "message": outcome.message,
+            "event_id": outcome.event.as_ref().map(|e| e.event_id.to_string()),
+        })
+        .to_string();
+        let response = format!(
+            "HTTP/1.1 {} {status_text}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+            outcome.status_code,
+            resp_body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+        Ok(outcome)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cron_sensor_matches_and_prevents_overlap_or_duplicate_minute() {
+        let sensor = CronSensor::new("cron.audit", "*/15 9 * * 1-5").expect("valid cron");
+        // 2026-12-09 is Wednesday (dow = 3).
+        let t1 = UtcTimestamp::from_rfc3339("2026-12-09T09:15:00Z").expect("ts");
+        let t2 = UtcTimestamp::from_rfc3339("2026-12-09T09:15:40Z").expect("ts");
+        let t3 = UtcTimestamp::from_rfc3339("2026-12-09T09:30:00Z").expect("ts");
+
+        let ev = sensor.poll(t1).expect("fires at 09:15");
+        assert_eq!(ev.topic, "cron.audit");
+        assert!(sensor.is_in_flight());
+
+        // Same minute does not re-fire.
+        assert!(sensor.poll(t2).is_none());
+        // Next matching minute does not fire while previous task is still in flight.
+        assert!(sensor.poll(t3).is_none());
+
+        sensor.mark_finished();
+        assert!(!sensor.is_in_flight());
+        assert!(sensor.poll(t3).is_some());
+    }
+
+    #[test]
+    fn file_watch_sensor_enforces_whitelist_traversal_and_debounce() {
+        let sensor = FileWatchSensor::new(FileWatchConfig {
+            topic: "fs.inbox".into(),
+            allowed_roots: vec![PathBuf::from("/workspace/inbox")],
+            debounce_ms: 500,
+        })
+        .expect("valid watcher");
+
+        let t0 = Instant::now();
+        // Path traversal rejected.
+        assert!(sensor
+            .evaluate_change(Path::new("/workspace/inbox/../etc/passwd"), "modify", t0)
+            .is_none());
+        // Outside root rejected.
+        assert!(sensor
+            .evaluate_change(Path::new("/tmp/other.md"), "create", t0)
+            .is_none());
+
+        let ok_path = Path::new("/workspace/inbox/daily.md");
+        assert!(sensor.evaluate_change(ok_path, "create", t0).is_some());
+        // Within debounce window -> suppressed.
+        assert!(sensor
+            .evaluate_change(ok_path, "modify", t0 + Duration::from_millis(100))
+            .is_none());
+        // After debounce window -> emitted.
+        assert!(sensor
+            .evaluate_change(ok_path, "modify", t0 + Duration::from_millis(600))
+            .is_some());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn webhook_sensor_authenticates_over_localhost_tcp() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+
+        let sensor = WebhookSensor::new(WebhookConfig {
+            endpoint: "/hooks/test".into(),
+            topic: "webhook.test".into(),
+            api_key: "secret-key-123".into(),
+            max_body_bytes: DEFAULT_MAX_WEBHOOK_BODY_BYTES,
+        })
+        .expect("valid webhook");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+
+        let sensor_clone = sensor.clone();
+        let server_handle = std::thread::spawn(move || {
+            let unauth = sensor_clone.accept_one(&listener).expect("accept 1");
+            let ok = sensor_clone.accept_one(&listener).expect("accept 2");
+            (unauth, ok)
+        });
+
+        // 1. Unauthenticated request -> 401
+        let mut s1 = TcpStream::connect(addr).expect("connect 1");
+        s1.write_all(
+            b"POST /hooks/test HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .expect("write 1");
+        let mut r1 = String::new();
+        let _ = s1.read_to_string(&mut r1);
+        assert!(r1.starts_with("HTTP/1.1 401"));
+
+        // 2. Authenticated request -> 202 + TriggerEvent
+        let body = r#"{"source":"ci","ok":true}"#;
+        let mut s2 = TcpStream::connect(addr).expect("connect 2");
+        let req2 = format!(
+            "POST /hooks/test HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret-key-123\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        s2.write_all(req2.as_bytes()).expect("write 2");
+        let mut r2 = String::new();
+        let _ = s2.read_to_string(&mut r2);
+        assert!(r2.starts_with("HTTP/1.1 202"));
+
+        let (unauth, ok) = server_handle.join().expect("server thread");
+        assert_eq!(unauth.status_code, 401);
+        assert!(unauth.event.is_none());
+        assert_eq!(ok.status_code, 202);
+        let ev = ok.event.expect("emitted webhook event");
+        assert_eq!(ev.topic, "webhook.test");
+        assert_eq!(ev.payload["source"], "ci");
+    }
+}
