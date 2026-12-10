@@ -3,12 +3,13 @@
 
 use crate::error::{OmegaError, Result};
 use crate::{new_uuid, now_utc};
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
 /// Default Time-To-Live for pending HITL approval tickets (15 minutes).
@@ -157,8 +158,14 @@ struct ApprovalStoreFile {
 pub struct ApprovalStore {
     state_path: PathBuf,
     audit_path: PathBuf,
+    lock_path: PathBuf,
     io_lock: Mutex<()>,
     notifier: Option<Arc<dyn ApprovalNotifier>>,
+}
+
+struct ApprovalLockGuard<'a> {
+    _mutex_guard: MutexGuard<'a, ()>,
+    _lock_file: std::fs::File,
 }
 
 impl ApprovalStore {
@@ -174,9 +181,11 @@ impl ApprovalStore {
             })?;
         }
         let audit_path = state_path.with_file_name("approvals-audit.jsonl");
+        let lock_path = state_path.with_extension("lock");
         Ok(Self {
             state_path,
             audit_path,
+            lock_path,
             io_lock: Mutex::new(()),
             notifier: None,
         })
@@ -186,6 +195,26 @@ impl ApprovalStore {
     pub fn with_notifier(mut self, notifier: Arc<dyn ApprovalNotifier>) -> Self {
         self.notifier = Some(notifier);
         self
+    }
+
+    fn acquire_io_lock(&self) -> Result<ApprovalLockGuard<'_>> {
+        let mutex_guard = self
+            .io_lock
+            .lock()
+            .map_err(|_| OmegaError::Persist("approval store lock poisoned".into()))?;
+        let lock_file = crate::private_fs::open_options()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&self.lock_path)
+            .map_err(|error| OmegaError::Persist(format!("open approval lock file: {error}")))?;
+        lock_file
+            .lock_exclusive()
+            .map_err(|error| OmegaError::Persist(format!("lock approval store: {error}")))?;
+        Ok(ApprovalLockGuard {
+            _mutex_guard: mutex_guard,
+            _lock_file: lock_file,
+        })
     }
 
     /// Path to the JSON state file storing approval tickets.
@@ -320,10 +349,7 @@ impl ApprovalStore {
         };
 
         {
-            let _guard = self
-                .io_lock
-                .lock()
-                .map_err(|_| OmegaError::Persist("approval store lock poisoned".into()))?;
+            let _guard = self.acquire_io_lock()?;
             let mut data = self.load_unlocked()?;
             let _ = self.expire_stale_unlocked(&mut data)?;
             data.tickets.insert(ticket.ticket_id, ticket.clone());
@@ -340,20 +366,14 @@ impl ApprovalStore {
     /// Sweep all `Pending` tickets past their TTL, mark them `Expired` (auto-denied),
     /// and record audit entries.
     pub fn expire_stale(&self) -> Result<Vec<ApprovalTicket>> {
-        let _guard = self
-            .io_lock
-            .lock()
-            .map_err(|_| OmegaError::Persist("approval store lock poisoned".into()))?;
+        let _guard = self.acquire_io_lock()?;
         let mut data = self.load_unlocked()?;
         self.expire_stale_unlocked(&mut data)
     }
 
     /// List tickets (optionally filtered by [`ApprovalStatus`]), ordered newest first.
     pub fn list(&self, status_filter: Option<ApprovalStatus>) -> Result<Vec<ApprovalTicket>> {
-        let _guard = self
-            .io_lock
-            .lock()
-            .map_err(|_| OmegaError::Persist("approval store lock poisoned".into()))?;
+        let _guard = self.acquire_io_lock()?;
         let mut data = self.load_unlocked()?;
         let _ = self.expire_stale_unlocked(&mut data)?;
         let mut out: Vec<ApprovalTicket> = data
@@ -371,10 +391,7 @@ impl ApprovalStore {
 
     /// Fetch a single ticket by ID (after sweeping stale TTLs).
     pub fn get(&self, ticket_id: Uuid) -> Result<Option<ApprovalTicket>> {
-        let _guard = self
-            .io_lock
-            .lock()
-            .map_err(|_| OmegaError::Persist("approval store lock poisoned".into()))?;
+        let _guard = self.acquire_io_lock()?;
         let mut data = self.load_unlocked()?;
         let _ = self.expire_stale_unlocked(&mut data)?;
         Ok(data.tickets.get(&ticket_id).cloned())
@@ -387,10 +404,7 @@ impl ApprovalStore {
         actor: impl Into<String>,
         note: Option<String>,
     ) -> Result<ApprovalTicket> {
-        let _guard = self
-            .io_lock
-            .lock()
-            .map_err(|_| OmegaError::Persist("approval store lock poisoned".into()))?;
+        let _guard = self.acquire_io_lock()?;
         let mut data = self.load_unlocked()?;
         let _ = self.expire_stale_unlocked(&mut data)?;
         let ticket = data
@@ -420,10 +434,7 @@ impl ApprovalStore {
         actor: impl Into<String>,
         note: Option<String>,
     ) -> Result<ApprovalTicket> {
-        let _guard = self
-            .io_lock
-            .lock()
-            .map_err(|_| OmegaError::Persist("approval store lock poisoned".into()))?;
+        let _guard = self.acquire_io_lock()?;
         let mut data = self.load_unlocked()?;
         let _ = self.expire_stale_unlocked(&mut data)?;
         let ticket = data
@@ -453,10 +464,7 @@ impl ApprovalStore {
         server: &str,
         tool: &str,
     ) -> Result<Option<ApprovalTicket>> {
-        let _guard = self
-            .io_lock
-            .lock()
-            .map_err(|_| OmegaError::Persist("approval store lock poisoned".into()))?;
+        let _guard = self.acquire_io_lock()?;
         let mut data = self.load_unlocked()?;
         let _ = self.expire_stale_unlocked(&mut data)?;
 
@@ -581,6 +589,42 @@ mod tests {
         assert!(audit_text.contains("expired_denied"));
         assert!(audit_text.contains("approved"));
         assert!(audit_text.contains("consumed"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn approval_store_concurrent_instances_do_not_lose_updates() {
+        let dir = std::env::temp_dir().join(format!("omega_app_conc_{}", new_uuid()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("approvals.json");
+
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let p = path.clone();
+            handles.push(std::thread::spawn(move || {
+                // Separate ApprovalStore instances simulate separate OS processes sharing approvals.json.
+                let store = ApprovalStore::open(p).expect("open store");
+                let t = store
+                    .create_ticket(
+                        new_uuid(),
+                        new_uuid(),
+                        "srv",
+                        format!("tool_{i}"),
+                        json!({"i": i}),
+                        "test",
+                        60,
+                    )
+                    .expect("create");
+                store.approve(t.ticket_id, "op", None).expect("approve");
+            }));
+        }
+        for h in handles {
+            h.join().expect("join");
+        }
+        let store = ApprovalStore::open(&path).expect("reopen");
+        let all = store.list(Some(ApprovalStatus::Approved)).expect("list");
+        assert_eq!(all.len(), 8);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

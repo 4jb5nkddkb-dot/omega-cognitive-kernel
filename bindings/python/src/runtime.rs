@@ -5,8 +5,7 @@ use omega_cognitive_kernel::runtime::approvals::{
 use omega_cognitive_kernel::runtime::{TraceLog, TriggerEvent, TriggerSource};
 use pyo3::prelude::*;
 use serde_json::{json, Value};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -50,26 +49,34 @@ fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 fn scan_dir_stats(dir: &Path) -> (usize, u64) {
+    const MAX_SCAN_DEPTH: usize = 16;
     if !dir.exists() {
         return (0, 0);
     }
     let mut files = 0usize;
     let mut total_bytes = 0u64;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(current) = stack.pop() {
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((current, depth)) = stack.pop() {
         let Ok(entries) = fs::read_dir(&current) else {
             continue;
         };
         for entry in entries.flatten() {
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else {
+            let Ok(ft) = entry.file_type() else {
                 continue;
             };
-            if meta.is_dir() {
-                stack.push(path);
-            } else if meta.is_file() {
-                files = files.saturating_add(1);
-                total_bytes = total_bytes.saturating_add(meta.len());
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                if depth < MAX_SCAN_DEPTH {
+                    stack.push((path, depth + 1));
+                }
+            } else if ft.is_file() {
+                if let Ok(meta) = entry.metadata() {
+                    files = files.saturating_add(1);
+                    total_bytes = total_bytes.saturating_add(meta.len());
+                }
             }
         }
     }
@@ -141,15 +148,8 @@ impl RuntimeController {
         );
 
         ensure_private_dir(&self.state_dir).map_err(PythonBindingError::Io)?;
-        let inbox_path = self.state_dir.join("events_inbox.jsonl");
-        let line = serde_json::to_string(&event).map_err(PythonBindingError::Serde)?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&inbox_path)
-            .map_err(PythonBindingError::Io)?;
-        writeln!(file, "{line}").map_err(PythonBindingError::Io)?;
-        file.sync_all().map_err(PythonBindingError::Io)?;
+        let inbox_path = omega_cognitive_kernel::runtime::append_inbox_event(&self.state_dir, &event)
+            .map_err(PythonBindingError::from)?;
 
         let out = json!({
             "event_id": event.event_id.to_string(),

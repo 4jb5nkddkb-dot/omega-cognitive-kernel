@@ -357,6 +357,7 @@ fn build_memory_provider(
 
 /// Offset-tracked consumer for `<state_dir>/events_inbox.jsonl`.
 struct InboxConsumer {
+    state_dir: PathBuf,
     inbox_path: PathBuf,
     offset_path: PathBuf,
     offset: u64,
@@ -371,6 +372,7 @@ impl InboxConsumer {
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or(0);
         Self {
+            state_dir: state_dir.to_path_buf(),
             inbox_path,
             offset_path,
             offset,
@@ -378,6 +380,7 @@ impl InboxConsumer {
     }
 
     fn drain_new_events(&mut self) -> Result<Vec<TriggerEvent>> {
+        let _inbox_lock = omega_cognitive_kernel::runtime::acquire_inbox_lock(&self.state_dir)?;
         if !self.inbox_path.exists() {
             return Ok(Vec::new());
         }
@@ -642,6 +645,7 @@ pub(crate) fn run_loop_with_queue<Q: TaskQueue>(
     config: &RuntimeConfig,
     opts: &DaemonLoopOptions,
 ) -> Result<RuntimeStatusSnapshot> {
+    let _daemon_lock = omega_cognitive_kernel::runtime::try_acquire_daemon_lock(&config.state_dir)?;
     let recovered = queue.recover_interrupted()?;
     let started_at = omega_cognitive_kernel::now_utc_string();
     let provider_name = provider.provider_name().to_string();
@@ -1343,6 +1347,25 @@ mod tests {
             "0"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn daemon_lock_prevents_concurrent_instances_on_same_state_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "omega_daemon_lock_{}",
+            omega_cognitive_kernel::new_uuid()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _guard = omega_cognitive_kernel::runtime::try_acquire_daemon_lock(&dir)
+            .expect("first daemon lock succeeds");
+        let err = omega_cognitive_kernel::runtime::try_acquire_daemon_lock(&dir)
+            .expect_err("second concurrent daemon must fail closed");
+        assert!(err.to_string().contains("already running"));
+        drop(_guard);
+
+        let _guard2 = omega_cognitive_kernel::runtime::try_acquire_daemon_lock(&dir)
+            .expect("lock can be re-acquired after drop");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
