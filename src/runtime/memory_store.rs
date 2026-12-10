@@ -494,6 +494,7 @@ impl MemoryProvider for MarkdownMemoryStore {
 pub struct SqliteMemoryStore {
     connection: Mutex<rusqlite::Connection>,
     markdown_mirror: Option<MarkdownMemoryStore>,
+    fts5_enabled: bool,
 }
 
 #[cfg(feature = "sqlite")]
@@ -547,6 +548,13 @@ impl SqliteMemoryStore {
         self
     }
 
+    /// Returns `true` when the linked SQLite library supports FTS5 full-text search.
+    /// When linked against a system SQLite built without `-DSQLITE_ENABLE_FTS5`, the store
+    /// transparently falls back to tokenized lexical scoring over `omega_memory_entries`.
+    pub fn fts5_enabled(&self) -> bool {
+        self.fts5_enabled
+    }
+
     fn ensure_sqlite_version() -> Result<()> {
         let version_number = rusqlite::version_number();
         if version_number < MIN_SQLITE_VERSION_NUMBER {
@@ -583,20 +591,35 @@ impl SqliteMemoryStore {
                  importance REAL NOT NULL,
                  created_at TEXT NOT NULL,
                  updated_at TEXT NOT NULL
-             );
-             CREATE VIRTUAL TABLE IF NOT EXISTS omega_memory_fts USING fts5(
+             );",
+        )
+        .map_err(|error| sqlite_memory_error("initialize schema", error))?;
+
+        let fts5_enabled = match conn.execute_batch(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS omega_memory_fts USING fts5(
                  entry_id UNINDEXED,
                  namespace,
                  title,
                  content,
                  tags
              );",
-        )
-        .map_err(|error| sqlite_memory_error("initialize FTS5 schema", error))?;
+        ) {
+            Ok(()) => true,
+            Err(error)
+                if error
+                    .to_string()
+                    .to_ascii_lowercase()
+                    .contains("no such module: fts5") =>
+            {
+                false
+            }
+            Err(error) => return Err(sqlite_memory_error("initialize FTS5 schema", error)),
+        };
 
         Ok(Self {
             connection: Mutex::new(conn),
             markdown_mirror: None,
+            fts5_enabled,
         })
     }
 
@@ -704,24 +727,26 @@ impl MemoryProvider for SqliteMemoryStore {
         )
         .map_err(|error| sqlite_memory_error("upsert entry", error))?;
 
-        tx.execute(
-            "DELETE FROM omega_memory_fts WHERE entry_id = ?1",
-            rusqlite::params![id_str],
-        )
-        .map_err(|error| sqlite_memory_error("clear stale fts row", error))?;
+        if self.fts5_enabled {
+            tx.execute(
+                "DELETE FROM omega_memory_fts WHERE entry_id = ?1",
+                rusqlite::params![id_str],
+            )
+            .map_err(|error| sqlite_memory_error("clear stale fts row", error))?;
 
-        tx.execute(
-            "INSERT INTO omega_memory_fts (entry_id, namespace, title, content, tags)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![
-                id_str,
-                entry.namespace,
-                entry.title,
-                entry.content,
-                tags_joined,
-            ],
-        )
-        .map_err(|error| sqlite_memory_error("insert fts row", error))?;
+            tx.execute(
+                "INSERT INTO omega_memory_fts (entry_id, namespace, title, content, tags)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![
+                    id_str,
+                    entry.namespace,
+                    entry.title,
+                    entry.content,
+                    tags_joined,
+                ],
+            )
+            .map_err(|error| sqlite_memory_error("insert fts row", error))?;
+        }
 
         tx.commit()
             .map_err(|error| sqlite_memory_error("commit store tx", error))?;
@@ -766,6 +791,38 @@ impl MemoryProvider for SqliteMemoryStore {
                 let score = entry.importance;
                 hits.push(MemoryHit { entry, score });
             }
+            return Ok(hits);
+        }
+
+        if !self.fts5_enabled {
+            let q_tokens = tokenize(&query.query);
+            let mut stmt = conn
+                .prepare(
+                    "SELECT entry_id, trace_id, namespace, title, content, tags_json,
+                            importance, created_at, updated_at
+                     FROM omega_memory_entries
+                     WHERE (?1 IS NULL OR namespace = ?1)",
+                )
+                .map_err(|error| sqlite_memory_error("prepare lexical recall", error))?;
+            let rows = stmt
+                .query_map(rusqlite::params![query.namespace], |row| {
+                    Ok(Self::row_to_entry(row))
+                })
+                .map_err(|error| sqlite_memory_error("execute lexical recall", error))?;
+            for item in rows {
+                let entry = item.map_err(|error| sqlite_memory_error("read row", error))??;
+                let doc_text =
+                    format!("{} {} {}", entry.title, entry.content, entry.tags.join(" "));
+                let doc_tokens = tokenize(&doc_text);
+                let overlap = q_tokens.intersection(&doc_tokens).count();
+                if overlap == 0 {
+                    continue;
+                }
+                let score = (overlap as f64) * (0.5 + entry.importance);
+                hits.push(MemoryHit { entry, score });
+            }
+            hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+            hits.truncate(query.limit);
             return Ok(hits);
         }
 
@@ -851,17 +908,19 @@ impl MemoryProvider for SqliteMemoryStore {
         )
         .map_err(|error| sqlite_memory_error("decay importance", error))?;
 
-        let pruned = tx
-            .execute(
-                "DELETE FROM omega_memory_fts
-                 WHERE entry_id IN (
-                     SELECT entry_id FROM omega_memory_entries WHERE importance < ?1
-                 )",
-                rusqlite::params![min_importance],
-            )
-            .map_err(|error| sqlite_memory_error("prune fts rows", error))?;
+        if self.fts5_enabled {
+            let _ = tx
+                .execute(
+                    "DELETE FROM omega_memory_fts
+                     WHERE entry_id IN (
+                         SELECT entry_id FROM omega_memory_entries WHERE importance < ?1
+                     )",
+                    rusqlite::params![min_importance],
+                )
+                .map_err(|error| sqlite_memory_error("prune fts rows", error))?;
+        }
 
-        let _ = tx
+        let pruned = tx
             .execute(
                 "DELETE FROM omega_memory_entries WHERE importance < ?1",
                 rusqlite::params![min_importance],
@@ -972,6 +1031,43 @@ mod tests {
         let hits = store
             .recall(&MemoryQuery::new("upstream 429 valve"))
             .expect("fts5 recall");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].entry.entry_id, id1);
+
+        let report = store.consolidate(0.5, 0.2).expect("consolidate");
+        assert_eq!(report.pruned, 1);
+        assert_eq!(report.decayed, 1);
+        assert!(store.get(id1).expect("get e1").is_some());
+        assert!(store.get(id2).expect("get e2").is_none());
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn sqlite_lexical_fallback_works_without_fts5() {
+        let mut store = SqliteMemoryStore::open_in_memory().expect("open store");
+        store.fts5_enabled = false;
+        assert!(!store.fts5_enabled());
+
+        let e1 = MemoryEntry::new(
+            "ops",
+            "Systemd Cgroups Guard",
+            "Enforce MemoryMax and CPUQuota for daemon isolation.",
+            vec!["linux".into(), "cgroups".into()],
+            0.9,
+        );
+        let e2 = MemoryEntry::new(
+            "ops",
+            "Unrelated Entry",
+            "Nothing about isolation here.",
+            vec!["misc".into()],
+            0.1,
+        );
+        let id1 = store.store(e1).expect("store e1");
+        let id2 = store.store(e2).expect("store e2");
+
+        let hits = store
+            .recall(&MemoryQuery::new("MemoryMax cgroups"))
+            .expect("fallback recall");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].entry.entry_id, id1);
 
