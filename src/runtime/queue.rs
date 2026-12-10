@@ -36,6 +36,15 @@ pub trait TaskQueue: Send + Sync {
 
     /// Count tasks currently in `status`.
     fn count_by_status(&self, status: TaskStatus) -> Result<usize>;
+
+    /// Persist or clear a serialized runner checkpoint on `task_id` (used across HITL suspension).
+    fn save_resume_checkpoint(
+        &self,
+        _task_id: Uuid,
+        _checkpoint: Option<serde_json::Value>,
+    ) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Thread-safe in-memory [`TaskQueue`] suitable for tests and ephemeral runs.
@@ -123,6 +132,24 @@ impl TaskQueue for InMemoryTaskQueue {
         task.status = status;
         task.usage = usage;
         task.last_error = last_error;
+        task.updated_at = now_utc();
+        Ok(())
+    }
+
+    fn save_resume_checkpoint(
+        &self,
+        task_id: Uuid,
+        checkpoint: Option<serde_json::Value>,
+    ) -> Result<()> {
+        let mut guard = self
+            .tasks
+            .lock()
+            .map_err(|_| OmegaError::Persist("in-memory task queue lock poisoned".into()))?;
+        let task = guard
+            .iter_mut()
+            .find(|task| task.task_id == task_id)
+            .ok_or_else(|| OmegaError::Persist(format!("runtime task {task_id} not found")))?;
+        task.resume_checkpoint = checkpoint;
         task.updated_at = now_utc();
         Ok(())
     }

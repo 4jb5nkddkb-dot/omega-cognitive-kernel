@@ -114,12 +114,40 @@ impl SqliteTaskQueue {
                      last_error TEXT,
                      created_at TEXT NOT NULL,
                      updated_at TEXT NOT NULL,
-                     attempts INTEGER NOT NULL DEFAULT 0
+                     attempts INTEGER NOT NULL DEFAULT 0,
+                     resume_checkpoint_json TEXT
                  );
                  CREATE INDEX IF NOT EXISTS idx_omega_runtime_tasks_status_prio
                      ON omega_runtime_tasks (status, priority DESC, seq ASC);",
             )
             .map_err(|error| sqlite_queue_error("initialize schema", error))?;
+
+        // Migrate older databases that predate `resume_checkpoint_json`.
+        let mut has_checkpoint_col = false;
+        {
+            let mut stmt = connection
+                .prepare("PRAGMA table_info(omega_runtime_tasks)")
+                .map_err(|error| sqlite_queue_error("inspect schema columns", error))?;
+            let cols = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|error| sqlite_queue_error("read schema columns", error))?;
+            for col in cols {
+                if col.map_err(|error| sqlite_queue_error("decode column name", error))?
+                    == "resume_checkpoint_json"
+                {
+                    has_checkpoint_col = true;
+                    break;
+                }
+            }
+        }
+        if !has_checkpoint_col {
+            connection
+                .execute(
+                    "ALTER TABLE omega_runtime_tasks ADD COLUMN resume_checkpoint_json TEXT",
+                    [],
+                )
+                .map_err(|error| sqlite_queue_error("migrate resume_checkpoint_json", error))?;
+        }
 
         Ok(Self {
             connection: Mutex::new(connection),
@@ -166,6 +194,9 @@ impl SqliteTaskQueue {
         let attempts_i64: i64 = row
             .get(12)
             .map_err(|error| sqlite_queue_error("read attempts", error))?;
+        let resume_checkpoint_json: Option<String> = row
+            .get(13)
+            .map_err(|error| sqlite_queue_error("read resume_checkpoint_json", error))?;
 
         let task_id = Uuid::parse_str(&task_id_str)
             .map_err(|error| sqlite_queue_error("parse task_id", error))?;
@@ -187,6 +218,14 @@ impl SqliteTaskQueue {
         let attempts = u32::try_from(attempts_i64)
             .map_err(|error| sqlite_queue_error("convert attempts", error))?;
 
+        let resume_checkpoint = match resume_checkpoint_json {
+            Some(raw) => Some(
+                serde_json::from_str(&raw)
+                    .map_err(|error| sqlite_queue_error("deserialize resume_checkpoint", error))?,
+            ),
+            None => None,
+        };
+
         Ok(TaskRecord {
             task_id,
             trace_id,
@@ -201,6 +240,7 @@ impl SqliteTaskQueue {
             created_at,
             updated_at,
             attempts,
+            resume_checkpoint,
         })
     }
 }
@@ -213,6 +253,12 @@ impl TaskQueue for SqliteTaskQueue {
             .map_err(|error| sqlite_queue_error("serialize usage", error))?;
         let payload_json = serde_json::to_string(&task.payload)
             .map_err(|error| sqlite_queue_error("serialize payload", error))?;
+        let resume_checkpoint_json = task
+            .resume_checkpoint
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| sqlite_queue_error("serialize resume_checkpoint", error))?;
 
         let conn = self
             .connection
@@ -222,8 +268,8 @@ impl TaskQueue for SqliteTaskQueue {
             "INSERT INTO omega_runtime_tasks (
                  task_id, trace_id, event_id, topic, priority, status,
                  budget_json, usage_json, payload_json, last_error,
-                 created_at, updated_at, attempts
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 created_at, updated_at, attempts, resume_checkpoint_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             rusqlite::params![
                 task.task_id.to_string(),
                 task.trace_id.to_string(),
@@ -238,6 +284,7 @@ impl TaskQueue for SqliteTaskQueue {
                 task.created_at.to_rfc3339(),
                 task.updated_at.to_rfc3339(),
                 i64::from(task.attempts),
+                resume_checkpoint_json,
             ],
         )
         .map_err(|error| sqlite_queue_error("enqueue task", error))?;
@@ -284,7 +331,7 @@ impl TaskQueue for SqliteTaskQueue {
             .query_row(
                 "SELECT task_id, trace_id, event_id, topic, priority, status,
                         budget_json, usage_json, payload_json, last_error,
-                        created_at, updated_at, attempts
+                        created_at, updated_at, attempts, resume_checkpoint_json
                  FROM omega_runtime_tasks
                  WHERE task_id = ?1",
                 rusqlite::params![task_id_str],
@@ -306,7 +353,7 @@ impl TaskQueue for SqliteTaskQueue {
             .query_row(
                 "SELECT task_id, trace_id, event_id, topic, priority, status,
                         budget_json, usage_json, payload_json, last_error,
-                        created_at, updated_at, attempts
+                        created_at, updated_at, attempts, resume_checkpoint_json
                  FROM omega_runtime_tasks
                  WHERE task_id = ?1",
                 rusqlite::params![task_id.to_string()],
@@ -380,7 +427,7 @@ impl TaskQueue for SqliteTaskQueue {
             .prepare(
                 "SELECT task_id, trace_id, event_id, topic, priority, status,
                         budget_json, usage_json, payload_json, last_error,
-                        created_at, updated_at, attempts
+                        created_at, updated_at, attempts, resume_checkpoint_json
                  FROM omega_runtime_tasks
                  WHERE status = ?1
                  ORDER BY priority DESC, seq ASC
@@ -414,6 +461,37 @@ impl TaskQueue for SqliteTaskQueue {
             )
             .map_err(|error| sqlite_queue_error("count tasks by status", error))?;
         usize::try_from(count).map_err(|error| sqlite_queue_error("convert task count", error))
+    }
+
+    fn save_resume_checkpoint(
+        &self,
+        task_id: Uuid,
+        checkpoint: Option<serde_json::Value>,
+    ) -> Result<()> {
+        let checkpoint_json = checkpoint
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| sqlite_queue_error("serialize resume_checkpoint", error))?;
+        let updated_at = now_utc().to_rfc3339();
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| OmegaError::Persist("SQLite task queue lock poisoned".into()))?;
+        let rows = conn
+            .execute(
+                "UPDATE omega_runtime_tasks
+                 SET resume_checkpoint_json = ?1, updated_at = ?2
+                 WHERE task_id = ?3",
+                rusqlite::params![checkpoint_json, updated_at, task_id.to_string()],
+            )
+            .map_err(|error| sqlite_queue_error("save resume_checkpoint", error))?;
+        if rows == 0 {
+            return Err(OmegaError::Persist(format!(
+                "runtime task {task_id} not found"
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -479,5 +557,45 @@ mod tests {
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_file(db_path.with_extension("sqlite-wal"));
         let _ = std::fs::remove_file(db_path.with_extension("sqlite-shm"));
+    }
+
+    #[test]
+    fn sqlite_queue_persists_and_clears_resume_checkpoint_across_reopen() {
+        let dir = std::env::temp_dir().join(format!("omega_sqlite_cp_{}", crate::new_uuid()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("tasks.sqlite");
+
+        let ev = crate::runtime::types::TriggerEvent::new(
+            "ops.cp",
+            crate::runtime::types::TriggerSource::Heartbeat,
+            serde_json::json!({}),
+        );
+        let task = TaskRecord::from_event(&ev, StepBudget::default(), 5);
+        let task_id = task.task_id;
+
+        {
+            let q = SqliteTaskQueue::open(&db_path).expect("open 1");
+            q.enqueue(task).expect("enqueue");
+            q.save_resume_checkpoint(
+                task_id,
+                Some(serde_json::json!({"messages": [{"role": "user", "content": "hi"}], "pending_calls": []})),
+            )
+            .expect("save cp");
+        }
+
+        {
+            let q = SqliteTaskQueue::open(&db_path).expect("open 2");
+            let loaded = q.get(task_id).expect("get").expect("exists");
+            assert!(loaded.resume_checkpoint.is_some());
+            assert_eq!(
+                loaded.resume_checkpoint.as_ref().unwrap()["messages"][0]["content"],
+                "hi"
+            );
+            q.save_resume_checkpoint(task_id, None).expect("clear cp");
+            let cleared = q.get(task_id).expect("get 2").expect("exists 2");
+            assert!(cleared.resume_checkpoint.is_none());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
