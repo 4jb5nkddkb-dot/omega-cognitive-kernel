@@ -9,6 +9,7 @@
 #[cfg_attr(docsrs, doc(cfg(any(feature = "runtime", feature = "async"))))]
 pub mod bus;
 pub mod mcp_client;
+pub mod memory_store;
 pub mod provider;
 pub mod queue;
 pub mod runner;
@@ -28,6 +29,13 @@ pub use mcp_client::HttpMcpTransport;
 pub use mcp_client::StdioMcpTransport;
 pub use mcp_client::{
     McpServerPolicy, McpServerTransport, McpToolAggregator, McpTransport, ToolAuditRecord,
+};
+#[cfg(feature = "sqlite")]
+#[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
+pub use memory_store::SqliteMemoryStore;
+pub use memory_store::{
+    ConsolidationReport, InMemoryVectorIndex, MarkdownMemoryStore, MemoryEntry, MemoryHit,
+    MemoryProvider, MemoryQuery, VectorIndex,
 };
 #[cfg(feature = "ureq")]
 #[cfg_attr(docsrs, doc(cfg(feature = "ureq")))]

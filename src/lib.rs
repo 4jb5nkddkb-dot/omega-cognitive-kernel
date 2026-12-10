@@ -144,19 +144,18 @@ pub use orchestrator::{OmegaOrchestrator, StepResult};
 pub use persist::AsyncStateStore;
 #[cfg(feature = "std")]
 pub use persist::{KernelSnapshot, CURRENT_SCHEMA_VERSION, DEFAULT_STATE_PATH};
-#[cfg(feature = "sqlite")]
-#[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
-pub use runtime::SqliteTaskQueue;
 #[cfg(all(feature = "std", any(unix, windows)))]
 pub use runtime::StdioMcpTransport;
 #[cfg(feature = "std")]
 pub use runtime::{
-    BudgetUsage, BudgetVerdict, BudgetViolation, ChatMessage, ChatRole, CronSchedule, CronSensor,
-    FileWatchConfig, FileWatchSensor, InMemoryTaskQueue, McpServerPolicy, McpServerTransport,
-    McpToolAggregator, McpTransport, ModelProvider, ModelRequest, ModelResponse,
-    OpenAiCompatibleConfig, RuntimeConfig, StepBudget, TaskExecutionReport, TaskQueue, TaskRecord,
-    TaskRunner, TaskStatus, ToolAuditRecord, ToolCallRequest, ToolSpec, TriggerEvent,
-    TriggerSource, WebhookConfig, WebhookOutcome, WebhookSensor,
+    BudgetUsage, BudgetVerdict, BudgetViolation, ChatMessage, ChatRole, ConsolidationReport,
+    CronSchedule, CronSensor, FileWatchConfig, FileWatchSensor, InMemoryTaskQueue,
+    InMemoryVectorIndex, MarkdownMemoryStore, McpServerPolicy, McpServerTransport,
+    McpToolAggregator, McpTransport, MemoryEntry, MemoryHit, MemoryProvider, MemoryQuery,
+    ModelProvider, ModelRequest, ModelResponse, OpenAiCompatibleConfig, RuntimeConfig, StepBudget,
+    TaskExecutionReport, TaskQueue, TaskRecord, TaskRunner, TaskStatus, ToolAuditRecord,
+    ToolCallRequest, ToolSpec, TriggerEvent, TriggerSource, VectorIndex, WebhookConfig,
+    WebhookOutcome, WebhookSensor,
 };
 #[cfg(any(feature = "runtime", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "runtime", feature = "async"))))]
@@ -164,6 +163,9 @@ pub use runtime::{EventBus, EventSubscription};
 #[cfg(all(feature = "std", feature = "ureq"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "ureq"))))]
 pub use runtime::{HttpMcpTransport, OpenAiCompatibleProvider};
+#[cfg(feature = "sqlite")]
+#[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
+pub use runtime::{SqliteMemoryStore, SqliteTaskQueue};
 #[cfg(feature = "std")]
 pub use task::{
     run_bandit_task, run_l1_l2_factorial_benchmark, run_l2_benchmark, run_l2_benchmark_scenario,
