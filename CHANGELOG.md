@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-10
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v3.1.0.md).
+
+### Added
+- **Full Autonomous Daemon Closed Loop (`#372`):** Wired offset-tracked `events_inbox.jsonl` consumption, declarative `cron_sensors` / `file_watch_sensors` / authenticated `webhook` polling, automatic `MemoryProvider` / `TraceLog` / `ApprovalStore` / `ReflectionPolicy` mounting, automatic HITL `WaitingApproval` resume & reject reconciliation, and closed-loop counters in `runtime status` and `omega-kernel top`.
+- **Security Boundaries & Governance Red Lines (`#373`):** Added `SECURITY_BOUNDARIES.md` (cross-linked from `SECURITY.md`) codifying the defensive safe zone, 5 non-negotiable red lines, explicit non-goals/disclaimer, and 5 maintainer early-warning signals.
+- **Ubuntu E2E Smoke Test (`#374`):** Added `examples/runtime/ubuntu_smoke_test.sh` verifying `init --os-profile ubuntu`, full daemon sensor/inbox/webhook execution, `top`, and `mcp-view --trace-log` in one command.
+
+### Changed
+- Bump the Rust crate, Python binding, and plugin manifest versions to `3.1.0`.
+
 ## [3.0.0] - 2026-12-10
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v3.0.0.md).
