@@ -14,15 +14,16 @@ use omega_cognitive_kernel::runtime::{
     InMemoryTaskQueue, MarkdownMemoryStore, McpServerPolicy, McpServerTransport, McpToolAggregator,
     McpTransport, MemoryProvider, ModelProvider, ModelRequest, ModelResponse,
     OpenAiCompatibleConfig, ReflectionPolicy, RuntimeConfig, StepBudget, TaskQueue, TaskRecord,
-    TaskRunner, TaskStatus, TraceLog, TriggerEvent, TriggerSource, WebhookConfig, WebhookSensor,
-    DEFAULT_APPROVAL_TTL_SECS, DEFAULT_FS_DEBOUNCE_MS, DEFAULT_MAX_REFLECTION_RETRIES,
-    DEFAULT_MAX_STEPS, DEFAULT_MAX_TOKENS, DEFAULT_MAX_WEBHOOK_BODY_BYTES,
-    DEFAULT_WALL_CLOCK_TIMEOUT_MS,
+    TaskRunner, TaskStatus, ToolSpec, TraceLog, TriggerEvent, TriggerSource, WebhookConfig,
+    WebhookSensor, DEFAULT_APPROVAL_TTL_SECS, DEFAULT_FS_DEBOUNCE_MS,
+    DEFAULT_MAX_REFLECTION_RETRIES, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOKENS,
+    DEFAULT_MAX_WEBHOOK_BODY_BYTES, DEFAULT_WALL_CLOCK_TIMEOUT_MS,
 };
+use omega_cognitive_kernel::safety::Vault;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -91,6 +92,8 @@ pub(crate) struct DaemonConfigFile {
     pub(crate) model: Option<OpenAiCompatibleConfig>,
     #[serde(default)]
     pub(crate) mcp_servers: Vec<DaemonMcpServerSpec>,
+    #[serde(default)]
+    pub(crate) tools: Vec<ToolSpec>,
     #[serde(default)]
     pub(crate) cron_sensors: Vec<DaemonCronSpec>,
     #[serde(default)]
@@ -163,6 +166,7 @@ pub(crate) struct DaemonLoopOptions {
     pub(crate) reflection_max_retries: u32,
     pub(crate) enable_memory: bool,
     pub(crate) enable_trace_log: bool,
+    pub(crate) available_tools: Vec<ToolSpec>,
     pub(crate) cron_sensors: Vec<DaemonCronSpec>,
     pub(crate) file_watch_sensors: Vec<DaemonFileWatchSpec>,
     pub(crate) webhook: Option<DaemonWebhookSpec>,
@@ -179,6 +183,7 @@ impl Default for DaemonLoopOptions {
             reflection_max_retries: DEFAULT_MAX_REFLECTION_RETRIES,
             enable_memory: true,
             enable_trace_log: true,
+            available_tools: Vec::new(),
             cron_sensors: Vec::new(),
             file_watch_sensors: Vec::new(),
             webhook: None,
@@ -282,8 +287,60 @@ fn build_aggregator(
     Ok(agg)
 }
 
-fn build_memory_provider(state_dir: &Path) -> Result<Arc<dyn MemoryProvider>> {
+fn write_atomic_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("failed to create dir {}", parent.display()))?;
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("state");
+    let tmp_path = parent.join(format!(
+        ".{file_name}.tmp.{}",
+        omega_cognitive_kernel::new_uuid()
+    ));
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&tmp_path)
+        .with_context(|| format!("failed to create temp file {}", tmp_path.display()))?;
+    if let Err(err) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| format!("failed to write {}", tmp_path.display()));
+    }
+    drop(file);
+    std::fs::rename(&tmp_path, path)
+        .with_context(|| format!("failed to atomically replace {}", path.display()))?;
+    Ok(())
+}
+
+fn resolve_state_vault(encrypt_state: bool) -> Result<Option<Vault>> {
+    if !encrypt_state {
+        return Ok(None);
+    }
+    let key = std::env::var("OMEGA_STATE_KEY").unwrap_or_default();
+    if key.trim().is_empty() {
+        anyhow::bail!(
+            "--encrypt-state / encrypt_state=true requires a non-empty OMEGA_STATE_KEY environment variable (fail-closed)"
+        );
+    }
+    let vault = Vault::from_secret(&key, b"omega-agent-runtime-v1", 10_000)
+        .context("failed to initialize Vault from OMEGA_STATE_KEY")?;
+    Ok(Some(vault))
+}
+
+fn build_memory_provider(
+    state_dir: &Path,
+    vault: Option<Vault>,
+) -> Result<Arc<dyn MemoryProvider>> {
     let mem_dir = state_dir.join("memory");
+    if let Some(v) = vault {
+        let md_store = MarkdownMemoryStore::open_encrypted(&mem_dir, v)?;
+        return Ok(Arc::new(md_store));
+    }
     let md_store = MarkdownMemoryStore::open(&mem_dir)?;
     #[cfg(feature = "sqlite")]
     {
@@ -355,7 +412,7 @@ impl InboxConsumer {
             }
         }
         self.offset = self.offset.saturating_add(complete.len() as u64);
-        std::fs::write(&self.offset_path, self.offset.to_string())?;
+        write_atomic_file(&self.offset_path, self.offset.to_string().as_bytes())?;
         Ok(events)
     }
 }
@@ -383,29 +440,40 @@ impl FileWatchPoller {
     }
 
     fn poll(&mut self) -> Vec<TriggerEvent> {
+        const MAX_WATCH_DEPTH: usize = 16;
         let mut events = Vec::new();
+        let mut seen_paths = HashSet::new();
         let now = Instant::now();
         for root in &self.roots {
             if !root.exists() {
                 continue;
             }
-            let mut stack = vec![root.clone()];
-            while let Some(dir) = stack.pop() {
+            let mut stack = vec![(root.clone(), 0usize)];
+            while let Some((dir, depth)) = stack.pop() {
                 let Ok(entries) = std::fs::read_dir(&dir) else {
                     continue;
                 };
                 for entry in entries.flatten() {
+                    let Ok(ft) = entry.file_type() else {
+                        continue;
+                    };
+                    if ft.is_symlink() {
+                        continue;
+                    }
                     let path = entry.path();
+                    if ft.is_dir() {
+                        if depth < MAX_WATCH_DEPTH {
+                            stack.push((path, depth + 1));
+                        }
+                        continue;
+                    }
+                    if !ft.is_file() {
+                        continue;
+                    }
                     let Ok(meta) = entry.metadata() else {
                         continue;
                     };
-                    if meta.is_dir() {
-                        stack.push(path);
-                        continue;
-                    }
-                    if !meta.is_file() {
-                        continue;
-                    }
+                    seen_paths.insert(path.clone());
                     let mtime_ns = meta
                         .modified()
                         .ok()
@@ -427,6 +495,8 @@ impl FileWatchPoller {
                 }
             }
         }
+        self.fingerprints
+            .retain(|path, _| seen_paths.contains(path));
         events
     }
 }
@@ -533,9 +603,7 @@ fn reconcile_waiting_approvals<Q: TaskQueue, P: ModelProvider>(
 fn write_status_snapshot(state_dir: &Path, snapshot: &RuntimeStatusSnapshot) -> Result<()> {
     let status_path = state_dir.join("runtime_status.json");
     let json = serde_json::to_string_pretty(snapshot)?;
-    std::fs::write(&status_path, json)
-        .with_context(|| format!("failed to write {}", status_path.display()))?;
-    Ok(())
+    write_atomic_file(&status_path, json.as_bytes())
 }
 
 pub(crate) fn run_loop_with_queue<Q: TaskQueue>(
@@ -562,6 +630,7 @@ pub(crate) fn run_loop_with_queue<Q: TaskQueue>(
         }
     }
 
+    let state_vault = resolve_state_vault(config.encrypt_state)?;
     let approval_store = Arc::new(ApprovalStore::open(
         config.state_dir.join("approvals.json"),
     )?);
@@ -570,7 +639,7 @@ pub(crate) fn run_loop_with_queue<Q: TaskQueue>(
         Arc::new(DynProvider(provider)),
         aggregator,
         opts.system_prompt.clone(),
-        Vec::new(),
+        opts.available_tools.clone(),
     )
     .with_approval_store(Arc::clone(&approval_store))
     .with_approval_ttl_secs(opts.approval_ttl_secs)
@@ -583,7 +652,7 @@ pub(crate) fn run_loop_with_queue<Q: TaskQueue>(
         runner = runner.with_trace_log(trace_log);
     }
     if opts.enable_memory {
-        let memory = build_memory_provider(&config.state_dir)?;
+        let memory = build_memory_provider(&config.state_dir, state_vault)?;
         runner = runner.with_memory_provider(memory);
     }
 
@@ -758,6 +827,7 @@ pub(crate) fn run_daemon(args: &DaemonArgs) -> Result<RuntimeStatusSnapshot> {
             .unwrap_or(DEFAULT_MAX_REFLECTION_RETRIES),
         enable_memory: file_cfg.enable_memory.unwrap_or(true),
         enable_trace_log: file_cfg.enable_trace_log.unwrap_or(true),
+        available_tools: file_cfg.tools,
         cron_sensors: file_cfg.cron_sensors,
         file_watch_sensors: file_cfg.file_watch_sensors,
         webhook: file_cfg.webhook,
@@ -1145,6 +1215,62 @@ mod tests {
         assert_eq!(snap2.completed_tasks, 1);
         assert_eq!(snap2.failed_tasks, 1);
         assert_eq!(exec_count.load(Ordering::SeqCst), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn daemon_encrypt_state_fails_closed_without_key() {
+        let dir = std::env::temp_dir().join(format!(
+            "omega_daemon_encrypt_nokey_{}",
+            omega_cognitive_kernel::new_uuid()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        if std::env::var("OMEGA_STATE_KEY")
+            .map(|v| v.trim().is_empty())
+            .unwrap_or(true)
+        {
+            let args = DaemonArgs {
+                daemon_config: None,
+                state_dir: dir.clone(),
+                heartbeat_secs: 1,
+                max_steps: 4,
+                max_tokens: 4_000,
+                timeout_ms: 10_000,
+                encrypt_state: true,
+                once: true,
+                max_ticks: None,
+            };
+            assert!(run_daemon(&args).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_watch_poller_prunes_deleted_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "omega_watch_prune_{}",
+            omega_cognitive_kernel::new_uuid()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create watch dir");
+        let f = dir.join("ephemeral.txt");
+        std::fs::write(&f, "hello").expect("write file");
+
+        let mut poller = FileWatchPoller::new(&DaemonFileWatchSpec {
+            topic: "fs.test".into(),
+            allowed_roots: vec![dir.clone()],
+            debounce_ms: 10,
+        })
+        .expect("create poller");
+        let events1 = poller.poll();
+        assert_eq!(events1.len(), 1);
+        assert_eq!(poller.fingerprints.len(), 1);
+
+        std::fs::remove_file(&f).expect("delete file");
+        let events2 = poller.poll();
+        assert!(events2.is_empty());
+        assert_eq!(poller.fingerprints.len(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -478,7 +478,7 @@ impl ApprovalStore {
         let ticket = data
             .tickets
             .get_mut(&ticket_id)
-            .expect("matched ticket must exist");
+            .ok_or_else(|| OmegaError::Persist(format!("approval ticket {ticket_id} vanished")))?;
         ticket.consumed = true;
         let consumed_ticket = ticket.clone();
         self.save_unlocked(&data)?;

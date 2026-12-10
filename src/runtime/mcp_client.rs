@@ -662,7 +662,9 @@ impl McpToolAggregator {
             return Err(err);
         }
 
-        let transport = transport.expect("allowed call always carries a transport");
+        let transport = transport.ok_or_else(|| {
+            OmegaError::Config(format!("MCP server '{server}' missing transport"))
+        })?;
         if self.classify_tool(server, tool)? == ToolRiskTier::ReversibleWrite {
             if let Some(hook) = &self.checkpoint_hook {
                 let cp_id = hook.create_checkpoint(trace_id, task_id, server, tool, arguments)?;
