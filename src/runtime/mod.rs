@@ -13,6 +13,7 @@ pub mod mcp_client;
 pub mod memory_store;
 pub mod provider;
 pub mod queue;
+pub mod reflection;
 pub mod risk;
 pub mod runner;
 pub mod sensors;
@@ -54,6 +55,9 @@ pub use provider::{
     ModelRequest, ModelResponse, OpenAiCompatibleConfig, ToolCallRequest, ToolSpec,
 };
 pub use queue::{InMemoryTaskQueue, TaskQueue};
+pub use reflection::{
+    BoundedReflector, ReflectionOutcome, ReflectionPolicy, DEFAULT_MAX_REFLECTION_RETRIES,
+};
 pub use risk::{
     CheckpointHook, InMemoryCheckpointHook, RiskDecision, ToolCheckpointRecord, ToolRiskMatrix,
     ToolRiskTier,

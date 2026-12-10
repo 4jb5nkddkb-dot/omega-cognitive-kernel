@@ -178,12 +178,19 @@ pub trait CheckpointHook: Send + Sync {
         tool: &str,
         arguments: &Value,
     ) -> Result<Uuid>;
+
+    /// Restore state to a previously created `checkpoint_id` after a failed reversible write.
+    fn rollback_checkpoint(&self, checkpoint_id: Uuid, reason: &str) -> Result<()> {
+        let _ = (checkpoint_id, reason);
+        Ok(())
+    }
 }
 
 /// Thread-safe in-memory [`CheckpointHook`] for testing and embedded runtimes.
 #[derive(Debug, Default)]
 pub struct InMemoryCheckpointHook {
     records: Mutex<Vec<ToolCheckpointRecord>>,
+    rollbacks: Mutex<Vec<(Uuid, String)>>,
 }
 
 impl InMemoryCheckpointHook {
@@ -198,6 +205,14 @@ impl InMemoryCheckpointHook {
             .lock()
             .map(|guard| guard.clone())
             .map_err(|_| OmegaError::Persist("checkpoint hook lock poisoned".into()))
+    }
+
+    /// Return all `(checkpoint_id, reason)` rollback operations recorded so far.
+    pub fn rollbacks(&self) -> Result<Vec<(Uuid, String)>> {
+        self.rollbacks
+            .lock()
+            .map(|guard| guard.clone())
+            .map_err(|_| OmegaError::Persist("checkpoint rollback lock poisoned".into()))
     }
 }
 
@@ -226,6 +241,15 @@ impl CheckpointHook for InMemoryCheckpointHook {
             .map_err(|_| OmegaError::Persist("checkpoint hook lock poisoned".into()))?;
         guard.push(record);
         Ok(checkpoint_id)
+    }
+
+    fn rollback_checkpoint(&self, checkpoint_id: Uuid, reason: &str) -> Result<()> {
+        let mut guard = self
+            .rollbacks
+            .lock()
+            .map_err(|_| OmegaError::Persist("checkpoint rollback lock poisoned".into()))?;
+        guard.push((checkpoint_id, reason.to_string()));
+        Ok(())
     }
 }
 

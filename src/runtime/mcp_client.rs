@@ -476,6 +476,60 @@ impl McpToolAggregator {
         arguments: &Value,
         approval_ticket_id: Option<Uuid>,
     ) -> Result<Value> {
+        let (result, _checkpoint_id) = self.invoke_with_approval_and_checkpoint(
+            trace_id,
+            task_id,
+            server,
+            tool,
+            arguments,
+            approval_ticket_id,
+        );
+        result
+    }
+
+    /// Trigger rollback on the attached [`CheckpointHook`] for `checkpoint_id`.
+    pub fn rollback_checkpoint(&self, checkpoint_id: Uuid, reason: &str) -> Result<()> {
+        if let Some(hook) = &self.checkpoint_hook {
+            hook.rollback_checkpoint(checkpoint_id, reason)?;
+        }
+        Ok(())
+    }
+
+    /// Invoke `tool` on `server` and return both the tool outcome and any pre-execution
+    /// `checkpoint_id` created for a `reversible_write` tool.
+    pub fn invoke_with_approval_and_checkpoint(
+        &self,
+        trace_id: Uuid,
+        task_id: Uuid,
+        server: &str,
+        tool: &str,
+        arguments: &Value,
+        approval_ticket_id: Option<Uuid>,
+    ) -> (Result<Value>, Option<Uuid>) {
+        let mut created_checkpoint = None;
+        let res = self.invoke_inner(
+            trace_id,
+            task_id,
+            server,
+            tool,
+            arguments,
+            approval_ticket_id,
+            &mut created_checkpoint,
+        );
+        (res, created_checkpoint)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn invoke_inner(
+        &self,
+        trace_id: Uuid,
+        task_id: Uuid,
+        server: &str,
+        tool: &str,
+        arguments: &Value,
+        approval_ticket_id: Option<Uuid>,
+        created_checkpoint: &mut Option<Uuid>,
+    ) -> Result<Value> {
         let (transport, decision_record, block_error) = {
             let mut guard = self
                 .servers
@@ -611,7 +665,8 @@ impl McpToolAggregator {
         let transport = transport.expect("allowed call always carries a transport");
         if self.classify_tool(server, tool)? == ToolRiskTier::ReversibleWrite {
             if let Some(hook) = &self.checkpoint_hook {
-                let _ = hook.create_checkpoint(trace_id, task_id, server, tool, arguments)?;
+                let cp_id = hook.create_checkpoint(trace_id, task_id, server, tool, arguments)?;
+                *created_checkpoint = Some(cp_id);
             }
         }
         let outcome = transport.call_tool(server, tool, arguments);
