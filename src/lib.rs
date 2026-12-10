@@ -102,6 +102,10 @@ pub mod planning;
 mod private_fs;
 #[doc(hidden)]
 pub mod reactor;
+/// Autonomous agent runtime contracts, async event bus, durable task queue, and budget guardrails.
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+pub mod runtime;
 /// Authorization, action-boundary, and storage-protection APIs.
 pub mod safety;
 #[cfg(feature = "std")]
@@ -140,6 +144,17 @@ pub use orchestrator::{OmegaOrchestrator, StepResult};
 pub use persist::AsyncStateStore;
 #[cfg(feature = "std")]
 pub use persist::{KernelSnapshot, CURRENT_SCHEMA_VERSION, DEFAULT_STATE_PATH};
+#[cfg(feature = "sqlite")]
+#[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
+pub use runtime::SqliteTaskQueue;
+#[cfg(feature = "std")]
+pub use runtime::{
+    BudgetUsage, BudgetVerdict, BudgetViolation, InMemoryTaskQueue, RuntimeConfig, StepBudget,
+    TaskQueue, TaskRecord, TaskStatus, TriggerEvent, TriggerSource,
+};
+#[cfg(any(feature = "runtime", feature = "async"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "runtime", feature = "async"))))]
+pub use runtime::{EventBus, EventSubscription};
 #[cfg(feature = "std")]
 pub use task::{
     run_bandit_task, run_l1_l2_factorial_benchmark, run_l2_benchmark, run_l2_benchmark_scenario,
