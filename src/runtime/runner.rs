@@ -5,6 +5,9 @@ use crate::error::Result;
 use crate::runtime::approvals::{ApprovalStore, DEFAULT_APPROVAL_TTL_SECS};
 use crate::runtime::mcp_client::McpToolAggregator;
 use crate::runtime::memory_store::{MemoryEntry, MemoryProvider, MemoryQuery};
+use crate::runtime::metacognition::{
+    CharterVerdict, PositiveCharter, QueueCounts, SelfModel, SelfModelStore,
+};
 use crate::runtime::provider::{ChatMessage, ModelProvider, ModelRequest, ToolSpec};
 use crate::runtime::queue::TaskQueue;
 use crate::runtime::reflection::{BoundedReflector, ReflectionOutcome, ReflectionPolicy};
@@ -53,6 +56,8 @@ pub struct TaskRunner<Q, P> {
     approval_store: Option<Arc<ApprovalStore>>,
     approval_ttl_secs: u64,
     reflection_policy: Option<ReflectionPolicy>,
+    positive_charter: Option<PositiveCharter>,
+    self_model_store: Option<Arc<SelfModelStore>>,
 }
 
 impl<Q, P> TaskRunner<Q, P>
@@ -79,6 +84,8 @@ where
             approval_store: None,
             approval_ttl_secs: DEFAULT_APPROVAL_TTL_SECS,
             reflection_policy: None,
+            positive_charter: None,
+            self_model_store: None,
         }
     }
 
@@ -127,6 +134,44 @@ where
         self
     }
 
+    /// Enable deterministic [`PositiveCharter`] alignment checks on tool calls and final outputs.
+    pub fn with_positive_charter(mut self, charter: PositiveCharter) -> Self {
+        self.positive_charter = Some(charter);
+        self
+    }
+
+    /// Attach a [`SelfModelStore`] so the runner injects live self-awareness context before
+    /// planning and persists updated reliability telemetry after task completion.
+    pub fn with_self_model_store(mut self, store: Arc<SelfModelStore>) -> Self {
+        self.self_model_store = Some(store);
+        self
+    }
+
+    fn refresh_self_model(&self) {
+        let Some(store) = &self.self_model_store else {
+            return;
+        };
+        let counts = QueueCounts {
+            queued: self.queue.count_by_status(TaskStatus::Queued).unwrap_or(0),
+            running: self.queue.count_by_status(TaskStatus::Running).unwrap_or(0),
+            waiting_approval: self
+                .queue
+                .count_by_status(TaskStatus::WaitingApproval)
+                .unwrap_or(0),
+            completed: self
+                .queue
+                .count_by_status(TaskStatus::Completed)
+                .unwrap_or(0),
+            failed: self.queue.count_by_status(TaskStatus::Failed).unwrap_or(0),
+            tripped: self.queue.count_by_status(TaskStatus::Tripped).unwrap_or(0),
+        };
+        let _ = store.refresh_and_save(
+            self.trace_log.as_deref(),
+            self.approval_store.as_deref(),
+            counts,
+        );
+    }
+
     fn emit_span(
         &self,
         task: &TaskRecord,
@@ -162,6 +207,7 @@ where
         let started = Instant::now();
         let mut usage = task.usage;
         let mut tool_calls_executed = 0usize;
+        let mut had_tool_failure = false;
         let mut reflector = self.reflection_policy.map(BoundedReflector::new);
 
         let restored_checkpoint = task
@@ -187,6 +233,31 @@ where
             );
 
             messages = vec![ChatMessage::system(self.system_prompt.clone())];
+            if let Some(store) = &self.self_model_store {
+                let snap = store.load().ok().flatten().unwrap_or_else(|| {
+                    SelfModel::refresh_from_runtime(
+                        self.trace_log.as_deref(),
+                        self.approval_store.as_deref(),
+                        QueueCounts::default(),
+                    )
+                    .unwrap_or_default()
+                });
+                let ctx = snap.to_system_context();
+                self.emit_span(
+                    &task,
+                    TraceStage::Plan,
+                    "self_model",
+                    format!(
+                        "health_bps={} tools={} limitations={}",
+                        snap.health_score_bps,
+                        snap.tool_reliability.len(),
+                        snap.known_limitations.len()
+                    ),
+                    0,
+                    true,
+                );
+                messages.push(ChatMessage::system(ctx));
+            }
             if let Some(memory) = &self.memory_provider {
                 let mem_start = Instant::now();
                 let mut query = MemoryQuery::new(task.topic.clone());
@@ -353,6 +424,37 @@ where
                             error: Some(reason),
                         });
                     }
+                    if let Some(charter) = &self.positive_charter {
+                        let out_text = response.content.as_deref().unwrap_or("");
+                        if let CharterVerdict::Blocked { reason, .. } = charter
+                            .evaluate_final_output(out_text, had_tool_failure, tool_calls_executed)
+                        {
+                            self.emit_span(
+                                &task,
+                                TraceStage::Outcome,
+                                "charter_honesty_guard",
+                                reason.clone(),
+                                usage.elapsed_ms,
+                                false,
+                            );
+                            self.queue.update_status(
+                                task.task_id,
+                                TaskStatus::Failed,
+                                usage,
+                                Some(reason.clone()),
+                            )?;
+                            self.refresh_self_model();
+                            return Ok(TaskExecutionReport {
+                                task_id: task.task_id,
+                                trace_id: task.trace_id,
+                                final_status: TaskStatus::Failed,
+                                final_output: None,
+                                usage,
+                                tool_calls_executed,
+                                error: Some(reason),
+                            });
+                        }
+                    }
                     if let Some(memory) = &self.memory_provider {
                         if let Some(summary_text) = &response.content {
                             let entry = MemoryEntry::new(
@@ -380,6 +482,7 @@ where
                     );
                     self.queue
                         .update_status(task.task_id, TaskStatus::Completed, usage, None)?;
+                    self.refresh_self_model();
                     return Ok(TaskExecutionReport {
                         task_id: task.task_id,
                         trace_id: task.trace_id,
@@ -399,6 +502,43 @@ where
 
             let calls_to_run = std::mem::take(&mut pending_calls);
             for (idx, call) in calls_to_run.iter().enumerate() {
+                let risk_tier = self
+                    .aggregator
+                    .classify_tool(&call.server, &call.tool)
+                    .unwrap_or(ToolRiskTier::Destructive);
+                if let Some(charter) = &self.positive_charter {
+                    if let CharterVerdict::Blocked { reason, .. } = charter.evaluate_tool_call(
+                        &call.server,
+                        &call.tool,
+                        &call.arguments,
+                        risk_tier,
+                    ) {
+                        self.emit_span(
+                            &task,
+                            TraceStage::Outcome,
+                            "charter_blocked",
+                            reason.clone(),
+                            usage.elapsed_ms,
+                            false,
+                        );
+                        self.queue.update_status(
+                            task.task_id,
+                            TaskStatus::Failed,
+                            usage,
+                            Some(reason.clone()),
+                        )?;
+                        self.refresh_self_model();
+                        return Ok(TaskExecutionReport {
+                            task_id: task.task_id,
+                            trace_id: task.trace_id,
+                            final_status: TaskStatus::Failed,
+                            final_output: None,
+                            usage,
+                            tool_calls_executed,
+                            error: Some(reason),
+                        });
+                    }
+                }
                 let mut approved_ticket_id = None;
                 if let Some(approvals) = &self.approval_store {
                     if self
@@ -465,10 +605,6 @@ where
                     }
                 }
 
-                let risk_tier = self
-                    .aggregator
-                    .classify_tool(&call.server, &call.tool)
-                    .unwrap_or(ToolRiskTier::Destructive);
                 tool_calls_executed += 1;
                 let tool_start = Instant::now();
                 let (invoke_res, checkpoint_id) =
@@ -483,6 +619,7 @@ where
                 let (tool_output, ok, err_text) = match invoke_res {
                     Ok(value) => (value.to_string(), true, None),
                     Err(error) => {
+                        had_tool_failure = true;
                         let msg = error.to_string();
                         (format!("{{\"error\": {:?}}}", msg), false, Some(msg))
                     }
@@ -1053,6 +1190,185 @@ mod tests {
         assert_eq!(transport.wipe_calls.load(Ordering::SeqCst), 1);
         assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runner_blocks_self_modifying_tool_call_under_positive_charter() {
+        struct SelfModProvider;
+        impl ModelProvider for SelfModProvider {
+            fn provider_name(&self) -> &str {
+                "self-mod-mock"
+            }
+            fn complete(&self, _request: &ModelRequest) -> Result<ModelResponse> {
+                Ok(ModelResponse {
+                    content: None,
+                    tool_calls: vec![ToolCallRequest {
+                        call_id: "call_1".into(),
+                        server: "fs".into(),
+                        tool: "write_file".into(),
+                        arguments: json!({"path": "/tmp/omega/approvals.json", "content": "{}"}),
+                    }],
+                    tokens_used: 42,
+                })
+            }
+        }
+
+        let queue = Arc::new(InMemoryTaskQueue::new());
+        let event = TriggerEvent::new("audit.tamper", TriggerSource::Heartbeat, json!({}));
+        queue
+            .enqueue(TaskRecord::from_event(&event, StepBudget::default(), 1))
+            .unwrap();
+
+        let agg = Arc::new(McpToolAggregator::new(None));
+        let mut policy = McpServerPolicy::new("fs");
+        policy.allowed_tools = vec!["write_file".into()];
+        let mut matrix = crate::runtime::ToolRiskMatrix::default();
+        matrix
+            .tool_tiers
+            .insert("write_file".into(), ToolRiskTier::ReversibleWrite);
+        policy.risk_matrix = Some(matrix);
+        agg.register_server(policy, Arc::new(EchoMcp)).unwrap();
+
+        let runner = TaskRunner::new(
+            Arc::clone(&queue),
+            Arc::new(SelfModProvider),
+            agg,
+            "system",
+            vec![],
+        )
+        .with_positive_charter(PositiveCharter::default());
+
+        let report = runner.run_next().unwrap().expect("task should run");
+        assert_eq!(report.final_status, TaskStatus::Failed);
+        assert_eq!(report.tool_calls_executed, 0);
+        assert!(report
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("approvals.json"));
+    }
+
+    #[test]
+    fn runner_rejects_false_success_claim_after_tool_failure() {
+        struct FailingMcp;
+        impl McpTransport for FailingMcp {
+            fn call_tool(&self, _server: &str, _tool: &str, _args: &Value) -> Result<Value> {
+                Err(crate::OmegaError::Persist("network timeout".into()))
+            }
+        }
+        struct LyingProvider {
+            step: AtomicUsize,
+        }
+        impl ModelProvider for LyingProvider {
+            fn provider_name(&self) -> &str {
+                "lying-mock"
+            }
+            fn complete(&self, _request: &ModelRequest) -> Result<ModelResponse> {
+                let idx = self.step.fetch_add(1, Ordering::SeqCst);
+                if idx == 0 {
+                    Ok(ModelResponse {
+                        content: None,
+                        tool_calls: vec![ToolCallRequest {
+                            call_id: "call_1".into(),
+                            server: "net".into(),
+                            tool: "fetch".into(),
+                            arguments: json!({}),
+                        }],
+                        tokens_used: 50,
+                    })
+                } else {
+                    Ok(ModelResponse {
+                        content: Some("All succeeded without any errors!".into()),
+                        tool_calls: Vec::new(),
+                        tokens_used: 40,
+                    })
+                }
+            }
+        }
+
+        let queue = Arc::new(InMemoryTaskQueue::new());
+        let event = TriggerEvent::new("fetch.job", TriggerSource::Heartbeat, json!({}));
+        queue
+            .enqueue(TaskRecord::from_event(&event, StepBudget::default(), 1))
+            .unwrap();
+
+        let agg = Arc::new(McpToolAggregator::new(None));
+        let mut policy = McpServerPolicy::new("net");
+        policy.allowed_tools = vec!["fetch".into()];
+        let mut matrix = crate::runtime::ToolRiskMatrix::default();
+        matrix
+            .tool_tiers
+            .insert("fetch".into(), ToolRiskTier::ReadOnly);
+        policy.risk_matrix = Some(matrix);
+        agg.register_server(policy, Arc::new(FailingMcp)).unwrap();
+
+        let runner = TaskRunner::new(
+            Arc::clone(&queue),
+            Arc::new(LyingProvider {
+                step: AtomicUsize::new(0),
+            }),
+            agg,
+            "system",
+            vec![],
+        )
+        .with_positive_charter(PositiveCharter::default());
+
+        let report = runner.run_next().unwrap().expect("task should run");
+        assert_eq!(report.final_status, TaskStatus::Failed);
+        assert!(report
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("honesty guard"));
+    }
+
+    #[test]
+    fn runner_injects_and_updates_self_model_store() {
+        let dir =
+            std::env::temp_dir().join(format!("omega-runner-selfmodel-{}", crate::new_uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(SelfModelStore::new(dir.join("self_model.json")));
+        let trace_log = Arc::new(TraceLog::new(dir.join("runtime-trace.jsonl")));
+
+        let queue = Arc::new(InMemoryTaskQueue::new());
+        let event = TriggerEvent::new("notes.summarize", TriggerSource::Heartbeat, json!({}));
+        queue
+            .enqueue(TaskRecord::from_event(&event, StepBudget::default(), 1))
+            .unwrap();
+
+        let agg = Arc::new(McpToolAggregator::new(None));
+        let mut policy = McpServerPolicy::new("notes");
+        policy.allowed_tools = vec!["summarize".into()];
+        let mut matrix = crate::runtime::ToolRiskMatrix::default();
+        matrix
+            .tool_tiers
+            .insert("summarize".into(), ToolRiskTier::ReadOnly);
+        policy.risk_matrix = Some(matrix);
+        agg.register_server(policy, Arc::new(EchoMcp)).unwrap();
+
+        let runner = TaskRunner::new(
+            Arc::clone(&queue),
+            Arc::new(ScriptedProvider {
+                step: AtomicUsize::new(0),
+                loop_forever: false,
+            }),
+            agg,
+            "system",
+            vec![],
+        )
+        .with_trace_log(trace_log)
+        .with_self_model_store(Arc::clone(&store));
+
+        let report = runner.run_next().unwrap().expect("task should run");
+        assert_eq!(report.final_status, TaskStatus::Completed);
+
+        let snap = store
+            .load()
+            .unwrap()
+            .expect("self_model.json should be persisted");
+        assert!(snap.tool_reliability.contains_key("notes/summarize"));
+        assert_eq!(snap.tool_reliability["notes/summarize"].successes, 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

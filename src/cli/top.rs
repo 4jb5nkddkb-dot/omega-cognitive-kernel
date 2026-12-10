@@ -5,7 +5,7 @@
 use crate::cli::runtime::RuntimeStatusSnapshot;
 use anyhow::{anyhow, Result};
 use omega_cognitive_kernel::runtime::approvals::{ApprovalStatus, ApprovalStore};
-use omega_cognitive_kernel::runtime::TraceLog;
+use omega_cognitive_kernel::runtime::{SelfAwarenessSnapshot, SelfModelStore, TraceLog};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::Path;
@@ -56,6 +56,8 @@ pub(crate) struct TopSnapshot {
     pub(crate) memory: TopMemoryMetrics,
     pub(crate) traces: TopTraceMetrics,
     pub(crate) inbox_events: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) self_model: Option<SelfAwarenessSnapshot>,
 }
 
 fn scan_dir_stats(dir: &Path) -> (usize, u64) {
@@ -155,6 +157,10 @@ pub(crate) fn collect_top_snapshot(
     }
 
     let inbox_events = count_non_empty_lines(&state_dir.join("events_inbox.jsonl"));
+    let self_model = SelfModelStore::new(state_dir.join("self_model.json"))
+        .load()
+        .ok()
+        .flatten();
 
     Ok(TopSnapshot {
         state_dir: state_dir.display().to_string(),
@@ -164,6 +170,7 @@ pub(crate) fn collect_top_snapshot(
         memory,
         traces,
         inbox_events,
+        self_model,
     })
 }
 
@@ -242,6 +249,15 @@ pub(crate) fn render_top_screen(snap: &TopSnapshot) -> String {
         " OBSERVE      traces={}  spans={}  inbox_events={}\n",
         snap.traces.traces, snap.traces.spans, snap.inbox_events
     ));
+    if let Some(sm) = &snap.self_model {
+        out.push_str(&format!(
+            " SELF MODEL   health={:.1}%  tools={}  charter_blocks={}  limitations={}\n",
+            f64::from(sm.health_score_bps) / 100.0,
+            sm.tool_reliability.len(),
+            sm.charter_blocks,
+            sm.known_limitations.len()
+        ));
+    }
     out.push_str("========================================================================\n");
     out
 }

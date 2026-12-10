@@ -11,6 +11,7 @@ pub mod approvals;
 pub mod bus;
 pub mod mcp_client;
 pub mod memory_store;
+pub mod metacognition;
 pub mod provider;
 pub mod queue;
 pub mod reflection;
@@ -46,6 +47,10 @@ pub use memory_store::SqliteMemoryStore;
 pub use memory_store::{
     ConsolidationReport, InMemoryVectorIndex, MarkdownMemoryStore, MemoryEntry, MemoryHit,
     MemoryProvider, MemoryQuery, VectorIndex,
+};
+pub use metacognition::{
+    CharterPrinciple, CharterVerdict, PositiveCharter, QueueCounts, SelfAwarenessSnapshot,
+    SelfModel, SelfModelStore, ToolReliability,
 };
 #[cfg(feature = "ureq")]
 #[cfg_attr(docsrs, doc(cfg(feature = "ureq")))]
