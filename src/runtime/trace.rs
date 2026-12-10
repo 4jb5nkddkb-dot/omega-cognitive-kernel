@@ -97,6 +97,19 @@ pub struct TraceLog {
     redact_user_content: bool,
 }
 
+/// Maximum size (16 MiB) before `runtime-trace.jsonl` rotates to `.jsonl.1`.
+pub const MAX_TRACE_LOG_BYTES: u64 = 16 * 1024 * 1024;
+
+fn rotate_log_if_exceeds(path: &Path, max_bytes: u64) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if meta.len() >= max_bytes {
+            let backup = path.with_extension("jsonl.1");
+            let _ = std::fs::remove_file(&backup);
+            let _ = std::fs::rename(path, &backup);
+        }
+    }
+}
+
 impl TraceLog {
     /// Create a [`TraceLog`] targeting the JSONL audit file at `path`.
     pub fn new(path: impl Into<PathBuf>) -> Self {
@@ -129,6 +142,7 @@ impl TraceLog {
         duration_ms: u64,
         ok: bool,
     ) -> Result<()> {
+        rotate_log_if_exceeds(&self.path, MAX_TRACE_LOG_BYTES);
         let log = AuditLog {
             path: self.path.clone(),
         };
@@ -390,5 +404,18 @@ mod tests {
         assert_eq!(timelines[0].trace_id, trace_id);
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rotate_log_if_exceeds_moves_large_file_to_backup() {
+        let path = std::env::temp_dir().join(format!("omega_trace_rot_{}.jsonl", new_uuid()));
+        let backup = path.with_extension("jsonl.1");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&backup);
+        std::fs::write(&path, vec![b'a'; 128]).expect("write");
+        rotate_log_if_exceeds(&path, 64);
+        assert!(!path.exists());
+        assert!(backup.exists());
+        let _ = std::fs::remove_file(&backup);
     }
 }

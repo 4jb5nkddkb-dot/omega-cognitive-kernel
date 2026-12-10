@@ -271,6 +271,14 @@ impl ApprovalStore {
         ticket: &ApprovalTicket,
         note: Option<&str>,
     ) -> Result<()> {
+        const MAX_APPROVAL_AUDIT_BYTES: u64 = 8 * 1024 * 1024;
+        if let Ok(meta) = std::fs::metadata(&self.audit_path) {
+            if meta.len() >= MAX_APPROVAL_AUDIT_BYTES {
+                let backup = self.audit_path.with_extension("jsonl.1");
+                let _ = std::fs::remove_file(&backup);
+                let _ = std::fs::rename(&self.audit_path, &backup);
+            }
+        }
         let mut file = crate::private_fs::open_options()
             .create(true)
             .append(true)
