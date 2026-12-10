@@ -326,7 +326,7 @@ impl MarkdownMemoryStore {
         } else {
             markdown.into_bytes()
         };
-        std::fs::write(&path, bytes)
+        crate::private_fs::write_atomic(&path, &bytes)
             .map_err(|error| OmegaError::Memory(format!("write memory file: {error}")))?;
         Ok(())
     }

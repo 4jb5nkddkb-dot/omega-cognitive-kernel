@@ -379,7 +379,7 @@ where
                     if self
                         .aggregator
                         .classify_tool(&call.server, &call.tool)
-                        .unwrap_or(ToolRiskTier::ReadOnly)
+                        .unwrap_or(ToolRiskTier::Destructive)
                         == ToolRiskTier::Destructive
                     {
                         if let Some(ticket) = approvals.consume_approved_for_call(
