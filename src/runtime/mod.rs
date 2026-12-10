@@ -102,6 +102,7 @@ pub fn acquire_inbox_lock(state_dir: &std::path::Path) -> crate::error::Result<S
         .map_err(|error| {
             crate::error::OmegaError::Persist(format!("open inbox lock file: {error}"))
         })?;
+    #[cfg(not(target_arch = "wasm32"))]
     file.lock_exclusive()
         .map_err(|error| crate::error::OmegaError::Persist(format!("lock inbox file: {error}")))?;
     Ok(StateFileLockGuard { _file: file })
