@@ -1,13 +1,17 @@
-//! Autonomous Agent Runtime contracts, event bus, durable task queue, and step-budget guardrails.
+//! Autonomous Agent Runtime contracts, event bus, durable task queue, model-agnostic
+//! reasoning providers, outbound MCP tool aggregation, and step-budget guardrails.
 //!
-//! This module provides the foundational `v2.2.0` Phase 1 building blocks for running
-//! `omega-cognitive-kernel` as an event-driven, crash-recoverable background runtime while
-//! keeping `no_std`, `wasm32`, and Rust 1.89 MSRV core boundaries untouched.
+//! This module provides the `v2.2.0` building blocks for running `omega-cognitive-kernel`
+//! as an event-driven, crash-recoverable background runtime while keeping `no_std`,
+//! `wasm32`, and Rust 1.89 MSRV core boundaries untouched.
 
 #[cfg(any(feature = "runtime", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "runtime", feature = "async"))))]
 pub mod bus;
+pub mod mcp_client;
+pub mod provider;
 pub mod queue;
+pub mod runner;
 #[cfg(feature = "sqlite")]
 #[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
 pub mod sqlite_queue;
@@ -16,7 +20,23 @@ pub mod types;
 #[cfg(any(feature = "runtime", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "runtime", feature = "async"))))]
 pub use bus::{EventBus, EventSubscription};
+#[cfg(feature = "ureq")]
+#[cfg_attr(docsrs, doc(cfg(feature = "ureq")))]
+pub use mcp_client::HttpMcpTransport;
+#[cfg(any(unix, windows))]
+pub use mcp_client::StdioMcpTransport;
+pub use mcp_client::{
+    McpServerPolicy, McpServerTransport, McpToolAggregator, McpTransport, ToolAuditRecord,
+};
+#[cfg(feature = "ureq")]
+#[cfg_attr(docsrs, doc(cfg(feature = "ureq")))]
+pub use provider::OpenAiCompatibleProvider;
+pub use provider::{
+    parse_openai_chat_response, split_qualified_tool_name, ChatMessage, ChatRole, ModelProvider,
+    ModelRequest, ModelResponse, OpenAiCompatibleConfig, ToolCallRequest, ToolSpec,
+};
 pub use queue::{InMemoryTaskQueue, TaskQueue};
+pub use runner::{TaskExecutionReport, TaskRunner};
 #[cfg(feature = "sqlite")]
 #[cfg_attr(docsrs, doc(cfg(feature = "sqlite")))]
 pub use sqlite_queue::SqliteTaskQueue;
