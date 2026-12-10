@@ -59,7 +59,7 @@
   - 文件系统监听感知器（Linux `inotify` / 跨平台 `notify`，支持防抖与路径白名单）
   - 本地 Webhook HTTP 感知端点（复用 `mcp_auth` 的 API Key 鉴权）
 
-- [ ] **Phase 2 — 跨会话长期记忆引擎**
+- [x] **Phase 2 — 跨会话长期记忆引擎**
   - 在 `src/memory/` 上层构建 `MemoryProvider`：结合 SQLite FTS5 全文索引与本地 Markdown 知识归档（支持 `--encrypt-state` 加密金库）
   - 预留可选 `VectorIndex` Trait 槽位，保持默认零外部重型向量库依赖
   - 任务结束后自动触发 `consolidation` 记忆归档与权重衰减
