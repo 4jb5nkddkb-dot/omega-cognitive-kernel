@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-09
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v2.2.0.md).
+
+### Added
+- **Omega Agent Runtime Roadmap (`#356`):** Added `projects/v3.0-agent-runtime/ROADMAP.md` charting the `v2.2.0 → v3.0.0` autonomous agent runtime evolution track.
+- **Runtime Event Bus, Hard Budgets & SQLite Task Queue (`#357`):** Added optional `runtime` Cargo feature, `StepBudget` (`max_steps`, `max_tokens`, `wall_clock_timeout_ms`), `TriggerEvent` (`trace_id`), async `EventBus` / `EventSubscription`, `InMemoryTaskQueue`, and crash-recoverable WAL-backed `SqliteTaskQueue`.
+- **Model-Agnostic Reasoning & Outbound MCP Aggregator (`#358`):** Added `ModelProvider` / `OpenAiCompatibleProvider`, `McpToolAggregator` (`StdioMcpTransport`, `HttpMcpTransport`) with per-server allow/deny policies, bounded adaptive rate-limit valves, and fail-closed `fsync` write-ahead audit logging, plus bounded `TaskRunner`.
+- **Daemon & Runtime Status CLI (`#359`):** Added `omega-kernel daemon`, `omega-kernel runtime status [--json]`, and `docs/AGENT_RUNTIME.md`.
+
+### Changed
+- Bump the Rust crate, Python binding, and plugin manifest versions to `2.2.0`.
+
 ## [2.1.0] - 2026-12-08
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v2.1.0.md).
