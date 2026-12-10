@@ -531,6 +531,33 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: ApprovalsAction,
     },
+    /// Scaffold a hardened OS deployment profile (systemd + Cgroups v2 + private state dirs).
+    Init {
+        /// Target OS profile (currently `ubuntu` or `linux`).
+        #[arg(long, default_value = "ubuntu")]
+        os_profile: String,
+        /// Private runtime state directory to initialize and check permissions on.
+        #[arg(long, default_value = ".omega-runtime")]
+        state_dir: PathBuf,
+        /// Output directory where starter config, hardened systemd unit, and install script are written.
+        #[arg(long, default_value = ".omega-deploy")]
+        out_dir: PathBuf,
+        /// Dedicated unprivileged Linux user for the systemd unit.
+        #[arg(long, default_value = "omega")]
+        service_user: String,
+        /// Cgroups v2 `MemoryMax` ceiling for the daemon unit.
+        #[arg(long, default_value = "512M")]
+        memory_max: String,
+        /// Cgroups v2 `CPUQuota` ceiling for the daemon unit.
+        #[arg(long, default_value = "50%")]
+        cpu_quota: String,
+        /// Overwrite existing scaffold files in `--out-dir`.
+        #[arg(long)]
+        force: bool,
+        /// Emit machine-readable JSON report.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

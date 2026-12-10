@@ -1,0 +1,48 @@
+[Unit]
+Description=Omega Cognitive Kernel — Autonomous Agent Runtime Daemon
+Documentation=https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/docs/AGENT_RUNTIME.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=omega
+Group=omega
+WorkingDirectory=/var/lib/omega-runtime
+Environment=RUST_LOG=info
+EnvironmentFile=-/etc/omega-runtime/omega.env
+ExecStart=/usr/local/bin/omega-kernel daemon --config /etc/omega-runtime/omega-runtime.toml --state-dir /var/lib/omega-runtime --foreground --encrypt-state
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# Cgroups v2 hard resource ceilings
+MemoryAccounting=yes
+MemoryHigh=384M
+MemoryMax=512M
+CPUAccounting=yes
+CPUQuota=50%
+TasksAccounting=yes
+TasksMax=128
+
+# Kernel & filesystem sandboxing (least privilege)
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+UMask=0077
+ReadWritePaths=/var/lib/omega-runtime
+
+[Install]
+WantedBy=multi-user.target
