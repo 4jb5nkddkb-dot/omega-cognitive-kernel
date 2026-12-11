@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-10
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v3.2.0.md).
+
+### Added
+- **Deterministic `SelfModel` & `PositiveCharter` (`#381`):** Added `src/runtime/metacognition.rs` with `SelfModel` / `SelfModelStore` (`<state_dir>/self_model.json`, per-tool reliability, health score, constitutional boundaries, dynamic limitations) and `PositiveCharter` (anti-self-modification, least privilege, human sovereignty, truthful reporting, constructive beneficence), wired into `TaskRunner`, `omega-kernel daemon`, and `omega-kernel top`.
+
+### Fixed & Hardened
+- **7x24 Runtime Hardening Rounds 2-5 (`#377`, `#378`, `#379`, `#380`):** Bounded HTTP/stdio MCP response sizes with `ChildGuard` reaping, trailing-window `TraceLog` reads, safe log rotation for `events_inbox.jsonl` / `runtime-trace.jsonl` / `approvals-audit.jsonl`, durable `WaitingApprovalCheckpoint` persistence in SQLite/memory queues, `WebhookSensor` HTTP limits, `fs2` advisory locks (`approvals.lock`, `events_inbox.lock`, `daemon.lock`), periodic memory consolidation, and cooperative `daemon.stop` graceful shutdown.
+
+### Changed
+- Bump the Rust crate, Python binding, and plugin manifest versions to `3.2.0`.
+
 ## [3.1.0] - 2026-12-10
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v3.1.0.md).
