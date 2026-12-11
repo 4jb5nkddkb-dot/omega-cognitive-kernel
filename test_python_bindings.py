@@ -1060,3 +1060,10 @@ def test_runtime_controller_self_model_and_status(tmp_path):
     assert sm2["charter_blocks"] == 2
     assert sm2["health_score_bps"] == 9200
     assert ctrl.status()["self_model"]["charter_blocks"] == 2
+
+
+def test_runtime_controller_expands_tilde_state_dir(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    ctrl = ok.RuntimeController("~/.omega-runtime")
+    assert ctrl.state_dir == str(tmp_path / ".omega-runtime")

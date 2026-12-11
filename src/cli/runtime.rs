@@ -72,6 +72,17 @@ pub(crate) struct DaemonWebhookSpec {
     pub(crate) max_body_bytes: usize,
 }
 
+/// Nested `[budget]` table supported by `omega-runtime.toml` scaffolds.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct DaemonBudgetConfig {
+    #[serde(default)]
+    pub(crate) max_steps: Option<u32>,
+    #[serde(default)]
+    pub(crate) max_tokens: Option<u64>,
+    #[serde(default)]
+    pub(crate) wall_clock_timeout_ms: Option<u64>,
+}
+
 /// Optional configuration file loaded by `omega-kernel daemon --daemon-config`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct DaemonConfigFile {
@@ -85,6 +96,8 @@ pub(crate) struct DaemonConfigFile {
     pub(crate) max_tokens: Option<u64>,
     #[serde(default)]
     pub(crate) wall_clock_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub(crate) budget: Option<DaemonBudgetConfig>,
     #[serde(default)]
     pub(crate) encrypt_state: Option<bool>,
     #[serde(default)]
@@ -264,6 +277,23 @@ impl ModelProvider for DryRunProvider {
             tokens_used: 1,
         })
     }
+}
+
+fn expand_tilde_path(path: PathBuf) -> PathBuf {
+    let Some(raw) = path.to_str() else {
+        return path;
+    };
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    let Some(home_dir) = home else {
+        return path;
+    };
+    if raw == "~" {
+        return PathBuf::from(home_dir);
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        return PathBuf::from(home_dir).join(rest);
+    }
+    path
 }
 
 fn load_daemon_config(path: &Path) -> Result<DaemonConfigFile> {
@@ -902,18 +932,30 @@ pub(crate) fn run_daemon(args: &DaemonArgs) -> Result<RuntimeStatusSnapshot> {
         None => DaemonConfigFile::default(),
     };
 
-    let state_dir = file_cfg
-        .state_dir
-        .clone()
-        .unwrap_or_else(|| args.state_dir.clone());
+    let state_dir = expand_tilde_path(
+        file_cfg
+            .state_dir
+            .clone()
+            .unwrap_or_else(|| args.state_dir.clone()),
+    );
     let heartbeat_secs = file_cfg
         .heartbeat_interval_secs
         .unwrap_or(args.heartbeat_secs)
         .max(1);
+    let nested_budget = file_cfg.budget.as_ref();
     let budget = StepBudget {
-        max_steps: file_cfg.max_steps.unwrap_or(args.max_steps),
-        max_tokens: file_cfg.max_tokens.unwrap_or(args.max_tokens),
-        wall_clock_timeout_ms: file_cfg.wall_clock_timeout_ms.unwrap_or(args.timeout_ms),
+        max_steps: file_cfg
+            .max_steps
+            .or_else(|| nested_budget.and_then(|b| b.max_steps))
+            .unwrap_or(args.max_steps),
+        max_tokens: file_cfg
+            .max_tokens
+            .or_else(|| nested_budget.and_then(|b| b.max_tokens))
+            .unwrap_or(args.max_tokens),
+        wall_clock_timeout_ms: file_cfg
+            .wall_clock_timeout_ms
+            .or_else(|| nested_budget.and_then(|b| b.wall_clock_timeout_ms))
+            .unwrap_or(args.timeout_ms),
     };
     let runtime_cfg = RuntimeConfig {
         state_dir: state_dir.clone(),
@@ -1532,5 +1574,48 @@ Payload: {"dry_run_tool_call":{"server":"probe","tool":"run","arguments":{"fail"
             .as_deref()
             .unwrap_or_default()
             .contains("dry-run acknowledged"));
+    }
+
+    #[test]
+    fn daemon_config_parses_nested_budget_table_and_expands_tilde_state_dir() {
+        let raw_json = r#"{
+            "state_dir": "~/.omega-runtime",
+            "heartbeat_interval_secs": 60,
+            "budget": {
+                "max_steps": 12,
+                "max_tokens": 32000,
+                "wall_clock_timeout_ms": 120000
+            }
+        }"#;
+        let cfg: DaemonConfigFile =
+            serde_json::from_str(raw_json).expect("parse nested budget json");
+        let budget = cfg.budget.expect("nested budget");
+        assert_eq!(budget.max_steps, Some(12));
+        assert_eq!(budget.max_tokens, Some(32000));
+        assert_eq!(budget.wall_clock_timeout_ms, Some(120000));
+
+        #[cfg(feature = "toml")]
+        {
+            let raw_toml = r#"
+state_dir = "~/.omega-runtime"
+heartbeat_interval_secs = 60
+
+[budget]
+max_steps = 12
+max_tokens = 32000
+wall_clock_timeout_ms = 120000
+"#;
+            let toml_cfg: DaemonConfigFile =
+                toml::from_str(raw_toml).expect("parse nested budget toml");
+            let toml_budget = toml_cfg.budget.expect("nested budget toml");
+            assert_eq!(toml_budget.max_steps, Some(12));
+            assert_eq!(toml_budget.max_tokens, Some(32000));
+            assert_eq!(toml_budget.wall_clock_timeout_ms, Some(120000));
+        }
+
+        let expanded = expand_tilde_path(cfg.state_dir.expect("state_dir"));
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            assert_eq!(expanded, PathBuf::from(home).join(".omega-runtime"));
+        }
     }
 }
