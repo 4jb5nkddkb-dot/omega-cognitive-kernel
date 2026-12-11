@@ -493,6 +493,28 @@ impl TaskQueue for SqliteTaskQueue {
         }
         Ok(())
     }
+
+    fn prune_terminal_tasks(&self, retain_recent: usize) -> Result<usize> {
+        let retain = i64::try_from(retain_recent).unwrap_or(i64::MAX);
+        let conn = self
+            .connection
+            .lock()
+            .map_err(|_| OmegaError::Persist("SQLite task queue lock poisoned".into()))?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM omega_runtime_tasks
+                 WHERE status IN ('completed', 'failed', 'tripped')
+                   AND seq NOT IN (
+                       SELECT seq FROM omega_runtime_tasks
+                       WHERE status IN ('completed', 'failed', 'tripped')
+                       ORDER BY seq DESC
+                       LIMIT ?1
+                   )",
+                rusqlite::params![retain],
+            )
+            .map_err(|error| sqlite_queue_error("prune terminal tasks", error))?;
+        Ok(deleted)
+    }
 }
 
 #[cfg(test)]
@@ -595,6 +617,44 @@ mod tests {
             let cleared = q.get(task_id).expect("get 2").expect("exists 2");
             assert!(cleared.resume_checkpoint.is_none());
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sqlite_queue_prunes_old_terminal_tasks_while_keeping_recent_and_queued() {
+        let dir = std::env::temp_dir().join(format!("omega_sqlite_prune_{}", crate::new_uuid()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let db_path = dir.join("tasks.sqlite");
+
+        let q = SqliteTaskQueue::open(&db_path).expect("open");
+        let mut completed_ids = Vec::new();
+        for i in 0..4 {
+            let ev = TriggerEvent::new(format!("hb.{i}"), TriggerSource::Heartbeat, json!({}));
+            let task = TaskRecord::from_event(&ev, StepBudget::default(), 0);
+            let id = task.task_id;
+            q.enqueue(task).expect("enqueue");
+            q.update_status(id, TaskStatus::Completed, BudgetUsage::default(), None)
+                .expect("complete");
+            completed_ids.push(id);
+        }
+        let active_ev = TriggerEvent::new("active", TriggerSource::Heartbeat, json!({}));
+        let active = TaskRecord::from_event(&active_ev, StepBudget::default(), 1);
+        let active_id = active.task_id;
+        q.enqueue(active).expect("enqueue active");
+
+        let pruned = q.prune_terminal_tasks(2).expect("prune");
+        assert_eq!(pruned, 2);
+        assert_eq!(
+            q.count_by_status(TaskStatus::Completed).expect("completed"),
+            2
+        );
+        assert_eq!(q.count_by_status(TaskStatus::Queued).expect("queued"), 1);
+        assert!(q.get(completed_ids[0]).expect("get 0").is_none());
+        assert!(q.get(completed_ids[1]).expect("get 1").is_none());
+        assert!(q.get(completed_ids[2]).expect("get 2").is_some());
+        assert!(q.get(completed_ids[3]).expect("get 3").is_some());
+        assert!(q.get(active_id).expect("get active").is_some());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
