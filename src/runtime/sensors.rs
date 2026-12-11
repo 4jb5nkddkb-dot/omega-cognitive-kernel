@@ -44,7 +44,13 @@ impl CronSchedule {
             hours: parse_cron_field(fields[1], 0, 23)?,
             days_of_month: parse_cron_field(fields[2], 1, 31)?,
             months: parse_cron_field(fields[3], 1, 12)?,
-            days_of_week: parse_cron_field(fields[4], 0, 6)?,
+            days_of_week: {
+                let mut dow = parse_cron_field(fields[4], 0, 7)?;
+                if dow.remove(&7) {
+                    dow.insert(0);
+                }
+                dow
+            },
         })
     }
 
@@ -273,6 +279,14 @@ impl FileWatchSensor {
             json!({ "path": path_str, "kind": kind }),
         ))
     }
+
+    /// Prune debounce entries for paths no longer present in `active_paths` so 7x24 watchers
+    /// do not leak memory across transient file lifecycles.
+    pub fn retain_paths(&self, active_paths: &std::collections::HashSet<PathBuf>) {
+        if let Ok(mut seen) = self.last_seen.lock() {
+            seen.retain(|path, _| active_paths.contains(path));
+        }
+    }
 }
 
 /// Configuration for [`WebhookSensor`] (authenticated local HTTP ingress).
@@ -493,7 +507,7 @@ impl WebhookSensor {
         let path = parts.next().unwrap_or("");
 
         let mut headers = Vec::new();
-        let mut content_length = 0usize;
+        let mut content_length: Option<usize> = None;
         if bad_outcome.is_none() {
             loop {
                 match read_line_bounded(&mut reader, MAX_HTTP_LINE_BYTES) {
@@ -513,7 +527,20 @@ impl WebhookSensor {
                             let val = val.trim().to_string();
                             if name.eq_ignore_ascii_case("content-length") {
                                 match val.parse::<usize>() {
-                                    Ok(parsed) => content_length = parsed,
+                                    Ok(parsed) => {
+                                        if let Some(prev) = content_length {
+                                            if prev != parsed {
+                                                bad_outcome = Some(WebhookOutcome {
+                                                    status_code: 400,
+                                                    event: None,
+                                                    message: "conflicting Content-Length headers"
+                                                        .into(),
+                                                });
+                                                break;
+                                            }
+                                        }
+                                        content_length = Some(parsed);
+                                    }
                                     Err(_) => {
                                         bad_outcome = Some(WebhookOutcome {
                                             status_code: 400,
@@ -539,9 +566,10 @@ impl WebhookSensor {
             }
         }
 
+        let body_len = content_length.unwrap_or(0);
         let outcome = if let Some(early) = bad_outcome {
             early
-        } else if content_length > self.config.max_body_bytes {
+        } else if body_len > self.config.max_body_bytes {
             WebhookOutcome {
                 status_code: 413,
                 event: None,
@@ -551,8 +579,8 @@ impl WebhookSensor {
                 ),
             }
         } else {
-            let mut body = vec![0u8; content_length];
-            if content_length > 0 {
+            let mut body = vec![0u8; body_len];
+            if body_len > 0 {
                 reader.read_exact(&mut body).map_err(|error| {
                     OmegaError::Other(anyhow::anyhow!("read webhook body failed: {error}"))
                 })?;
@@ -611,6 +639,14 @@ mod tests {
         sensor.mark_finished();
         assert!(!sensor.is_in_flight());
         assert!(sensor.poll(t3).is_some());
+
+        // Standard cron accepts 7 as Sunday (normalized to 0).
+        let sunday_cron = CronSchedule::parse("0 9 * * 7").expect("dow=7 must parse as Sunday");
+        // 2026-12-13 is Sunday.
+        let sun = UtcTimestamp::from_rfc3339("2026-12-13T09:00:00Z").expect("sunday ts");
+        assert!(sunday_cron.matches(sun));
+        let mon = UtcTimestamp::from_rfc3339("2026-12-14T09:00:00Z").expect("monday ts");
+        assert!(!sunday_cron.matches(mon));
     }
 
     #[test]
@@ -742,5 +778,60 @@ mod tests {
         let (bad_len, too_big_hdr) = handle.join().expect("join");
         assert_eq!(bad_len.status_code, 400);
         assert_eq!(too_big_hdr.status_code, 431);
+    }
+
+    #[test]
+    fn file_watch_sensor_retain_paths_prunes_stale_entries() {
+        let sensor = FileWatchSensor::new(FileWatchConfig {
+            topic: "fs.inbox".into(),
+            allowed_roots: vec![PathBuf::from("/workspace/inbox")],
+            debounce_ms: 60_000,
+        })
+        .expect("valid config");
+        let now = Instant::now();
+        let a = PathBuf::from("/workspace/inbox/a.md");
+        let b = PathBuf::from("/workspace/inbox/b.md");
+        assert!(sensor.evaluate_change(&a, "created", now).is_some());
+        assert!(sensor.evaluate_change(&b, "created", now).is_some());
+
+        let mut active = std::collections::HashSet::new();
+        active.insert(a.clone());
+        sensor.retain_paths(&active);
+
+        // `a` is still within debounce window; `b` was pruned and fires immediately on re-appearance.
+        assert!(sensor.evaluate_change(&a, "modified", now).is_none());
+        assert!(sensor.evaluate_change(&b, "created", now).is_some());
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn webhook_sensor_rejects_conflicting_content_length_headers() {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, TcpStream};
+
+        let sensor = WebhookSensor::new(WebhookConfig {
+            endpoint: "/hooks/test".into(),
+            topic: "webhook.test".into(),
+            api_key: "secret-key-123".into(),
+            max_body_bytes: DEFAULT_MAX_WEBHOOK_BODY_BYTES,
+        })
+        .expect("valid webhook");
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+        let addr = listener.local_addr().expect("local addr");
+        let sensor_clone = sensor.clone();
+        let handle = std::thread::spawn(move || sensor_clone.accept_one(&listener));
+
+        let mut s = TcpStream::connect(addr).expect("connect");
+        s.write_all(
+            b"POST /hooks/test HTTP/1.1\r\nAuthorization: Bearer secret-key-123\r\nContent-Length: 2\r\nContent-Length: 4\r\n\r\n{}",
+        )
+        .expect("write");
+        let mut resp = String::new();
+        let _ = s.read_to_string(&mut resp);
+        assert!(resp.starts_with("HTTP/1.1 400"));
+
+        let outcome = handle.join().expect("thread").expect("outcome");
+        assert_eq!(outcome.status_code, 400);
     }
 }

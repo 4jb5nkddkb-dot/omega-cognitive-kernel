@@ -612,6 +612,7 @@ impl FileWatchPoller {
         }
         self.fingerprints
             .retain(|path, _| seen_paths.contains(path));
+        self.sensor.retain_paths(&seen_paths);
         events
     }
 }
