@@ -118,6 +118,9 @@ fn render_ubuntu_install_script(state_dir: &Path, service_user: &str) -> String 
 set -euo pipefail
 
 # One-shot Ubuntu/Linux installer for Omega Agent Runtime (systemd + Cgroups v2)
+SCRIPT_DIR="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
+cd "$SCRIPT_DIR"
+
 if [[ $EUID -ne 0 ]]; then
   echo "Please run as root (e.g. sudo ./install-ubuntu.sh)" >&2
   exit 1
@@ -223,6 +226,18 @@ pub(crate) fn run_init_profile(opts: &InitOptions<'_>) -> Result<InitProfileRepo
     write_scaffold_file(&config_path, &starter_cfg, opts.force)?;
     write_scaffold_file(&service_path, &unit_text, opts.force)?;
     write_scaffold_file(&script_path, &install_script, opts.force)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).with_context(
+            || {
+                format!(
+                    "failed to set executable permissions on {}",
+                    script_path.display()
+                )
+            },
+        )?;
+    }
 
     let permission_checks = dirs.iter().map(|d| inspect_dir_permissions(d)).collect();
     let created_files: Vec<String> = [config_path, service_path, script_path]
@@ -279,6 +294,18 @@ mod tests {
         assert!(unit.contains("PrivateTmp=yes"));
         assert!(unit.contains("NoNewPrivileges=yes"));
         assert!(unit.contains(&format!("ReadWritePaths={}", state_dir.display())));
+        let script = fs::read_to_string(out_dir.join("install-ubuntu.sh")).expect("read script");
+        assert!(script.contains("BASH_SOURCE[0]"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(out_dir.join("install-ubuntu.sh"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o755);
+        }
 
         // Second run without --force refuses to overwrite
         assert!(run_init_profile(&InitOptions {
