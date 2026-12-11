@@ -30,10 +30,18 @@ def test_runtime_controller_inject_event_and_status(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
+    # Without an active daemon.lock, stale runtime_status.json must report online=False.
     st = ctrl.status()
-    assert st["online"] is True
+    assert st["online"] is False
     assert st["daemon"]["pid"] == 1234
     assert st["inbox_events"] == 1
+
+    # Advancing events_inbox.offset to the end of events_inbox.jsonl zeroes pending inbox_events.
+    (tmp_path / "events_inbox.offset").write_text(
+        str(inbox.stat().st_size), encoding="utf-8"
+    )
+    st_drained = ctrl.status()
+    assert st_drained["inbox_events"] == 0
     assert st["memory"]["files"] == 1
     assert st["memory"]["total_bytes"] > 0
     assert st["approvals"]["total"] == 0

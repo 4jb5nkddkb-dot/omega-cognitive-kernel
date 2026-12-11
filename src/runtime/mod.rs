@@ -169,3 +169,128 @@ pub fn try_acquire_daemon_lock(
     })?;
     Ok(StateFileLockGuard { _file: file })
 }
+
+/// Probe whether an `omega-kernel daemon` process currently holds `<state_dir>/daemon.lock`.
+///
+/// Opens the lock file read-only and attempts a non-blocking shared lock without mutating
+/// or creating `state_dir`. Returns `false` if the lock file is missing or unlocked.
+pub fn is_daemon_running(state_dir: &std::path::Path) -> bool {
+    let lock_path = state_dir.join("daemon.lock");
+    if !lock_path.exists() {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(&lock_path) else {
+        return false;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use fs2::FileExt;
+        match FileExt::try_lock_shared(&file) {
+            Ok(()) => {
+                let _ = FileExt::unlock(&file);
+                false
+            }
+            Err(_) => true,
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = file;
+        false
+    }
+}
+
+/// Count unconsumed complete JSONL events in `<state_dir>/events_inbox.jsonl` beyond
+/// `<state_dir>/events_inbox.offset`, matching the daemon's `InboxConsumer` semantics.
+pub fn count_pending_inbox_events(state_dir: &std::path::Path) -> usize {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let inbox_path = state_dir.join("events_inbox.jsonl");
+    if !inbox_path.exists() {
+        return 0;
+    }
+    let Ok(meta) = std::fs::metadata(&inbox_path) else {
+        return 0;
+    };
+    let file_len = meta.len();
+    let offset = std::fs::read_to_string(state_dir.join("events_inbox.offset"))
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let effective_offset = if file_len < offset { 0 } else { offset };
+    if file_len == effective_offset {
+        return 0;
+    }
+
+    let Ok(mut file) = std::fs::File::open(&inbox_path) else {
+        return 0;
+    };
+    if file.seek(SeekFrom::Start(effective_offset)).is_err() {
+        return 0;
+    }
+    let mut raw = Vec::new();
+    if file.read_to_end(&mut raw).is_err() {
+        return 0;
+    }
+    let Some(last_nl) = raw.iter().rposition(|&b| b == b'\n') else {
+        return 0;
+    };
+    let complete = String::from_utf8_lossy(&raw[..=last_nl]);
+    complete.lines().filter(|l| !l.trim().is_empty()).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daemon_running_probe_tracks_lock_lifecycle() {
+        let dir = std::env::temp_dir().join(format!("omega_daemon_probe_{}", crate::new_uuid()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!is_daemon_running(&dir));
+
+        let lock = try_acquire_daemon_lock(&dir).expect("acquire daemon lock");
+        assert!(is_daemon_running(&dir));
+
+        drop(lock);
+        assert!(!is_daemon_running(&dir));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn count_pending_inbox_events_respects_offset_and_partial_lines() {
+        let dir = std::env::temp_dir().join(format!("omega_inbox_count_{}", crate::new_uuid()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+
+        assert_eq!(count_pending_inbox_events(&dir), 0);
+
+        let line1 = "{\"topic\":\"a\"}\n";
+        let line2 = "{\"topic\":\"b\"}\n";
+        let partial = "{\"topic\":\"c\"";
+        std::fs::write(
+            dir.join("events_inbox.jsonl"),
+            format!("{line1}{line2}{partial}"),
+        )
+        .expect("write inbox");
+        assert_eq!(count_pending_inbox_events(&dir), 2);
+
+        std::fs::write(dir.join("events_inbox.offset"), line1.len().to_string())
+            .expect("write offset");
+        assert_eq!(count_pending_inbox_events(&dir), 1);
+
+        std::fs::write(
+            dir.join("events_inbox.offset"),
+            (line1.len() + line2.len()).to_string(),
+        )
+        .expect("write offset at line2");
+        assert_eq!(count_pending_inbox_events(&dir), 0);
+
+        // Stale offset larger than file length (after rotation/truncation) resets to 0.
+        std::fs::write(dir.join("events_inbox.offset"), "999999").expect("write stale offset");
+        assert_eq!(count_pending_inbox_events(&dir), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

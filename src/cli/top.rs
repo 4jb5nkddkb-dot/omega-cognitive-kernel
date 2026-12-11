@@ -5,7 +5,9 @@
 use crate::cli::runtime::RuntimeStatusSnapshot;
 use anyhow::{anyhow, Result};
 use omega_cognitive_kernel::runtime::approvals::{ApprovalStatus, ApprovalStore};
-use omega_cognitive_kernel::runtime::{SelfAwarenessSnapshot, SelfModelStore, TraceLog};
+use omega_cognitive_kernel::runtime::{
+    count_pending_inbox_events, is_daemon_running, SelfAwarenessSnapshot, SelfModelStore, TraceLog,
+};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::Path;
@@ -51,6 +53,8 @@ pub(crate) struct TopTraceMetrics {
 pub(crate) struct TopSnapshot {
     pub(crate) state_dir: String,
     pub(crate) captured_at: String,
+    #[serde(default)]
+    pub(crate) daemon_online: bool,
     pub(crate) daemon: Option<RuntimeStatusSnapshot>,
     pub(crate) approvals: TopApprovalCounts,
     pub(crate) memory: TopMemoryMetrics,
@@ -85,13 +89,6 @@ fn scan_dir_stats(dir: &Path) -> (usize, u64) {
         }
     }
     (files, total_bytes)
-}
-
-fn count_non_empty_lines(path: &Path) -> usize {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return 0;
-    };
-    raw.lines().filter(|l| !l.trim().is_empty()).count()
 }
 
 /// Collect a point-in-time [`TopSnapshot`] from `state_dir` without mutating or
@@ -156,7 +153,8 @@ pub(crate) fn collect_top_snapshot(
         }
     }
 
-    let inbox_events = count_non_empty_lines(&state_dir.join("events_inbox.jsonl"));
+    let daemon_online = is_daemon_running(state_dir);
+    let inbox_events = count_pending_inbox_events(state_dir);
     let self_model = SelfModelStore::new(state_dir.join("self_model.json"))
         .load()
         .ok()
@@ -165,6 +163,7 @@ pub(crate) fn collect_top_snapshot(
     Ok(TopSnapshot {
         state_dir: state_dir.display().to_string(),
         captured_at: omega_cognitive_kernel::now_utc().to_rfc3339(),
+        daemon_online,
         daemon,
         approvals,
         memory,
@@ -194,9 +193,14 @@ pub(crate) fn render_top_screen(snap: &TopSnapshot) -> String {
     out.push_str("========================================================================\n");
 
     if let Some(d) = &snap.daemon {
+        let state_label = if snap.daemon_online {
+            "ONLINE"
+        } else {
+            "OFFLINE (stale status)"
+        };
         out.push_str(&format!(
-            " DAEMON       ONLINE  pid={}  provider={}  interval={}s  ticks={}\n",
-            d.pid, d.provider, d.heartbeat_interval_secs, d.ticks_completed
+            " DAEMON       {}  pid={}  provider={}  interval={}s  ticks={}\n",
+            state_label, d.pid, d.provider, d.heartbeat_interval_secs, d.ticks_completed
         ));
         out.push_str(&format!(
             " HEARTBEAT    last={}  started={}  encrypted={}\n",
@@ -386,7 +390,18 @@ mod tests {
             delta_files: 0,
             delta_bytes: 0,
         };
+        // Without an active daemon.lock, stale runtime_status.json must report OFFLINE.
+        let offline_snap =
+            collect_top_snapshot(&dir, Some(&prev)).expect("collect offline snapshot");
+        assert!(!offline_snap.daemon_online);
+        let offline_screen = render_top_screen(&offline_snap);
+        assert!(offline_screen.contains("OFFLINE (stale status)"));
+
+        // Acquire daemon.lock to simulate a live daemon process and verify ONLINE status.
+        let _daemon_lock = omega_cognitive_kernel::runtime::try_acquire_daemon_lock(&dir)
+            .expect("acquire daemon lock");
         let snap = collect_top_snapshot(&dir, Some(&prev)).expect("collect snapshot");
+        assert!(snap.daemon_online);
         assert!(snap.daemon.is_some());
         assert_eq!(snap.approvals.pending, 1);
         assert_eq!(snap.approvals.approved, 1);
