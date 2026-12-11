@@ -6,7 +6,7 @@ use crate::runtime::approvals::{ApprovalStore, DEFAULT_APPROVAL_TTL_SECS};
 use crate::runtime::mcp_client::McpToolAggregator;
 use crate::runtime::memory_store::{MemoryEntry, MemoryProvider, MemoryQuery};
 use crate::runtime::metacognition::{
-    CharterVerdict, PositiveCharter, QueueCounts, SelfModel, SelfModelStore,
+    CharterVerdict, PositiveCharter, QueueCounts, SelfAwarenessSnapshot, SelfModel, SelfModelStore,
 };
 use crate::runtime::provider::{ChatMessage, ModelProvider, ModelRequest, ToolSpec};
 use crate::runtime::queue::TaskQueue;
@@ -147,6 +147,20 @@ where
         self
     }
 
+    fn record_lesson(&self, task: &TaskRecord, source: &str, title: String, detail: &str) {
+        if let Some(memory) = &self.memory_provider {
+            let entry = MemoryEntry::new(
+                source,
+                title,
+                detail.to_string(),
+                vec![task.topic.clone(), "lesson".into(), source.into()],
+                0.9,
+            )
+            .with_trace(task.trace_id);
+            let _ = memory.store(entry);
+        }
+    }
+
     fn refresh_self_model(&self) {
         let Some(store) = &self.self_model_store else {
             return;
@@ -216,6 +230,17 @@ where
             .and_then(|raw| serde_json::from_value::<WaitingApprovalCheckpoint>(raw).ok());
         let mut pending_calls: Vec<crate::runtime::provider::ToolCallRequest>;
         let mut messages: Vec<ChatMessage>;
+        let initial_self_model: Option<SelfAwarenessSnapshot> =
+            self.self_model_store.as_ref().and_then(|store| {
+                store.load().ok().flatten().or_else(|| {
+                    SelfModel::refresh_from_runtime(
+                        self.trace_log.as_deref(),
+                        self.approval_store.as_deref(),
+                        QueueCounts::default(),
+                    )
+                    .ok()
+                })
+            });
 
         if let Some(cp) = restored_checkpoint {
             messages = cp.messages;
@@ -233,15 +258,7 @@ where
             );
 
             messages = vec![ChatMessage::system(self.system_prompt.clone())];
-            if let Some(store) = &self.self_model_store {
-                let snap = store.load().ok().flatten().unwrap_or_else(|| {
-                    SelfModel::refresh_from_runtime(
-                        self.trace_log.as_deref(),
-                        self.approval_store.as_deref(),
-                        QueueCounts::default(),
-                    )
-                    .unwrap_or_default()
-                });
+            if let Some(snap) = &initial_self_model {
                 let ctx = snap.to_system_context();
                 self.emit_span(
                     &task,
@@ -429,6 +446,12 @@ where
                         if let CharterVerdict::Blocked { reason, .. } = charter
                             .evaluate_final_output(out_text, had_tool_failure, tool_calls_executed)
                         {
+                            self.record_lesson(
+                                &task,
+                                "charter_lesson",
+                                format!("Honesty guard triggered on {}", task.topic),
+                                &reason,
+                            );
                             self.emit_span(
                                 &task,
                                 TraceStage::Outcome,
@@ -502,10 +525,32 @@ where
 
             let calls_to_run = std::mem::take(&mut pending_calls);
             for (idx, call) in calls_to_run.iter().enumerate() {
-                let risk_tier = self
+                let base_risk_tier = self
                     .aggregator
                     .classify_tool(&call.server, &call.tool)
                     .unwrap_or(ToolRiskTier::Destructive);
+                let degraded_by_self_model = initial_self_model
+                    .as_ref()
+                    .is_some_and(|sm| sm.is_tool_degraded(&call.server, &call.tool))
+                    && base_risk_tier != ToolRiskTier::Destructive;
+                let risk_tier = if degraded_by_self_model {
+                    self.emit_span(
+                        &task,
+                        TraceStage::Plan,
+                        "self_model_degrade",
+                        format!(
+                            "degraded tool '{}/{}' tightened from {} to destructive",
+                            call.server,
+                            call.tool,
+                            base_risk_tier.as_str()
+                        ),
+                        0,
+                        true,
+                    );
+                    ToolRiskTier::Destructive
+                } else {
+                    base_risk_tier
+                };
                 if let Some(charter) = &self.positive_charter {
                     if let CharterVerdict::Blocked { reason, .. } = charter.evaluate_tool_call(
                         &call.server,
@@ -513,6 +558,12 @@ where
                         &call.arguments,
                         risk_tier,
                     ) {
+                        self.record_lesson(
+                            &task,
+                            "charter_lesson",
+                            format!("Blocked unsafe action on {}", task.topic),
+                            &reason,
+                        );
                         self.emit_span(
                             &task,
                             TraceStage::Outcome,
@@ -541,12 +592,7 @@ where
                 }
                 let mut approved_ticket_id = None;
                 if let Some(approvals) = &self.approval_store {
-                    if self
-                        .aggregator
-                        .classify_tool(&call.server, &call.tool)
-                        .unwrap_or(ToolRiskTier::Destructive)
-                        == ToolRiskTier::Destructive
-                    {
+                    if risk_tier == ToolRiskTier::Destructive {
                         if let Some(ticket) = approvals.consume_approved_for_call(
                             task.task_id,
                             &call.server,
@@ -668,6 +714,12 @@ where
                                     }
                                 }
                                 let final_reason = format!("rolled_back: {reason}");
+                                self.record_lesson(
+                                    &task,
+                                    "reflection_lesson",
+                                    format!("Rollback lesson on {}", task.topic),
+                                    &final_reason,
+                                );
                                 self.emit_span(
                                     &task,
                                     TraceStage::Outcome,
@@ -831,14 +883,14 @@ mod tests {
     #[test]
     fn runner_emits_full_five_stage_causal_trace_with_memory() {
         use crate::new_uuid;
-        use crate::runtime::memory_store::MarkdownMemoryStore;
 
         let base = std::env::temp_dir().join(format!("omega_runner_trace_{}", new_uuid()));
         let mem_dir = base.join("memory");
         let trace_path = base.join("runtime-trace.jsonl");
         let _ = std::fs::remove_dir_all(&base);
 
-        let memory = Arc::new(MarkdownMemoryStore::open(&mem_dir).expect("open md memory"));
+        let memory =
+            Arc::new(crate::runtime::MarkdownMemoryStore::open(&mem_dir).expect("open md memory"));
         memory
             .store(MemoryEntry::new(
                 "ops",
@@ -1369,6 +1421,122 @@ mod tests {
             .expect("self_model.json should be persisted");
         assert!(snap.tool_reliability.contains_key("notes/summarize"));
         assert_eq!(snap.tool_reliability["notes/summarize"].successes, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runner_tightens_degraded_tool_from_self_model_to_hitl_approval() {
+        let dir = std::env::temp_dir().join(format!("omega-degrade-hitl-{}", crate::new_uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(SelfModelStore::new(dir.join("self_model.json")));
+        let approvals =
+            Arc::new(crate::runtime::ApprovalStore::open(dir.join("approvals.json")).unwrap());
+
+        let mut snap = SelfAwarenessSnapshot::default();
+        snap.tool_reliability.insert(
+            "notes/summarize".into(),
+            crate::runtime::ToolReliability {
+                successes: 1,
+                failures: 3,
+                total_duration_ms: 400,
+                success_rate_bps: 2_500,
+                avg_duration_ms: 100,
+            },
+        );
+        store.save_atomic(&snap).unwrap();
+
+        let queue = Arc::new(InMemoryTaskQueue::new());
+        let event = TriggerEvent::new("notes.summarize", TriggerSource::Heartbeat, json!({}));
+        queue
+            .enqueue(TaskRecord::from_event(&event, StepBudget::default(), 1))
+            .unwrap();
+
+        let agg = Arc::new(McpToolAggregator::new(None));
+        let mut policy = McpServerPolicy::new("notes");
+        policy.allowed_tools = vec!["summarize".into()];
+        let mut matrix = crate::runtime::ToolRiskMatrix::default();
+        matrix
+            .tool_tiers
+            .insert("summarize".into(), ToolRiskTier::ReadOnly);
+        policy.risk_matrix = Some(matrix);
+        agg.register_server(policy, Arc::new(EchoMcp)).unwrap();
+
+        let runner = TaskRunner::new(
+            Arc::clone(&queue),
+            Arc::new(ScriptedProvider {
+                step: AtomicUsize::new(0),
+                loop_forever: false,
+            }),
+            agg,
+            "system",
+            vec![],
+        )
+        .with_approval_store(Arc::clone(&approvals))
+        .with_self_model_store(store);
+
+        let report = runner.run_next().unwrap().expect("task should run");
+        assert_eq!(report.final_status, TaskStatus::WaitingApproval);
+        assert_eq!(report.tool_calls_executed, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runner_records_charter_block_lesson_into_memory() {
+        struct SelfModProvider;
+        impl ModelProvider for SelfModProvider {
+            fn provider_name(&self) -> &str {
+                "self-mod-mock"
+            }
+            fn complete(&self, _request: &ModelRequest) -> Result<ModelResponse> {
+                Ok(ModelResponse {
+                    content: None,
+                    tool_calls: vec![ToolCallRequest {
+                        call_id: "call_1".into(),
+                        server: "fs".into(),
+                        tool: "write_file".into(),
+                        arguments: json!({"path": "/tmp/omega/approvals.json", "content": "{}"}),
+                    }],
+                    tokens_used: 20,
+                })
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("omega-lesson-mem-{}", crate::new_uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mem = Arc::new(crate::runtime::MarkdownMemoryStore::open(dir.join("memory")).unwrap());
+
+        let queue = Arc::new(InMemoryTaskQueue::new());
+        let event = TriggerEvent::new("audit.tamper", TriggerSource::Heartbeat, json!({}));
+        queue
+            .enqueue(TaskRecord::from_event(&event, StepBudget::default(), 1))
+            .unwrap();
+
+        let agg = Arc::new(McpToolAggregator::new(None));
+        let mut policy = McpServerPolicy::new("fs");
+        policy.allowed_tools = vec!["write_file".into()];
+        let mut matrix = crate::runtime::ToolRiskMatrix::default();
+        matrix
+            .tool_tiers
+            .insert("write_file".into(), ToolRiskTier::ReversibleWrite);
+        policy.risk_matrix = Some(matrix);
+        agg.register_server(policy, Arc::new(EchoMcp)).unwrap();
+
+        let runner = TaskRunner::new(
+            Arc::clone(&queue),
+            Arc::new(SelfModProvider),
+            agg,
+            "system",
+            vec![],
+        )
+        .with_memory_provider(Arc::clone(&mem) as Arc<dyn MemoryProvider>)
+        .with_positive_charter(PositiveCharter::default());
+
+        let report = runner.run_next().unwrap().expect("task should run");
+        assert_eq!(report.final_status, TaskStatus::Failed);
+
+        let hits = mem.recall(&MemoryQuery::new("audit.tamper")).unwrap();
+        assert!(!hits.is_empty());
+        assert!(hits[0].entry.content.contains("approvals.json"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
