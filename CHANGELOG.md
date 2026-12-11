@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Process Records & Remediation
+- **Process Exception — PR `#391` (`4b791a5`, merged 2026-12-11):** Recorded as an already-merged process exception. PR `#391` was merged on an independent branch with all 25 CI checks green, but lacked a `PH-xxx` title prefix, lacked `Closes #xxx`, had no corresponding `PH` task (note: `PH-000`–`PH-051` belonged to the completed `v1.8.2` track and `#391` did not execute `PH-051` or `v1.8.2` tagging/release), and contained only a single commit with generated-script text assertions rather than behavioral execution tests. PR `#391` remains recorded as an already-merged exception without retroactively claiming compliance.
+- **Installer Behavioral Tests & `set -u` Fix (`#393`, `PH-052`):** Added rootless behavioral tests executing `install-ubuntu.sh` to verify both the missing/unprovisionable `OMEGA_STATE_KEY` failure & auto-provisioning/idempotency path and the non-traversable `state_dir` pre-flight failure before `systemctl`; fixed `${USER:-<your-user>}` unbound-variable failure in the traversal error message under `set -euo pipefail`.
+
 ## [3.2.0] - 2026-12-10
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v3.2.0.md).

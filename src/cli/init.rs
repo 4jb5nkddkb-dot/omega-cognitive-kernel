@@ -121,7 +121,10 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-if [[ $EUID -ne 0 ]]; then
+ETC_DIR="${{OMEGA_ETC_DIR:-/etc/omega-runtime}}"
+SYSTEMD_DIR="${{OMEGA_SYSTEMD_DIR:-/etc/systemd/system}}"
+
+if [[ "${{OMEGA_ALLOW_NON_ROOT:-0}}" != "1" && $EUID -ne 0 ]]; then
   echo "Please run as root (e.g. sudo ./install-ubuntu.sh)" >&2
   exit 1
 fi
@@ -131,24 +134,28 @@ if ! id -u "{service_user}" >/dev/null 2>&1; then
 fi
 
 install -d -m 0700 -o "{service_user}" -g "{service_user}" "{state_str}" "{state_str}/memory" "{state_str}/audit"
-install -d -m 0750 -o root -g "{service_user}" /etc/omega-runtime
-install -m 0640 -o root -g "{service_user}" omega-runtime.toml /etc/omega-runtime/omega-runtime.toml
-if [[ ! -s /etc/omega-runtime/omega.env ]]; then
+install -d -m 0750 -o root -g "{service_user}" "$ETC_DIR"
+install -m 0640 -o root -g "{service_user}" omega-runtime.toml "$ETC_DIR/omega-runtime.toml"
+if [[ ! -s "$ETC_DIR/omega.env" ]]; then
   umask 0177
   if command -v openssl >/dev/null 2>&1; then
     STATE_KEY="$(openssl rand -hex 32)"
   else
     STATE_KEY="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
   fi
-  printf 'OMEGA_STATE_KEY=%s\n' "$STATE_KEY" > /etc/omega-runtime/omega.env
-  chown root:"{service_user}" /etc/omega-runtime/omega.env
-  chmod 0640 /etc/omega-runtime/omega.env
+  if [[ -z "$STATE_KEY" ]]; then
+    echo "Error: failed to generate OMEGA_STATE_KEY for $ETC_DIR/omega.env" >&2
+    exit 1
+  fi
+  printf 'OMEGA_STATE_KEY=%s\n' "$STATE_KEY" > "$ETC_DIR/omega.env"
+  chown root:"{service_user}" "$ETC_DIR/omega.env"
+  chmod 0640 "$ETC_DIR/omega.env"
 fi
 if ! su -s /bin/sh "{service_user}" -c "test -x '{state_str}'" >/dev/null 2>&1; then
-  echo "Error: service user '{service_user}' cannot traverse '{state_str}' (check parent dir permissions, e.g. /home/* 0750, or re-run init with --state-dir /var/lib/omega-runtime or --service-user $USER)." >&2
+  echo "Error: service user '{service_user}' cannot traverse '{state_str}' (check parent dir permissions, e.g. /home/* 0750, or re-run init with --state-dir /var/lib/omega-runtime or --service-user ${{USER:-<your-user>}})." >&2
   exit 1
 fi
-install -m 0644 omega-daemon.service /etc/systemd/system/omega-daemon.service
+install -m 0644 omega-daemon.service "$SYSTEMD_DIR/omega-daemon.service"
 
 systemctl daemon-reload
 systemctl enable --now omega-daemon.service
@@ -311,9 +318,10 @@ mod tests {
         assert!(unit.contains(&format!("ReadWritePaths={}", state_dir.display())));
         let script = fs::read_to_string(out_dir.join("install-ubuntu.sh")).expect("read script");
         assert!(script.contains("BASH_SOURCE[0]"));
-        assert!(script.contains("/etc/omega-runtime/omega.env"));
+        assert!(script.contains("ETC_DIR=\"${OMEGA_ETC_DIR:-/etc/omega-runtime}\""));
+        assert!(script.contains("\"$ETC_DIR/omega.env\""));
         assert!(script.contains("OMEGA_STATE_KEY="));
-        assert!(script.contains("chmod 0640 /etc/omega-runtime/omega.env"));
+        assert!(script.contains("chmod 0640 \"$ETC_DIR/omega.env\""));
         assert!(script.contains("test -x"));
         #[cfg(unix)]
         {
@@ -362,11 +370,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn setup_installer_mock_bin(
-        bin_dir: &Path,
-        systemctl_log: &Path,
-        fail_key_gen: bool,
-    ) {
+    fn setup_installer_mock_bin(bin_dir: &Path, systemctl_log: &Path, fail_key_gen: bool) {
         fs::create_dir_all(bin_dir).expect("create mock bin");
         write_exec_shim(bin_dir, "id", "#!/usr/bin/env sh\nexit 0\n");
         write_exec_shim(bin_dir, "useradd", "#!/usr/bin/env sh\nexit 0\n");
@@ -400,6 +404,9 @@ exec "$real_install" "${args[@]}"
             "su",
             r#"#!/usr/bin/env bash
 set -euo pipefail
+if [[ "${OMEGA_TEST_SU_CAN_TRAVERSE:-1}" == "0" ]]; then
+  exit 1
+fi
 cmd=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -464,6 +471,8 @@ exec /bin/sh -c "$cmd"
         setup_installer_mock_bin(&fail_bin, &systemctl_log, true);
         let fail_out = Command::new("bash")
             .arg(out_dir.join("install-ubuntu.sh"))
+            .env_remove("BASH_ENV")
+            .env_remove("BASH_ENV")
             .env("OMEGA_ALLOW_NON_ROOT", "1")
             .env("OMEGA_ETC_DIR", &etc_dir)
             .env("OMEGA_SYSTEMD_DIR", &systemd_dir)
@@ -492,6 +501,8 @@ exec /bin/sh -c "$cmd"
         setup_installer_mock_bin(&mock_bin, &systemctl_log, false);
         let ok_out = Command::new("bash")
             .arg(out_dir.join("install-ubuntu.sh"))
+            .env_remove("BASH_ENV")
+            .env_remove("BASH_ENV")
             .env("OMEGA_ALLOW_NON_ROOT", "1")
             .env("OMEGA_ETC_DIR", &etc_dir)
             .env("OMEGA_SYSTEMD_DIR", &systemd_dir)
@@ -517,10 +528,15 @@ exec /bin/sh -c "$cmd"
         assert!(log.contains("enable --now omega-daemon.service"));
 
         // Idempotency: existing non-empty omega.env must not be overwritten.
-        fs::write(&env_path, "OMEGA_STATE_KEY=existing-test-key-0123456789abcdef\n")
-            .expect("write existing key");
+        fs::write(
+            &env_path,
+            "OMEGA_STATE_KEY=existing-test-key-0123456789abcdef\n",
+        )
+        .expect("write existing key");
         let second_out = Command::new("bash")
             .arg(out_dir.join("install-ubuntu.sh"))
+            .env_remove("BASH_ENV")
+            .env_remove("BASH_ENV")
             .env("OMEGA_ALLOW_NON_ROOT", "1")
             .env("OMEGA_ETC_DIR", &etc_dir)
             .env("OMEGA_SYSTEMD_DIR", &systemd_dir)
@@ -539,7 +555,6 @@ exec /bin/sh -c "$cmd"
     #[cfg(unix)]
     #[test]
     fn ubuntu_installer_fails_before_systemctl_when_state_dir_not_traversable() {
-        use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
 
         let base = std::env::temp_dir().join(format!("omega_init_trav_test_{}", new_uuid()));
@@ -565,19 +580,18 @@ exec /bin/sh -c "$cmd"
         .expect("init ubuntu profile");
 
         setup_installer_mock_bin(&mock_bin, &systemctl_log, false);
-        fs::set_permissions(&locked_parent, fs::Permissions::from_mode(0o000))
-            .expect("lock parent dir");
 
         let out = Command::new("bash")
             .arg(out_dir.join("install-ubuntu.sh"))
+            .env_remove("BASH_ENV")
+            .env_remove("BASH_ENV")
             .env("OMEGA_ALLOW_NON_ROOT", "1")
             .env("OMEGA_ETC_DIR", &etc_dir)
             .env("OMEGA_SYSTEMD_DIR", &systemd_dir)
+            .env("OMEGA_TEST_SU_CAN_TRAVERSE", "0")
             .env("PATH", format!("{}:/usr/bin:/bin", mock_bin.display()))
             .output()
             .expect("run install-ubuntu.sh");
-
-        let _ = fs::set_permissions(&locked_parent, fs::Permissions::from_mode(0o755));
 
         assert!(
             !out.status.success(),
