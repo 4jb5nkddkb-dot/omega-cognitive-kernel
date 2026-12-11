@@ -14,9 +14,21 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 static UUID_SEQUENCE: AtomicU32 = AtomicU32::new(1);
 
+/// Generates unique identifiers across process restarts when `std` is enabled,
+/// falling back to a monotonic process-local sequence in `no_std` or `wasm32` builds.
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+pub fn new_uuid() -> uuid::Uuid {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0) as u128;
+    let pid = std::process::id() as u128;
+    let sequence = UUID_SEQUENCE.fetch_add(1, Ordering::Relaxed) as u128;
+    uuid::Uuid::from_u128((nanos << 64) | (pid << 32) | sequence)
+}
+
 /// Generates process-local identifiers without requiring an OS random source.
-/// Host applications can replace this with an external identity source when
-/// globally unique IDs are required; the core only needs stable instance IDs.
+#[cfg(any(not(feature = "std"), target_arch = "wasm32"))]
 pub fn new_uuid() -> uuid::Uuid {
     let sequence = UUID_SEQUENCE.fetch_add(1, Ordering::Relaxed) as u128;
     uuid::Uuid::from_u128(0x4f4d_4547_412d_4b45_524e_454c_0000_0000u128 | sequence)
