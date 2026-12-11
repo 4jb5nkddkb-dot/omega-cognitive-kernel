@@ -10,14 +10,15 @@
 
 use anyhow::{Context, Result};
 use omega_cognitive_kernel::runtime::{
-    ApprovalStatus, ApprovalStore, BudgetUsage, CronSensor, FileWatchConfig, FileWatchSensor,
-    InMemoryTaskQueue, MarkdownMemoryStore, McpServerPolicy, McpServerTransport, McpToolAggregator,
-    McpTransport, MemoryProvider, ModelProvider, ModelRequest, ModelResponse,
+    ApprovalStatus, ApprovalStore, BudgetUsage, ChatRole, CronSensor, FileWatchConfig,
+    FileWatchSensor, InMemoryTaskQueue, MarkdownMemoryStore, McpServerPolicy, McpServerTransport,
+    McpToolAggregator, McpTransport, MemoryProvider, ModelProvider, ModelRequest, ModelResponse,
     OpenAiCompatibleConfig, PositiveCharter, QueueCounts, ReflectionPolicy, RuntimeConfig,
-    SelfModelStore, StepBudget, TaskQueue, TaskRecord, TaskRunner, TaskStatus, ToolSpec, TraceLog,
-    TriggerEvent, TriggerSource, WebhookConfig, WebhookSensor, DEFAULT_APPROVAL_TTL_SECS,
-    DEFAULT_FS_DEBOUNCE_MS, DEFAULT_MAX_REFLECTION_RETRIES, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOKENS,
-    DEFAULT_MAX_WEBHOOK_BODY_BYTES, DEFAULT_WALL_CLOCK_TIMEOUT_MS,
+    SelfModelStore, StepBudget, TaskQueue, TaskRecord, TaskRunner, TaskStatus, ToolCallRequest,
+    ToolSpec, TraceLog, TriggerEvent, TriggerSource, WebhookConfig, WebhookSensor,
+    DEFAULT_APPROVAL_TTL_SECS, DEFAULT_FS_DEBOUNCE_MS, DEFAULT_MAX_REFLECTION_RETRIES,
+    DEFAULT_MAX_STEPS, DEFAULT_MAX_TOKENS, DEFAULT_MAX_WEBHOOK_BODY_BYTES,
+    DEFAULT_WALL_CLOCK_TIMEOUT_MS,
 };
 use omega_cognitive_kernel::safety::Vault;
 use serde::{Deserialize, Serialize};
@@ -194,12 +195,64 @@ impl Default for DaemonLoopOptions {
 /// Fallback provider used when no external LLM endpoint is configured (safe local heartbeat mode).
 struct DryRunProvider;
 
+fn parse_dry_run_tool_call(request: &ModelRequest) -> Option<ToolCallRequest> {
+    if request.messages.iter().any(|m| m.role == ChatRole::Tool) {
+        return None;
+    }
+    let user_msg = request
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == ChatRole::User)?;
+    let (_, raw_payload) = user_msg.content.split_once("\nPayload: ")?;
+    let payload: serde_json::Value = serde_json::from_str(raw_payload.trim()).ok()?;
+    let spec = payload.get("dry_run_tool_call")?;
+    let raw_tool = spec
+        .get("tool")
+        .or_else(|| spec.get("name"))?
+        .as_str()?
+        .trim();
+    if raw_tool.is_empty() {
+        return None;
+    }
+    let server = spec
+        .get("server")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            raw_tool
+                .split_once('.')
+                .map(|(srv, _)| srv.to_string())
+                .unwrap_or_else(|| "probe".to_string())
+        });
+    let tool = raw_tool
+        .split_once('.')
+        .map(|(_, t)| t.to_string())
+        .unwrap_or_else(|| raw_tool.to_string());
+    let arguments = spec.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    Some(ToolCallRequest {
+        call_id: format!("dryrun_{}", omega_cognitive_kernel::new_uuid()),
+        server,
+        tool,
+        arguments,
+    })
+}
+
 impl ModelProvider for DryRunProvider {
     fn provider_name(&self) -> &str {
         "dry-run-local"
     }
 
     fn complete(&self, request: &ModelRequest) -> omega_cognitive_kernel::Result<ModelResponse> {
+        if let Some(tool_call) = parse_dry_run_tool_call(request) {
+            return Ok(ModelResponse {
+                content: None,
+                tool_calls: vec![tool_call],
+                tokens_used: 1,
+            });
+        }
         let last_msg = request
             .messages
             .last()
@@ -1443,5 +1496,41 @@ mod tests {
         assert!(!dir.join("daemon.stop").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dry_run_provider_emits_explicit_tool_probe_once_then_acknowledges() {
+        use omega_cognitive_kernel::runtime::ChatMessage;
+        let first_req = ModelRequest {
+            model: None,
+            messages: vec![ChatMessage::user(
+                r#"Topic: probe.test
+Payload: {"dry_run_tool_call":{"server":"probe","tool":"run","arguments":{"fail":true}}}"#,
+            )],
+            tools: Vec::new(),
+            temperature: Some(0.0),
+        };
+        let first_resp = DryRunProvider.complete(&first_req).expect("first turn");
+        assert_eq!(first_resp.tool_calls.len(), 1);
+        assert_eq!(first_resp.tool_calls[0].server, "probe");
+        assert_eq!(first_resp.tool_calls[0].tool, "run");
+        assert_eq!(first_resp.tool_calls[0].arguments["fail"], true);
+
+        let second_req = ModelRequest {
+            model: None,
+            messages: vec![
+                first_req.messages[0].clone(),
+                ChatMessage::tool_result(first_resp.tool_calls[0].call_id.clone(), "tool error"),
+            ],
+            tools: Vec::new(),
+            temperature: Some(0.0),
+        };
+        let second_resp = DryRunProvider.complete(&second_req).expect("second turn");
+        assert!(second_resp.tool_calls.is_empty());
+        assert!(second_resp
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("dry-run acknowledged"));
     }
 }
