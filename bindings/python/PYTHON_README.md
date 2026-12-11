@@ -2,7 +2,7 @@
 
 Python bindings for the training-free, auditable `RuleEffect` adaptation runtime. The package version is read dynamically from `bindings/python/Cargo.toml`, keeping it aligned with the Rust source.
 
-**Status:** stable `v3.1.0` release (source version **3.1.0**). The default observer and executor are simulations; L1 self-modification is disabled by default and bounded L2 modulation is enabled.
+**Status:** stable `v3.2.0` release (source version **3.2.0**). The default observer and executor are simulations; L1 self-modification is disabled by default and bounded L2 modulation is enabled.
 
 ## Install
 
