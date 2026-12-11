@@ -352,4 +352,247 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[cfg(unix)]
+    fn write_exec_shim(dir: &Path, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(name);
+        fs::write(&path, body).expect("write shim");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod shim");
+    }
+
+    #[cfg(unix)]
+    fn setup_installer_mock_bin(
+        bin_dir: &Path,
+        systemctl_log: &Path,
+        fail_key_gen: bool,
+    ) {
+        fs::create_dir_all(bin_dir).expect("create mock bin");
+        write_exec_shim(bin_dir, "id", "#!/usr/bin/env sh\nexit 0\n");
+        write_exec_shim(bin_dir, "useradd", "#!/usr/bin/env sh\nexit 0\n");
+        write_exec_shim(bin_dir, "chown", "#!/usr/bin/env sh\nexit 0\n");
+        write_exec_shim(
+            bin_dir,
+            "install",
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+real_install="/usr/bin/install"
+if [[ ! -x "$real_install" ]]; then
+  real_install="/bin/install"
+fi
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o|-g)
+      shift 2
+      ;;
+    *)
+      args+=("$1")
+      shift
+      ;;
+  esac
+done
+exec "$real_install" "${args[@]}"
+"#,
+        );
+        write_exec_shim(
+            bin_dir,
+            "su",
+            r#"#!/usr/bin/env bash
+set -euo pipefail
+cmd=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -c)
+      cmd="$2"
+      shift 2
+      ;;
+    -s)
+      shift 2
+      ;;
+    *)
+      shift
+      ;;
+  esac
+done
+exec /bin/sh -c "$cmd"
+"#,
+        );
+        write_exec_shim(
+            bin_dir,
+            "systemctl",
+            &format!(
+                "#!/usr/bin/env sh\nprintf '%s\n' \"$*\" >> '{}'\n",
+                systemctl_log.display()
+            ),
+        );
+        if fail_key_gen {
+            write_exec_shim(bin_dir, "openssl", "#!/usr/bin/env sh\nexit 1\n");
+            write_exec_shim(bin_dir, "od", "#!/usr/bin/env sh\nexit 1\n");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ubuntu_installer_provisions_omega_state_key_and_fails_when_key_unprovisionable() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let base = std::env::temp_dir().join(format!("omega_init_env_test_{}", new_uuid()));
+        let state_dir = base.join("state");
+        let out_dir = base.join("deploy");
+        let etc_dir = base.join("etc_omega");
+        let systemd_dir = base.join("etc_systemd");
+        let mock_bin = base.join("mock_bin");
+        let systemctl_log = base.join("systemctl.log");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&systemd_dir).expect("create systemd_dir");
+
+        run_init_profile(&InitOptions {
+            os_profile: "ubuntu",
+            state_dir: &state_dir,
+            out_dir: &out_dir,
+            service_user: "omega",
+            memory_max: "512M",
+            cpu_quota: "50%",
+            force: false,
+        })
+        .expect("init ubuntu profile");
+
+        // Failure path: key generation fails (no OMEGA_STATE_KEY provisioned) -> must exit non-zero before systemctl.
+        let fail_bin = base.join("fail_bin");
+        setup_installer_mock_bin(&fail_bin, &systemctl_log, true);
+        let fail_out = Command::new("bash")
+            .arg(out_dir.join("install-ubuntu.sh"))
+            .env("OMEGA_ALLOW_NON_ROOT", "1")
+            .env("OMEGA_ETC_DIR", &etc_dir)
+            .env("OMEGA_SYSTEMD_DIR", &systemd_dir)
+            .env("PATH", format!("{}:/usr/bin:/bin", fail_bin.display()))
+            .output()
+            .expect("run install-ubuntu.sh fail_key_gen");
+        assert!(
+            !fail_out.status.success(),
+            "installer must fail when OMEGA_STATE_KEY cannot be provisioned"
+        );
+        assert!(
+            !etc_dir.join("omega.env").exists()
+                || fs::read_to_string(etc_dir.join("omega.env"))
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty(),
+            "omega.env must not contain a valid key on failed provisioning"
+        );
+        assert!(
+            !systemctl_log.exists(),
+            "systemctl must not be called when OMEGA_STATE_KEY provisioning fails"
+        );
+
+        // Recovery path: provisions 64-hex OMEGA_STATE_KEY with 0640 permissions.
+        let _ = fs::remove_file(etc_dir.join("omega.env"));
+        setup_installer_mock_bin(&mock_bin, &systemctl_log, false);
+        let ok_out = Command::new("bash")
+            .arg(out_dir.join("install-ubuntu.sh"))
+            .env("OMEGA_ALLOW_NON_ROOT", "1")
+            .env("OMEGA_ETC_DIR", &etc_dir)
+            .env("OMEGA_SYSTEMD_DIR", &systemd_dir)
+            .env("PATH", format!("{}:/usr/bin:/bin", mock_bin.display()))
+            .output()
+            .expect("run install-ubuntu.sh success");
+        assert!(
+            ok_out.status.success(),
+            "installer failed: stderr={}",
+            String::from_utf8_lossy(&ok_out.stderr)
+        );
+        let env_path = etc_dir.join("omega.env");
+        let env_content = fs::read_to_string(&env_path).expect("read omega.env");
+        let key = env_content
+            .trim()
+            .strip_prefix("OMEGA_STATE_KEY=")
+            .expect("OMEGA_STATE_KEY= prefix");
+        assert_eq!(key.len(), 64, "expected 64-hex key, got {key}");
+        assert!(key.chars().all(|c| c.is_ascii_hexdigit()));
+        let mode = fs::metadata(&env_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+        let log = fs::read_to_string(&systemctl_log).expect("read systemctl log");
+        assert!(log.contains("enable --now omega-daemon.service"));
+
+        // Idempotency: existing non-empty omega.env must not be overwritten.
+        fs::write(&env_path, "OMEGA_STATE_KEY=existing-test-key-0123456789abcdef\n")
+            .expect("write existing key");
+        let second_out = Command::new("bash")
+            .arg(out_dir.join("install-ubuntu.sh"))
+            .env("OMEGA_ALLOW_NON_ROOT", "1")
+            .env("OMEGA_ETC_DIR", &etc_dir)
+            .env("OMEGA_SYSTEMD_DIR", &systemd_dir)
+            .env("PATH", format!("{}:/usr/bin:/bin", mock_bin.display()))
+            .output()
+            .expect("run install-ubuntu.sh second time");
+        assert!(second_out.status.success());
+        assert_eq!(
+            fs::read_to_string(&env_path).unwrap(),
+            "OMEGA_STATE_KEY=existing-test-key-0123456789abcdef\n"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ubuntu_installer_fails_before_systemctl_when_state_dir_not_traversable() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let base = std::env::temp_dir().join(format!("omega_init_trav_test_{}", new_uuid()));
+        let locked_parent = base.join("locked_home");
+        let state_dir = locked_parent.join("state");
+        let out_dir = base.join("deploy");
+        let etc_dir = base.join("etc_omega");
+        let systemd_dir = base.join("etc_systemd");
+        let mock_bin = base.join("mock_bin");
+        let systemctl_log = base.join("systemctl.log");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&systemd_dir).expect("create systemd_dir");
+
+        run_init_profile(&InitOptions {
+            os_profile: "ubuntu",
+            state_dir: &state_dir,
+            out_dir: &out_dir,
+            service_user: "omega",
+            memory_max: "512M",
+            cpu_quota: "50%",
+            force: false,
+        })
+        .expect("init ubuntu profile");
+
+        setup_installer_mock_bin(&mock_bin, &systemctl_log, false);
+        fs::set_permissions(&locked_parent, fs::Permissions::from_mode(0o000))
+            .expect("lock parent dir");
+
+        let out = Command::new("bash")
+            .arg(out_dir.join("install-ubuntu.sh"))
+            .env("OMEGA_ALLOW_NON_ROOT", "1")
+            .env("OMEGA_ETC_DIR", &etc_dir)
+            .env("OMEGA_SYSTEMD_DIR", &systemd_dir)
+            .env("PATH", format!("{}:/usr/bin:/bin", mock_bin.display()))
+            .output()
+            .expect("run install-ubuntu.sh");
+
+        let _ = fs::set_permissions(&locked_parent, fs::Permissions::from_mode(0o755));
+
+        assert!(
+            !out.status.success(),
+            "installer must fail when state_dir parent is not traversable"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("cannot traverse"),
+            "expected traversal error in stderr, got: {stderr}"
+        );
+        assert!(
+            !systemctl_log.exists(),
+            "systemctl must not be invoked when traversal check fails"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }
