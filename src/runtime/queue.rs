@@ -45,6 +45,12 @@ pub trait TaskQueue: Send + Sync {
     ) -> Result<()> {
         Ok(())
     }
+
+    /// Prune older terminal (`completed`, `failed`, `tripped`) tasks while keeping up to
+    /// `retain_recent` most-recent terminal records so 7x24 queues stay bounded.
+    fn prune_terminal_tasks(&self, _retain_recent: usize) -> Result<usize> {
+        Ok(0)
+    }
 }
 
 /// Thread-safe in-memory [`TaskQueue`] suitable for tests and ephemeral runs.
@@ -202,6 +208,29 @@ impl TaskQueue for InMemoryTaskQueue {
             .map_err(|_| OmegaError::Persist("in-memory task queue lock poisoned".into()))?;
         Ok(guard.iter().filter(|task| task.status == status).count())
     }
+
+    fn prune_terminal_tasks(&self, retain_recent: usize) -> Result<usize> {
+        let mut guard = self
+            .tasks
+            .lock()
+            .map_err(|_| OmegaError::Persist("in-memory task queue lock poisoned".into()))?;
+        let terminal_total = guard.iter().filter(|t| t.status.is_terminal()).count();
+        if terminal_total <= retain_recent {
+            return Ok(0);
+        }
+        let mut to_remove = terminal_total - retain_recent;
+        let mut pruned = 0usize;
+        guard.retain(|task| {
+            if to_remove > 0 && task.status.is_terminal() {
+                to_remove -= 1;
+                pruned += 1;
+                false
+            } else {
+                true
+            }
+        });
+        Ok(pruned)
+    }
 }
 
 #[cfg(test)]
@@ -239,5 +268,41 @@ mod tests {
         let reclaimed = queue.claim_next().expect("reclaim").expect("high again");
         assert_eq!(reclaimed.task_id, high.task_id);
         assert_eq!(reclaimed.attempts, 2);
+    }
+
+    #[test]
+    fn prune_terminal_tasks_keeps_active_and_recent_terminal_records() {
+        let queue = InMemoryTaskQueue::new();
+        for i in 0..4 {
+            let task = TaskRecord::from_event(
+                &TriggerEvent::new(format!("hb.{i}"), TriggerSource::Heartbeat, json!({})),
+                StepBudget::default(),
+                0,
+            );
+            let id = task.task_id;
+            queue.enqueue(task).expect("enqueue");
+            queue
+                .update_status(id, TaskStatus::Completed, BudgetUsage::default(), None)
+                .expect("complete");
+        }
+        let active = TaskRecord::from_event(
+            &TriggerEvent::new("active", TriggerSource::Heartbeat, json!({})),
+            StepBudget::default(),
+            1,
+        );
+        queue.enqueue(active).expect("enqueue active");
+
+        let pruned = queue.prune_terminal_tasks(2).expect("prune");
+        assert_eq!(pruned, 2);
+        assert_eq!(
+            queue
+                .count_by_status(TaskStatus::Completed)
+                .expect("completed"),
+            2
+        );
+        assert_eq!(
+            queue.count_by_status(TaskStatus::Queued).expect("queued"),
+            1
+        );
     }
 }
