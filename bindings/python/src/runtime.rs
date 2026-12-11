@@ -102,12 +102,6 @@ fn expand_user_home(path: PathBuf) -> PathBuf {
     path
 }
 
-fn count_non_empty_lines(path: &Path) -> usize {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return 0;
-    };
-    raw.lines().filter(|l| !l.trim().is_empty()).count()
-}
 
 /// Python control plane for the autonomous Omega Agent Runtime.
 ///
@@ -225,7 +219,7 @@ impl RuntimeController {
             }
         }
 
-        let inbox_events = count_non_empty_lines(&self.state_dir.join("events_inbox.jsonl"));
+        let inbox_events = omega_cognitive_kernel::runtime::count_pending_inbox_events(&self.state_dir);
         let self_model_val = match SelfModelStore::new(self.state_dir.join("self_model.json")).load()
         {
             Ok(Some(sm)) => serde_json::to_value(sm).unwrap_or(Value::Null),
@@ -234,7 +228,7 @@ impl RuntimeController {
 
         let snapshot = json!({
             "state_dir": self.state_dir.display().to_string(),
-            "online": !daemon.is_null(),
+            "online": !daemon.is_null() && omega_cognitive_kernel::runtime::is_daemon_running(&self.state_dir),
             "daemon": daemon,
             "approvals": {
                 "pending": pending,
