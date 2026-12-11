@@ -1578,7 +1578,25 @@ Payload: {"dry_run_tool_call":{"server":"probe","tool":"run","arguments":{"fail"
 
     #[test]
     fn daemon_config_parses_nested_budget_table_and_expands_tilde_state_dir() {
-        let raw = r#"
+        let raw_json = r#"{
+            "state_dir": "~/.omega-runtime",
+            "heartbeat_interval_secs": 60,
+            "budget": {
+                "max_steps": 12,
+                "max_tokens": 32000,
+                "wall_clock_timeout_ms": 120000
+            }
+        }"#;
+        let cfg: DaemonConfigFile =
+            serde_json::from_str(raw_json).expect("parse nested budget json");
+        let budget = cfg.budget.expect("nested budget");
+        assert_eq!(budget.max_steps, Some(12));
+        assert_eq!(budget.max_tokens, Some(32000));
+        assert_eq!(budget.wall_clock_timeout_ms, Some(120000));
+
+        #[cfg(feature = "toml")]
+        {
+            let raw_toml = r#"
 state_dir = "~/.omega-runtime"
 heartbeat_interval_secs = 60
 
@@ -1587,11 +1605,13 @@ max_steps = 12
 max_tokens = 32000
 wall_clock_timeout_ms = 120000
 "#;
-        let cfg: DaemonConfigFile = toml::from_str(raw).expect("parse nested budget toml");
-        let budget = cfg.budget.expect("nested budget");
-        assert_eq!(budget.max_steps, Some(12));
-        assert_eq!(budget.max_tokens, Some(32000));
-        assert_eq!(budget.wall_clock_timeout_ms, Some(120000));
+            let toml_cfg: DaemonConfigFile =
+                toml::from_str(raw_toml).expect("parse nested budget toml");
+            let toml_budget = toml_cfg.budget.expect("nested budget toml");
+            assert_eq!(toml_budget.max_steps, Some(12));
+            assert_eq!(toml_budget.max_tokens, Some(32000));
+            assert_eq!(toml_budget.wall_clock_timeout_ms, Some(120000));
+        }
 
         let expanded = expand_tilde_path(cfg.state_dir.expect("state_dir"));
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
