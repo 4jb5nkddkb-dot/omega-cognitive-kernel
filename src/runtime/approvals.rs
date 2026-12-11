@@ -503,6 +503,37 @@ impl ApprovalStore {
         self.append_audit_unlocked("consumed", &consumed_ticket, None)?;
         Ok(Some(consumed_ticket))
     }
+
+    /// Prune older terminal (`consumed approved`, `denied`, `expired`) tickets from
+    /// `approvals.json`, keeping `Pending`, unconsumed `Approved`, and up to `retain_recent`
+    /// most-recent terminal tickets so 7x24 state stays bounded.
+    pub fn prune_terminal_tickets(&self, retain_recent: usize) -> Result<usize> {
+        let _guard = self.acquire_io_lock()?;
+        let mut data = self.load_unlocked()?;
+        let mut terminal_ids: Vec<(i64, Uuid)> = data
+            .tickets
+            .values()
+            .filter(|t| {
+                matches!(t.status, ApprovalStatus::Denied | ApprovalStatus::Expired)
+                    || (t.status == ApprovalStatus::Approved && t.consumed)
+            })
+            .map(|t| (t.created_at_ms, t.ticket_id))
+            .collect();
+        if terminal_ids.len() <= retain_recent {
+            return Ok(0);
+        }
+        terminal_ids.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        let mut pruned = 0usize;
+        for (_, id) in terminal_ids.into_iter().skip(retain_recent) {
+            if data.tickets.remove(&id).is_some() {
+                pruned += 1;
+            }
+        }
+        if pruned > 0 {
+            self.save_unlocked(&data)?;
+        }
+        Ok(pruned)
+    }
 }
 
 #[cfg(test)]
@@ -635,6 +666,85 @@ mod tests {
         let store = ApprovalStore::open(&path).expect("reopen");
         let all = store.list(Some(ApprovalStatus::Approved)).expect("list");
         assert_eq!(all.len(), 8);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn approval_store_prunes_old_terminal_tickets_while_preserving_active_ones() {
+        let dir = std::env::temp_dir().join(format!("omega_app_prune_{}", new_uuid()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ApprovalStore::open(dir.join("approvals.json")).expect("open");
+
+        let pending = store
+            .create_ticket(
+                new_uuid(),
+                new_uuid(),
+                "fs",
+                "write",
+                serde_json::json!({}),
+                "pending",
+                60,
+            )
+            .expect("pending");
+        let unconsumed = store
+            .create_ticket(
+                new_uuid(),
+                new_uuid(),
+                "fs",
+                "write",
+                serde_json::json!({}),
+                "unconsumed",
+                60,
+            )
+            .expect("unconsumed");
+        store
+            .approve(unconsumed.ticket_id, "op", None)
+            .expect("approve unconsumed");
+
+        for _ in 0..3 {
+            let t = store
+                .create_ticket(
+                    new_uuid(),
+                    new_uuid(),
+                    "fs",
+                    "delete",
+                    serde_json::json!({}),
+                    "deny",
+                    60,
+                )
+                .expect("deny candidate");
+            store.deny(t.ticket_id, "op", None).expect("deny");
+        }
+        let task_id = new_uuid();
+        let consumed = store
+            .create_ticket(
+                new_uuid(),
+                task_id,
+                "fs",
+                "move",
+                serde_json::json!({}),
+                "move",
+                60,
+            )
+            .expect("consumed candidate");
+        store
+            .approve(consumed.ticket_id, "op", None)
+            .expect("approve");
+        store
+            .consume_approved_for_call(task_id, "fs", "move")
+            .expect("consume")
+            .expect("was consumed");
+
+        let pruned = store.prune_terminal_tickets(2).expect("prune");
+        assert_eq!(pruned, 2);
+
+        let remaining = store.list(None).expect("list");
+        assert_eq!(remaining.len(), 4);
+        assert!(remaining.iter().any(|t| t.ticket_id == pending.ticket_id));
+        assert!(remaining
+            .iter()
+            .any(|t| t.ticket_id == unconsumed.ticket_id));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
