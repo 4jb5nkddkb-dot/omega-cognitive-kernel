@@ -13,10 +13,10 @@ use omega_cognitive_kernel::runtime::{
     ApprovalStatus, ApprovalStore, BudgetUsage, CronSensor, FileWatchConfig, FileWatchSensor,
     InMemoryTaskQueue, MarkdownMemoryStore, McpServerPolicy, McpServerTransport, McpToolAggregator,
     McpTransport, MemoryProvider, ModelProvider, ModelRequest, ModelResponse,
-    OpenAiCompatibleConfig, ReflectionPolicy, RuntimeConfig, StepBudget, TaskQueue, TaskRecord,
-    TaskRunner, TaskStatus, ToolSpec, TraceLog, TriggerEvent, TriggerSource, WebhookConfig,
-    WebhookSensor, DEFAULT_APPROVAL_TTL_SECS, DEFAULT_FS_DEBOUNCE_MS,
-    DEFAULT_MAX_REFLECTION_RETRIES, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOKENS,
+    OpenAiCompatibleConfig, PositiveCharter, QueueCounts, ReflectionPolicy, RuntimeConfig,
+    SelfModelStore, StepBudget, TaskQueue, TaskRecord, TaskRunner, TaskStatus, ToolSpec, TraceLog,
+    TriggerEvent, TriggerSource, WebhookConfig, WebhookSensor, DEFAULT_APPROVAL_TTL_SECS,
+    DEFAULT_FS_DEBOUNCE_MS, DEFAULT_MAX_REFLECTION_RETRIES, DEFAULT_MAX_STEPS, DEFAULT_MAX_TOKENS,
     DEFAULT_MAX_WEBHOOK_BODY_BYTES, DEFAULT_WALL_CLOCK_TIMEOUT_MS,
 };
 use omega_cognitive_kernel::safety::Vault;
@@ -667,6 +667,9 @@ pub(crate) fn run_loop_with_queue<Q: TaskQueue>(
     let approval_store = Arc::new(ApprovalStore::open(
         config.state_dir.join("approvals.json"),
     )?);
+    let self_model_store = Arc::new(SelfModelStore::new(
+        config.state_dir.join("self_model.json"),
+    ));
     let mut runner = TaskRunner::new(
         Arc::clone(&queue),
         Arc::new(DynProvider(provider)),
@@ -678,12 +681,17 @@ pub(crate) fn run_loop_with_queue<Q: TaskQueue>(
     .with_approval_ttl_secs(opts.approval_ttl_secs)
     .with_reflection_policy(ReflectionPolicy::with_max_retries(
         opts.reflection_max_retries,
-    ));
+    ))
+    .with_positive_charter(PositiveCharter::default())
+    .with_self_model_store(Arc::clone(&self_model_store));
 
-    if opts.enable_trace_log {
-        let trace_log = Arc::new(TraceLog::new(config.state_dir.join("runtime-trace.jsonl")));
-        runner = runner.with_trace_log(trace_log);
-    }
+    let trace_log = if opts.enable_trace_log {
+        let log = Arc::new(TraceLog::new(config.state_dir.join("runtime-trace.jsonl")));
+        runner = runner.with_trace_log(Arc::clone(&log));
+        Some(log)
+    } else {
+        None
+    };
     let memory_handle = if opts.enable_memory {
         let memory = build_memory_provider(&config.state_dir, state_vault)?;
         runner = runner.with_memory_provider(Arc::clone(&memory));
@@ -790,6 +798,18 @@ pub(crate) fn run_loop_with_queue<Q: TaskQueue>(
             approvals_resumed,
             approvals_rejected,
         };
+        let _ = self_model_store.refresh_and_save(
+            trace_log.as_deref(),
+            Some(&*approval_store),
+            QueueCounts {
+                queued: snapshot.queued_tasks,
+                running: snapshot.running_tasks,
+                waiting_approval: snapshot.waiting_approval_tasks,
+                completed: snapshot.completed_tasks,
+                failed: snapshot.failed_tasks,
+                tripped: snapshot.tripped_tasks,
+            },
+        );
         if ticks_completed.is_multiple_of(100) {
             if let Some(mem) = &memory_handle {
                 let _ = mem.consolidate(0.99, 0.05);
