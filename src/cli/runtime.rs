@@ -708,6 +708,7 @@ fn reconcile_waiting_approvals<Q: TaskQueue, P: ModelProvider>(
                     task.usage,
                     Some(reason.to_string()),
                 )?;
+                let _ = queue.save_resume_checkpoint(task.task_id, None);
                 rejected = rejected.saturating_add(1);
             }
         }
@@ -895,10 +896,12 @@ pub(crate) fn run_loop_with_queue<Q: TaskQueue>(
         );
         if ticks_completed.is_multiple_of(100) {
             const DEFAULT_RETAIN_TERMINAL_TASKS: usize = 2_000;
+            const DEFAULT_RETAIN_TERMINAL_APPROVALS: usize = 1_000;
             if let Some(mem) = &memory_handle {
                 let _ = mem.consolidate(0.99, 0.05);
             }
             let _ = queue.prune_terminal_tasks(DEFAULT_RETAIN_TERMINAL_TASKS);
+            let _ = approval_store.prune_terminal_tickets(DEFAULT_RETAIN_TERMINAL_APPROVALS);
         }
         write_status_snapshot(&config.state_dir, &snapshot)?;
 
