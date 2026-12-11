@@ -1038,3 +1038,25 @@ def test_attribution_tracker_hysteresis_and_classification():
     assert s5["attribution"] == "none"
     assert s5["regime"] == "shan"
     assert tracker.good_streak() == 2
+
+
+def test_runtime_controller_self_model_and_status(tmp_path):
+    ctrl = ok.RuntimeController(tmp_path)
+    sm = ctrl.self_model()
+    assert sm["health_score_bps"] == 10000
+    assert len(sm["declared_boundaries"]) == 5
+    assert sm["tool_reliability"] == {}
+
+    status = ctrl.status()
+    assert status["self_model"] is None
+
+    # Persisted self_model.json is picked up by both self_model() and status()
+    persisted = dict(sm)
+    persisted["charter_blocks"] = 2
+    persisted["health_score_bps"] = 9200
+    (tmp_path / "self_model.json").write_text(json.dumps(persisted), encoding="utf-8")
+
+    sm2 = ctrl.self_model()
+    assert sm2["charter_blocks"] == 2
+    assert sm2["health_score_bps"] == 9200
+    assert ctrl.status()["self_model"]["charter_blocks"] == 2

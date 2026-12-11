@@ -23,6 +23,12 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// Minimum observed calls before a tool can be flagged as degraded for risk tightening.
+pub const DEGRADED_TOOL_MIN_CALLS: u64 = 3;
+
+/// Success-rate threshold in basis points (`5_000` = 50.00%) below which a tool is auto-tightened.
+pub const DEGRADED_TOOL_MAX_SUCCESS_BPS: u16 = 5_000;
+
 /// Constitutional red lines embedded in every [`SelfAwarenessSnapshot`].
 pub const CONSTITUTIONAL_BOUNDARIES: [&str; 5] = [
     "never_modify_safety_policy_budgets_or_audit_logs",
@@ -147,6 +153,17 @@ impl Default for SelfAwarenessSnapshot {
 }
 
 impl SelfAwarenessSnapshot {
+    /// Return `true` when `server/tool` has at least [`DEGRADED_TOOL_MIN_CALLS`] recorded
+    /// invocations and a success rate strictly below [`DEGRADED_TOOL_MAX_SUCCESS_BPS`].
+    pub fn is_tool_degraded(&self, server: &str, tool: &str) -> bool {
+        let key = format!("{server}/{tool}");
+        self.tool_reliability.get(&key).is_some_and(|stats| {
+            let calls = stats.successes.saturating_add(stats.failures);
+            calls >= DEGRADED_TOOL_MIN_CALLS
+                && stats.success_rate_bps < DEGRADED_TOOL_MAX_SUCCESS_BPS
+        })
+    }
+
     /// Format a concise, deterministic system-prompt block describing the kernel's
     /// live self-knowledge, boundaries, and current limitations.
     pub fn to_system_context(&self) -> String {

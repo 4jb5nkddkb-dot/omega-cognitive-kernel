@@ -2,7 +2,9 @@ use crate::error::{PyResult, PythonBindingError};
 use omega_cognitive_kernel::runtime::approvals::{
     ApprovalStatus, ApprovalStore, DEFAULT_APPROVAL_TTL_SECS,
 };
-use omega_cognitive_kernel::runtime::{TraceLog, TriggerEvent, TriggerSource};
+use omega_cognitive_kernel::runtime::{
+    QueueCounts, SelfModel, SelfModelStore, TraceLog, TriggerEvent, TriggerSource,
+};
 use pyo3::prelude::*;
 use serde_json::{json, Value};
 use std::fs;
@@ -206,6 +208,11 @@ impl RuntimeController {
         }
 
         let inbox_events = count_non_empty_lines(&self.state_dir.join("events_inbox.jsonl"));
+        let self_model_val = match SelfModelStore::new(self.state_dir.join("self_model.json")).load()
+        {
+            Ok(Some(sm)) => serde_json::to_value(sm).unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
 
         let snapshot = json!({
             "state_dir": self.state_dir.display().to_string(),
@@ -227,8 +234,36 @@ impl RuntimeController {
                 "spans": spans,
             },
             "inbox_events": inbox_events,
+            "self_model": self_model_val,
         });
         json_value_to_py(py, &snapshot)
+    }
+
+    /// Return the current deterministic `SelfAwarenessSnapshot` from `<state_dir>/self_model.json`,
+    /// or synthesize a live read-only snapshot from existing trace/approval logs if not yet persisted.
+    pub fn self_model(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let store = SelfModelStore::new(self.state_dir.join("self_model.json"));
+        let snapshot = match store.load().map_err(PythonBindingError::Kernel)? {
+            Some(existing) => existing,
+            None => {
+                let trace_path = self.state_dir.join("runtime-trace.jsonl");
+                let trace_log = trace_path.exists().then(|| TraceLog::new(&trace_path));
+                let approvals_path = self.state_dir.join("approvals.json");
+                let approval_store = if approvals_path.exists() {
+                    Some(ApprovalStore::open(&approvals_path).map_err(PythonBindingError::Kernel)?)
+                } else {
+                    None
+                };
+                SelfModel::refresh_from_runtime(
+                    trace_log.as_ref(),
+                    approval_store.as_ref(),
+                    QueueCounts::default(),
+                )
+                .map_err(PythonBindingError::Kernel)?
+            }
+        };
+        let val = serde_json::to_value(snapshot).map_err(PythonBindingError::Serde)?;
+        json_value_to_py(py, &val)
     }
 
     /// Create a pending HITL approval ticket in `<state_dir>/approvals.json`.
