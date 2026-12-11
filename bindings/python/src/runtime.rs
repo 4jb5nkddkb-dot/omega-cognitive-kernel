@@ -85,6 +85,23 @@ fn scan_dir_stats(dir: &Path) -> (usize, u64) {
     (files, total_bytes)
 }
 
+fn expand_user_home(path: PathBuf) -> PathBuf {
+    let Some(raw) = path.to_str() else {
+        return path;
+    };
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    let Some(home_dir) = home else {
+        return path;
+    };
+    if raw == "~" {
+        return PathBuf::from(home_dir);
+    }
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        return PathBuf::from(home_dir).join(rest);
+    }
+    path
+}
+
 fn count_non_empty_lines(path: &Path) -> usize {
     let Ok(raw) = fs::read_to_string(path) else {
         return 0;
@@ -108,8 +125,9 @@ impl RuntimeController {
     #[new]
     #[pyo3(signature = (state_dir=None))]
     pub fn new(state_dir: Option<PathBuf>) -> Self {
+        let raw = state_dir.unwrap_or_else(|| PathBuf::from(".omega-runtime"));
         Self {
-            state_dir: state_dir.unwrap_or_else(|| PathBuf::from(".omega-runtime")),
+            state_dir: expand_user_home(raw),
         }
     }
 
