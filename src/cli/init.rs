@@ -133,6 +133,21 @@ fi
 install -d -m 0700 -o "{service_user}" -g "{service_user}" "{state_str}" "{state_str}/memory" "{state_str}/audit"
 install -d -m 0750 -o root -g "{service_user}" /etc/omega-runtime
 install -m 0640 -o root -g "{service_user}" omega-runtime.toml /etc/omega-runtime/omega-runtime.toml
+if [[ ! -s /etc/omega-runtime/omega.env ]]; then
+  umask 0177
+  if command -v openssl >/dev/null 2>&1; then
+    STATE_KEY="$(openssl rand -hex 32)"
+  else
+    STATE_KEY="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+  fi
+  printf 'OMEGA_STATE_KEY=%s\n' "$STATE_KEY" > /etc/omega-runtime/omega.env
+  chown root:"{service_user}" /etc/omega-runtime/omega.env
+  chmod 0640 /etc/omega-runtime/omega.env
+fi
+if ! su -s /bin/sh "{service_user}" -c "test -x '{state_str}'" >/dev/null 2>&1; then
+  echo "Error: service user '{service_user}' cannot traverse '{state_str}' (check parent dir permissions, e.g. /home/* 0750, or re-run init with --state-dir /var/lib/omega-runtime or --service-user $USER)." >&2
+  exit 1
+fi
 install -m 0644 omega-daemon.service /etc/systemd/system/omega-daemon.service
 
 systemctl daemon-reload
@@ -296,6 +311,10 @@ mod tests {
         assert!(unit.contains(&format!("ReadWritePaths={}", state_dir.display())));
         let script = fs::read_to_string(out_dir.join("install-ubuntu.sh")).expect("read script");
         assert!(script.contains("BASH_SOURCE[0]"));
+        assert!(script.contains("/etc/omega-runtime/omega.env"));
+        assert!(script.contains("OMEGA_STATE_KEY="));
+        assert!(script.contains("chmod 0640 /etc/omega-runtime/omega.env"));
+        assert!(script.contains("test -x"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
