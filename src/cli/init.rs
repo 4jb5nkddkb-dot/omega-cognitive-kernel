@@ -133,6 +133,12 @@ fi
 install -d -m 0700 -o "{service_user}" -g "{service_user}" "{state_str}" "{state_str}/memory" "{state_str}/audit"
 install -d -m 0750 -o root -g "{service_user}" /etc/omega-runtime
 install -m 0640 -o root -g "{service_user}" omega-runtime.toml /etc/omega-runtime/omega-runtime.toml
+if [[ ! -f /etc/omega-runtime/omega.env ]] || ! grep -q '^OMEGA_STATE_KEY=.\+' /etc/omega-runtime/omega.env; then
+  STATE_KEY="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+  printf 'OMEGA_STATE_KEY=%s\n' "$STATE_KEY" >> /etc/omega-runtime/omega.env
+  chown root:"{service_user}" /etc/omega-runtime/omega.env
+  chmod 0640 /etc/omega-runtime/omega.env
+fi
 install -m 0644 omega-daemon.service /etc/systemd/system/omega-daemon.service
 
 systemctl daemon-reload
@@ -296,6 +302,7 @@ mod tests {
         assert!(unit.contains(&format!("ReadWritePaths={}", state_dir.display())));
         let script = fs::read_to_string(out_dir.join("install-ubuntu.sh")).expect("read script");
         assert!(script.contains("BASH_SOURCE[0]"));
+        assert!(script.contains("OMEGA_STATE_KEY"));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
