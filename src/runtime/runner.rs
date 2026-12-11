@@ -478,18 +478,22 @@ where
                             });
                         }
                     }
-                    if let Some(memory) = &self.memory_provider {
-                        if let Some(summary_text) = &response.content {
-                            let entry = MemoryEntry::new(
-                                "runtime",
-                                format!("Task {}", task.topic),
-                                summary_text.clone(),
-                                vec![task.topic.clone()],
-                                0.7,
-                            )
-                            .with_trace(task.trace_id);
-                            let _ = memory.store(entry);
-                            let _ = memory.consolidate(0.95, 0.05);
+                    let is_idle_heartbeat =
+                        task.topic == "heartbeat.tick" && tool_calls_executed == 0;
+                    if !is_idle_heartbeat {
+                        if let Some(memory) = &self.memory_provider {
+                            if let Some(summary_text) = &response.content {
+                                let entry = MemoryEntry::new(
+                                    "runtime",
+                                    format!("Task {}", task.topic),
+                                    summary_text.clone(),
+                                    vec![task.topic.clone()],
+                                    0.7,
+                                )
+                                .with_trace(task.trace_id);
+                                let _ = memory.store(entry);
+                                let _ = memory.consolidate(0.95, 0.05);
+                            }
                         }
                     }
                     self.emit_span(
@@ -1537,6 +1541,53 @@ mod tests {
         let hits = mem.recall(&MemoryQuery::new("audit.tamper")).unwrap();
         assert!(!hits.is_empty());
         assert!(hits[0].entry.content.contains("approvals.json"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runner_skips_long_term_memory_for_idle_heartbeat_ticks() {
+        struct IdleHeartbeatProvider;
+        impl ModelProvider for IdleHeartbeatProvider {
+            fn provider_name(&self) -> &str {
+                "idle-heartbeat-mock"
+            }
+            fn complete(&self, _request: &ModelRequest) -> Result<ModelResponse> {
+                Ok(ModelResponse {
+                    content: Some("Dry-run heartbeat OK.".into()),
+                    tool_calls: Vec::new(),
+                    tokens_used: 16,
+                })
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("omega-idle-hb-{}", crate::new_uuid()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mem = Arc::new(crate::runtime::MarkdownMemoryStore::open(dir.join("memory")).unwrap());
+
+        let queue = Arc::new(InMemoryTaskQueue::new());
+        let event = TriggerEvent::new(
+            "heartbeat.tick",
+            TriggerSource::Heartbeat,
+            json!({"tick": 1}),
+        );
+        queue
+            .enqueue(TaskRecord::from_event(&event, StepBudget::default(), 0))
+            .unwrap();
+
+        let runner = TaskRunner::new(
+            Arc::clone(&queue),
+            Arc::new(IdleHeartbeatProvider),
+            Arc::new(McpToolAggregator::new(None)),
+            "system",
+            vec![],
+        )
+        .with_memory_provider(Arc::clone(&mem) as Arc<dyn MemoryProvider>);
+
+        let report = runner.run_next().unwrap().expect("task should run");
+        assert_eq!(report.final_status, TaskStatus::Completed);
+
+        let hits = mem.recall(&MemoryQuery::new("heartbeat")).unwrap();
+        assert!(hits.is_empty(), "idle heartbeat must not bloat memory/");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
