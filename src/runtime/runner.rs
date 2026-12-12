@@ -1590,4 +1590,88 @@ mod tests {
         assert!(hits.is_empty(), "idle heartbeat must not bloat memory/");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn task_runner_records_assistant_message_before_tool_result_even_when_content_is_none() {
+        use std::sync::Mutex;
+
+        struct MultiTurnToolProvider {
+            seen_messages: Mutex<Vec<Vec<ChatMessage>>>,
+        }
+
+        impl ModelProvider for MultiTurnToolProvider {
+            fn provider_name(&self) -> &str {
+                "multi-turn-tool-mock"
+            }
+            fn complete(&self, request: &ModelRequest) -> Result<ModelResponse> {
+                let mut seen = self.seen_messages.lock().unwrap();
+                seen.push(request.messages.clone());
+                if seen.len() == 1 {
+                    Ok(ModelResponse {
+                        content: None,
+                        tool_calls: vec![crate::runtime::ToolCallRequest {
+                            call_id: "call_1".into(),
+                            server: "echo".into(),
+                            tool: "ping".into(),
+                            arguments: json!({"msg": "hi"}),
+                        }],
+                        tokens_used: 10,
+                    })
+                } else {
+                    Ok(ModelResponse {
+                        content: Some("done".into()),
+                        tool_calls: Vec::new(),
+                        tokens_used: 10,
+                    })
+                }
+            }
+        }
+
+        let queue = Arc::new(InMemoryTaskQueue::new());
+        let event = TriggerEvent::new("test.tool", TriggerSource::Manual { actor: "test".into() }, json!({}));
+        queue
+            .enqueue(TaskRecord::from_event(&event, StepBudget::default(), 0))
+            .unwrap();
+
+        let agg = McpToolAggregator::new(None);
+        let policy = McpServerPolicy {
+            server_name: "echo".into(),
+            allowed_tools: vec!["ping".into()],
+            denied_tools: vec![],
+            max_calls_per_minute: 30,
+            adaptive_valve_min: 5,
+            adaptive_valve_step: 5,
+            error_threshold: 3,
+            risk_matrix: Default::default(),
+        };
+        agg.register_server(policy, Arc::new(EchoMcp)).unwrap();
+
+        let provider = Arc::new(MultiTurnToolProvider {
+            seen_messages: Mutex::new(Vec::new()),
+        });
+        let runner = TaskRunner::new(
+            Arc::clone(&queue),
+            Arc::clone(&provider),
+            Arc::new(agg),
+            "system",
+            vec![],
+        );
+
+        let report = runner.run_next().unwrap().expect("task should run");
+        assert_eq!(report.final_status, TaskStatus::Completed);
+
+        let seen = provider.seen_messages.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        let turn2 = &seen[1];
+        let tool_idx = turn2
+            .iter()
+            .position(|m| m.role == crate::runtime::ChatRole::Tool)
+            .expect("turn 2 must include tool result message");
+        assert!(tool_idx > 0);
+        assert_eq!(
+            turn2[tool_idx - 1].role,
+            crate::runtime::ChatRole::Assistant,
+            "assistant tool-call message must immediately precede role=tool even when content is None"
+        );
+    }
 }
