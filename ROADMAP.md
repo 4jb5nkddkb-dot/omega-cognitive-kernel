@@ -2,7 +2,7 @@
 
 This roadmap describes the next development sequence for Omega Cognitive Kernel based on the current source tree, Memory Bank, changelog, benchmarks, and the existing 0.5 roadmap.
 
-The project is on the `v2.1.0` (`MIT OR Apache-2.0`) stable release line across GitHub Releases, crates.io, and PyPI (on-disk schema `7`; Adaptive Kernel Protocol v1 promoted to Stable v1). It provides the core L0/L1/L2 loop, structured `RuleEffect` and bounded `PolicySchema` adaptation, pluggable `StateStore` (`File`, `Memory`, optional `sqlite`, `AsyncStateStore`), audit/replay, checkpoints/rollback, Prometheus metrics export, Python bindings with PEP 561 stubs, `no_std` / `wasm32` targets, and an optional dashboard.
+The project is on the `v3.2.0` (`MIT OR Apache-2.0`) stable release line across GitHub Releases, crates.io, and PyPI (on-disk schema `7`; Adaptive Kernel Protocol v1 promoted to Stable v1; Omega Agent Runtime shipped in `v3.0.0`–`v3.2.0`). It provides the core L0/L1/L2 loop, structured `RuleEffect` and bounded `PolicySchema` adaptation, pluggable `StateStore` (`File`, `Memory`, optional `sqlite`, `AsyncStateStore`), audit/replay, checkpoints/rollback, Prometheus metrics export, Python bindings with PEP 561 stubs, `no_std` / `wasm32` targets, and an optional dashboard.
 
 ## Planning principles
 
@@ -18,9 +18,9 @@ The project is on the `v2.1.0` (`MIT OR Apache-2.0`) stable release line across 
 
 The current implementation provides a generic `Kernel<O, D, E>` over observer, decision maker, and executor adapters, a default model-based predictor, case/strategy/CAS memory, L1 patch reflection and sandbox validation, L2 fixed-point scoring and bounded modulation, consequence feedback and defensive mode, schema-versioned snapshots, atomic saves, append-only audit events, byte-offset audit polling, trajectory replay, checkpoints, rollback, status JSON, strategy-weight nudges, TOML configuration, async adapters, Python bindings, examples, and a GUI dashboard.
 
-### Active Product Track: Omega Agent Runtime (`v2.2.0` → `v3.0.0`)
+### Shipped & Active Product Track: Omega Agent Runtime (`v3.0.0`–`v3.2.0`)
 
-`v2.0.0`（[Omega MCP Guard](projects/v2.0-mcp-guard/ROADMAP.md)）与 `v2.1.0`（[Omega Gatekeeper](projects/v2.1-gatekeeper/ROADMAP.md)）均已完成并三端发布。下一阶段以 **Omega Agent Runtime** 为统一产品主线，按 `v2.2.0`（常驻守护进程、事件总线、模型无关推理层与 Outbound MCP 聚合器）→ `v2.3.0`（感知器、跨会话长期记忆闭环与全链路因果 Trace）→ `v2.4.0`（三级权限分级、HITL 人工审批与受限反思）→ `v3.0.0`（Ubuntu `systemd` + Cgroups v2 隔离部署与跨端封版）节奏推进，完整清单与验收标准见 [Omega Agent Runtime 路线图](projects/v3.0-agent-runtime/ROADMAP.md)。
+`v2.0.0`（[Omega MCP Guard](projects/v2.0-mcp-guard/ROADMAP.md)）、`v2.1.0`（[Omega Gatekeeper](projects/v2.1-gatekeeper/ROADMAP.md)）与 `v3.0.0`–`v3.2.0`（**Omega Agent Runtime**：常驻守护进程、`EventBus`、感知器、长期记忆闭环、全链路因果 Trace、三级权限与 HITL 审批、Ubuntu `systemd` + Cgroups v2 部署套件、`SelfModel` 与 `PositiveCharter` 及 7×24 运行时加固）均已发布。当前主线持续推进运行时集成与代码可维护性加固（`PH-052`+），完整路线图见 [Omega Agent Runtime 路线图](projects/v3.0-agent-runtime/ROADMAP.md)。
 
 ### Language and build compatibility
 
