@@ -1,9 +1,11 @@
 pub(crate) mod approvals;
 pub(crate) mod args;
+pub(crate) mod benchmark_commands;
 pub(crate) mod helpers;
 pub(crate) mod init;
 pub mod mcp;
 pub(crate) mod mcp_auth;
+pub(crate) mod mcp_commands;
 pub mod mcp_policy;
 pub mod mcp_proxy;
 pub(crate) mod mcp_tenant;
