@@ -953,6 +953,19 @@ fn resolve_model_api_key_with<F>(
     cfg.api_key = None;
 }
 
+fn merge_available_tools(discovered: Vec<ToolSpec>, explicit: Vec<ToolSpec>) -> Vec<ToolSpec> {
+    let mut merged = explicit;
+    for tool in discovered {
+        let already_defined = merged
+            .iter()
+            .any(|existing| existing.server == tool.server && existing.name == tool.name);
+        if !already_defined {
+            merged.push(tool);
+        }
+    }
+    merged
+}
+
 pub(crate) fn run_daemon(args: &DaemonArgs) -> Result<RuntimeStatusSnapshot> {
     let file_cfg = match &args.daemon_config {
         Some(path) => load_daemon_config(path)?,
@@ -1027,7 +1040,7 @@ pub(crate) fn run_daemon(args: &DaemonArgs) -> Result<RuntimeStatusSnapshot> {
             .unwrap_or(DEFAULT_MAX_REFLECTION_RETRIES),
         enable_memory: file_cfg.enable_memory.unwrap_or(true),
         enable_trace_log: file_cfg.enable_trace_log.unwrap_or(true),
-        available_tools: file_cfg.tools,
+        available_tools: merge_available_tools(aggregator.discover_tools(), file_cfg.tools),
         cron_sensors: file_cfg.cron_sensors,
         file_watch_sensors: file_cfg.file_watch_sensors,
         webhook: file_cfg.webhook,
@@ -1694,5 +1707,33 @@ wall_clock_timeout_ms = 120000
         };
         resolve_model_api_key_with(&mut local_unauth, |_| None);
         assert!(local_unauth.api_key.is_none());
+    }
+
+    #[test]
+    fn merge_available_tools_prefers_explicit_overrides_without_duplicates() {
+        let discovered = vec![
+            ToolSpec {
+                server: "notes".into(),
+                name: "search".into(),
+                description: "discovered search".into(),
+                input_schema: serde_json::json!({"type": "object"}),
+            },
+            ToolSpec {
+                server: "notes".into(),
+                name: "summarize".into(),
+                description: "discovered summarize".into(),
+                input_schema: serde_json::json!({"type": "object"}),
+            },
+        ];
+        let explicit = vec![ToolSpec {
+            server: "notes".into(),
+            name: "search".into(),
+            description: "custom override".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+        }];
+        let merged = merge_available_tools(discovered, explicit);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].description, "custom override");
+        assert_eq!(merged[1].name, "summarize");
     }
 }

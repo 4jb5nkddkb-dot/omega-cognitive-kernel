@@ -3,6 +3,7 @@
 
 use crate::error::{OmegaError, Result};
 use crate::now_utc;
+use crate::runtime::provider::ToolSpec;
 use crate::runtime::risk::{CheckpointHook, RiskDecision, ToolRiskMatrix, ToolRiskTier};
 use crate::types::UtcTimestamp;
 use serde::{Deserialize, Serialize};
@@ -150,6 +151,45 @@ pub struct ToolAuditRecord {
 pub trait McpTransport: Send + Sync {
     /// Execute `tools/call` on `server` with `tool` and JSON `arguments`.
     fn call_tool(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value>;
+
+    /// Query the downstream MCP server for its exposed tools (`tools/list`).
+    fn list_tools(&self, _server: &str) -> Result<Vec<ToolSpec>> {
+        Ok(Vec::new())
+    }
+}
+
+/// Parse an MCP `tools/list` JSON-RPC `result` object into [`ToolSpec`] entries.
+pub fn parse_mcp_tools_list_result(server: &str, result: &Value) -> Result<Vec<ToolSpec>> {
+    let Some(tools) = result.get("tools").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let mut specs = Vec::with_capacity(tools.len());
+    for entry in tools {
+        let Some(name) = entry.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let description = entry
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let input_schema = entry
+            .get("inputSchema")
+            .or_else(|| entry.get("input_schema"))
+            .cloned()
+            .unwrap_or_else(|| json!({"type": "object"}));
+        specs.push(ToolSpec {
+            server: server.to_string(),
+            name: trimmed.to_string(),
+            description,
+            input_schema,
+        });
+    }
+    Ok(specs)
 }
 
 /// Streamable HTTP JSON-RPC 2.0 [`McpTransport`] using `ureq`.
@@ -174,16 +214,13 @@ impl HttpMcpTransport {
 }
 
 #[cfg(feature = "ureq")]
-impl McpTransport for HttpMcpTransport {
-    fn call_tool(&self, _server: &str, tool: &str, arguments: &Value) -> Result<Value> {
+impl HttpMcpTransport {
+    fn send_jsonrpc(&self, method: &str, params: Value) -> Result<Value> {
         let payload = json!({
             "jsonrpc": "2.0",
             "id": crate::new_uuid().to_string(),
-            "method": "tools/call",
-            "params": {
-                "name": tool,
-                "arguments": arguments,
-            }
+            "method": method,
+            "params": params,
         });
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(self.timeout_secs)))
@@ -203,7 +240,7 @@ impl McpTransport for HttpMcpTransport {
         })?;
         let mut resp = req.send(body_str.as_str()).map_err(|error| {
             OmegaError::Other(anyhow::anyhow!(
-                "MCP HTTP tools/call to {} failed: {error}",
+                "MCP HTTP {method} to {} failed: {error}",
                 self.url
             ))
         })?;
@@ -232,6 +269,24 @@ impl McpTransport for HttpMcpTransport {
     }
 }
 
+#[cfg(feature = "ureq")]
+impl McpTransport for HttpMcpTransport {
+    fn call_tool(&self, _server: &str, tool: &str, arguments: &Value) -> Result<Value> {
+        self.send_jsonrpc(
+            "tools/call",
+            json!({
+                "name": tool,
+                "arguments": arguments,
+            }),
+        )
+    }
+
+    fn list_tools(&self, server: &str) -> Result<Vec<ToolSpec>> {
+        let result = self.send_jsonrpc("tools/list", json!({}))?;
+        parse_mcp_tools_list_result(server, &result)
+    }
+}
+
 /// Subprocess stdio JSON-RPC 2.0 [`McpTransport`] (Unix/Windows only).
 #[cfg(any(unix, windows))]
 #[derive(Debug, Clone)]
@@ -252,8 +307,8 @@ impl StdioMcpTransport {
 }
 
 #[cfg(any(unix, windows))]
-impl McpTransport for StdioMcpTransport {
-    fn call_tool(&self, _server: &str, tool: &str, arguments: &Value) -> Result<Value> {
+impl StdioMcpTransport {
+    fn send_jsonrpc(&self, method: &str, params: Value) -> Result<Value> {
         use std::io::{BufRead, BufReader, Read};
         use std::process::{Child, Command, Stdio};
 
@@ -290,11 +345,8 @@ impl McpTransport for StdioMcpTransport {
         let request = json!({
             "jsonrpc": "2.0",
             "id": crate::new_uuid().to_string(),
-            "method": "tools/call",
-            "params": {
-                "name": tool,
-                "arguments": arguments,
-            }
+            "method": method,
+            "params": params,
         });
         if let Some(mut stdin) = child.stdin.take() {
             let line = serde_json::to_string(&request).map_err(|error| {
@@ -338,6 +390,24 @@ impl McpTransport for StdioMcpTransport {
             )));
         }
         Ok(body.get("result").cloned().unwrap_or(Value::Null))
+    }
+}
+
+#[cfg(any(unix, windows))]
+impl McpTransport for StdioMcpTransport {
+    fn call_tool(&self, _server: &str, tool: &str, arguments: &Value) -> Result<Value> {
+        self.send_jsonrpc(
+            "tools/call",
+            json!({
+                "name": tool,
+                "arguments": arguments,
+            }),
+        )
+    }
+
+    fn list_tools(&self, server: &str) -> Result<Vec<ToolSpec>> {
+        let result = self.send_jsonrpc("tools/list", json!({}))?;
+        parse_mcp_tools_list_result(server, &result)
     }
 }
 
@@ -439,6 +509,48 @@ impl McpToolAggregator {
             .ok()?
             .get(server)
             .map(|entry| entry.effective_max_calls_per_minute)
+    }
+
+    /// Discover policy-allowed tools across all registered MCP servers via `tools/list`.
+    ///
+    /// Unreachable servers are logged and skipped so one offline server does not block
+    /// discovery for healthy servers.
+    pub fn discover_tools(&self) -> Vec<ToolSpec> {
+        let snapshot: Vec<(String, McpServerPolicy, Arc<dyn McpTransport>)> = {
+            let guard = self.servers.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .iter()
+                .map(|(name, entry)| {
+                    (
+                        name.clone(),
+                        entry.policy.clone(),
+                        Arc::clone(&entry.transport),
+                    )
+                })
+                .collect()
+        };
+
+        let mut discovered = Vec::new();
+        for (server_name, policy, transport) in snapshot {
+            match transport.list_tools(&server_name) {
+                Ok(tools) => {
+                    for mut tool in tools {
+                        if policy.check_tool_allowed(&tool.name).is_ok() {
+                            tool.server = server_name.clone();
+                            discovered.push(tool);
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        server = %server_name,
+                        error = %err,
+                        "failed to discover MCP tools via tools/list"
+                    );
+                }
+            }
+        }
+        discovered
     }
 
     /// Restore a server's adaptive valve back to its baseline `max_calls_per_minute`.
@@ -880,5 +992,117 @@ mod tests {
             .call_tool("srv", "big", &json!({}))
             .expect_err("oversized stdio MCP response must fail");
         assert!(err.to_string().contains("byte safety limit"));
+    }
+
+    #[test]
+    fn parse_mcp_tools_list_result_extracts_input_schema_and_description() {
+        let result = json!({
+            "tools": [
+                {
+                    "name": "game_move",
+                    "description": "Make one move",
+                    "inputSchema": {
+                        "type": "object",
+                        "properties": { "action": { "type": "string" } },
+                        "required": ["action"]
+                    }
+                },
+                { "name": "   " }
+            ]
+        });
+        let specs = parse_mcp_tools_list_result("game", &result).expect("parse tools/list");
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].server, "game");
+        assert_eq!(specs[0].name, "game_move");
+        assert_eq!(specs[0].description, "Make one move");
+        assert_eq!(specs[0].input_schema["required"][0], "action");
+    }
+
+    #[test]
+    fn aggregator_discover_tools_filters_by_policy_and_skips_failing_servers() {
+        struct DiscoveryMock {
+            fail: bool,
+        }
+        impl McpTransport for DiscoveryMock {
+            fn call_tool(&self, _server: &str, _tool: &str, _args: &Value) -> Result<Value> {
+                Ok(Value::Null)
+            }
+            fn list_tools(&self, server: &str) -> Result<Vec<ToolSpec>> {
+                if self.fail {
+                    return Err(OmegaError::Other(anyhow::anyhow!("offline")));
+                }
+                Ok(vec![
+                    ToolSpec {
+                        server: server.into(),
+                        name: "search".into(),
+                        description: "Search notes".into(),
+                        input_schema: json!({"type": "object"}),
+                    },
+                    ToolSpec {
+                        server: server.into(),
+                        name: "delete_all".into(),
+                        description: "Wipe all".into(),
+                        input_schema: json!({"type": "object"}),
+                    },
+                ])
+            }
+        }
+
+        let agg = McpToolAggregator::new(None);
+        let mut policy = McpServerPolicy::new("notes");
+        policy.allowed_tools = vec!["search".into(), "delete_all".into()];
+        policy.denied_tools = vec!["delete_all".into()];
+        agg.register_server(policy, Arc::new(DiscoveryMock { fail: false }))
+            .unwrap();
+        agg.register_server(
+            McpServerPolicy::new("broken"),
+            Arc::new(DiscoveryMock { fail: true }),
+        )
+        .unwrap();
+
+        let tools = agg.discover_tools();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].server, "notes");
+        assert_eq!(tools[0].name, "search");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stdio_transport_discovers_tools_via_tools_list() {
+        let script = r#"read -r line; printf '{"jsonrpc":"2.0","id":"1","result":{"tools":[{"name":"ping","description":"Ping","inputSchema":{"type":"object"}}]}}\n'"#;
+        let transport = StdioMcpTransport::new("sh", vec!["-c".into(), script.into()]);
+        let tools = transport.list_tools("demo").expect("stdio tools/list");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].server, "demo");
+        assert_eq!(tools[0].name, "ping");
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn http_transport_discovers_tools_via_tools_list() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"jsonrpc":"2.0","id":"1","result":{"tools":[{"name":"move","description":"Step","inputSchema":{"type":"object"}}]}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let transport = HttpMcpTransport::new(format!("http://{addr}/mcp"), None, 5);
+        let tools = transport.list_tools("game").expect("http tools/list");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].server, "game");
+        assert_eq!(tools[0].name, "move");
+        handle.join().unwrap();
     }
 }
