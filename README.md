@@ -53,6 +53,12 @@ if snap["attribution"] == "model" and snap["regime"] == "not_shan":
 print(mgr.to_prometheus_text())  # exports omega_adaptive_param{scope="openai",...}
 ```
 
+### Linux `x86_64` Prebuilt Binary (No Rust Toolchain Required)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kernel/main/scripts/install.sh | bash
+```
+
 ### More Ways to Run in 3 Minutes
 
 - **Claude Desktop / Cursor MCP Server (single binary):** [`docs/MCP_QUICKSTART.md`](docs/MCP_QUICKSTART.md) (JSON & SQLite WAL `--state-dir-backend sqlite`, 8 MCP tools).
