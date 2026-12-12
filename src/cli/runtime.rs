@@ -932,6 +932,27 @@ pub(crate) fn run_loop_with_queue<Q: TaskQueue>(
 }
 
 /// Start the autonomous agent runtime daemon loop.
+fn resolve_model_api_key_with<F>(
+    cfg: &mut omega_cognitive_kernel::runtime::OpenAiCompatibleConfig,
+    lookup: F,
+) where
+    F: Fn(&str) -> Option<String>,
+{
+    if cfg.api_key.as_deref().is_some_and(|k| !k.trim().is_empty()) {
+        return;
+    }
+    for var in ["OMEGA_MODEL_API_KEY", "OPENAI_API_KEY"] {
+        if let Some(val) = lookup(var) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                cfg.api_key = Some(trimmed.to_string());
+                return;
+            }
+        }
+    }
+    cfg.api_key = None;
+}
+
 pub(crate) fn run_daemon(args: &DaemonArgs) -> Result<RuntimeStatusSnapshot> {
     let file_cfg = match &args.daemon_config {
         Some(path) => load_daemon_config(path)?,
@@ -976,7 +997,8 @@ pub(crate) fn run_daemon(args: &DaemonArgs) -> Result<RuntimeStatusSnapshot> {
 
     let aggregator = build_aggregator(&state_dir, &file_cfg.mcp_servers)?;
     let provider: Arc<dyn ModelProvider> = match file_cfg.model {
-        Some(model_cfg) => {
+        Some(mut model_cfg) => {
+            resolve_model_api_key_with(&mut model_cfg, |k| std::env::var(k).ok());
             #[cfg(feature = "ureq")]
             {
                 Arc::new(omega_cognitive_kernel::runtime::OpenAiCompatibleProvider::new(model_cfg)?)
@@ -1623,5 +1645,54 @@ wall_clock_timeout_ms = 120000
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
             assert_eq!(expanded, PathBuf::from(home).join(".omega-runtime"));
         }
+    }
+
+    #[test]
+    fn model_config_falls_back_to_env_api_key_when_omitted() {
+        use omega_cognitive_kernel::runtime::OpenAiCompatibleConfig;
+
+        let mut explicit = OpenAiCompatibleConfig {
+            base_url: "https://api.example.com/v1".into(),
+            model: "gpt-4o-mini".into(),
+            api_key: Some("explicit-key".into()),
+            timeout_secs: 30,
+        };
+        resolve_model_api_key_with(&mut explicit, |_| Some("env-key".into()));
+        assert_eq!(explicit.api_key.as_deref(), Some("explicit-key"));
+
+        let mut prefer_omega = OpenAiCompatibleConfig {
+            base_url: "https://api.example.com/v1".into(),
+            model: "gpt-4o-mini".into(),
+            api_key: None,
+            timeout_secs: 30,
+        };
+        resolve_model_api_key_with(&mut prefer_omega, |k| match k {
+            "OMEGA_MODEL_API_KEY" => Some("omega-key".into()),
+            "OPENAI_API_KEY" => Some("openai-key".into()),
+            _ => None,
+        });
+        assert_eq!(prefer_omega.api_key.as_deref(), Some("omega-key"));
+
+        let mut fallback_openai = OpenAiCompatibleConfig {
+            base_url: "https://api.example.com/v1".into(),
+            model: "gpt-4o-mini".into(),
+            api_key: Some("   ".into()),
+            timeout_secs: 30,
+        };
+        resolve_model_api_key_with(&mut fallback_openai, |k| match k {
+            "OMEGA_MODEL_API_KEY" => Some("".into()),
+            "OPENAI_API_KEY" => Some("openai-key".into()),
+            _ => None,
+        });
+        assert_eq!(fallback_openai.api_key.as_deref(), Some("openai-key"));
+
+        let mut local_unauth = OpenAiCompatibleConfig {
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            model: "qwen2.5:14b".into(),
+            api_key: None,
+            timeout_secs: 30,
+        };
+        resolve_model_api_key_with(&mut local_unauth, |_| None);
+        assert!(local_unauth.api_key.is_none());
     }
 }
