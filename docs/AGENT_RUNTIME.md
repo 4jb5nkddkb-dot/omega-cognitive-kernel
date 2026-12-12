@@ -1,6 +1,6 @@
-# Omega Agent Runtime (`v2.2.0`)
+# Omega Agent Runtime (`v3.2.0`)
 
-`omega-kernel daemon` brings **Omega Cognitive Kernel** from a passive safety gatekeeper into a persistent, event-driven autonomous agent runtime while keeping every outbound MCP tool call under Gatekeeper policies, bounded adaptive valves, hard step/token circuit breakers, and `fsync` write-ahead audit logs.
+`omega-kernel daemon` brings **Omega Cognitive Kernel** from a passive safety gatekeeper into a persistent, event-driven autonomous agent runtime while keeping every outbound MCP tool call under Gatekeeper policies, `PositiveCharter` constitutional checks, `SelfModel` reliability tracking, bounded adaptive valves, hard step/token circuit breakers, and `fsync` write-ahead audit logs.
 
 See the full multi-release plan in [Omega Agent Runtime Roadmap](../projects/v3.0-agent-runtime/ROADMAP.md).
 
@@ -25,11 +25,21 @@ omega-kernel daemon \
   --timeout-ms 60000
 ```
 
+For Ubuntu `systemd` + Cgroups v2 deployment and live terminal monitoring:
+
+```bash
+omega-kernel init --os-profile ubuntu --state-dir /var/lib/omega-runtime
+omega-kernel top --state-dir .omega-runtime
+```
+
 When compiled with `--features sqlite-bundled` (or `--features sqlite`), the daemon stores its task queue in `<state_dir>/runtime_tasks.sqlite` (WAL mode + `PRAGMA synchronous = FULL`) and automatically recovers interrupted `running` tasks back to `queued` on restart.
 
 ## Declarative Daemon Configuration (`runtime.toml`)
 
 Models are decoupled behind the `ModelProvider` trait: point `base_url` at a local Ollama/vLLM server or any hosted OpenAI-compatible API without changing your state, audit logs, or MCP tools.
+
+- **API Key Resolution:** If `[model].api_key` is omitted or empty, `omega-kernel daemon` automatically checks `OMEGA_MODEL_API_KEY` and then `OPENAI_API_KEY` (unauthenticated local endpoints like Ollama work without setting either).
+- **MCP Tool Auto-Discovery:** At startup, `omega-kernel daemon` automatically queries each configured `[[mcp_servers]]` via JSON-RPC `tools/list`, filters discovered tools through `McpServerPolicy`, and merges them with any explicit `[[tools]]` overrides.
 
 ```toml
 state_dir = ".omega-runtime"
@@ -69,6 +79,7 @@ omega-kernel daemon --daemon-config runtime.toml --foreground
 ## Safety & Portability Guarantees
 
 - **Hard Circuit Breakers (`StepBudget`):** Every task is bounded by `max_steps`, `max_tokens`, and `wall_clock_timeout_ms`; exceeding any limit transitions the task to `tripped` immediately.
+- **Constitutional & Metacognitive Guards (`PositiveCharter` & `SelfModel`):** Enforces anti-self-modification, least-privilege, human sovereignty, and truthful reporting, while dynamically tightening degraded tools to HITL approval.
 - **Fail-Closed Write-Ahead Audit:** Outbound MCP invocations seal an `fsync` JSONL record in `<state_dir>/mcp_audit.jsonl` before executing the downstream tool.
 - **Zero `no_std` / MSRV Regression:** Core kernel layers (`src/l0/`, `src/orchestrator.rs`, `src/adaptive/`) remain strictly `no_std` + Rust `1.89` MSRV compatible.
 - **Unified Observability:** Pair `<state_dir>/mcp_audit.jsonl` with [MCP Proxy](MCP_PROXY.md) and [MCP View](MCP_VIEW.md) to inspect all outbound tool traffic in one read-only control plane.
