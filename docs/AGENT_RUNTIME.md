@@ -6,6 +6,12 @@ See the full multi-release plan in [Omega Agent Runtime Roadmap](../projects/v3.
 
 ## Quickstart (30 Seconds)
 
+Install the prebuilt Linux `x86_64` binary (or build from source with `cargo install omega-cognitive-kernel --locked`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kernel/main/scripts/install.sh | bash
+```
+
 Run a single heartbeat cycle in local dry-run mode (no API key required) and inspect the persisted status:
 
 ```bash
