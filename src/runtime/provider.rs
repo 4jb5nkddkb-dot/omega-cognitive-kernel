@@ -351,19 +351,43 @@ pub fn build_openai_chat_payload(config: &OpenAiCompatibleConfig, request: &Mode
 #[derive(Debug, Clone)]
 pub struct OpenAiCompatibleProvider {
     config: OpenAiCompatibleConfig,
+    max_retries: u32,
+    base_backoff_ms: u64,
 }
 
 #[cfg(feature = "ureq")]
 impl OpenAiCompatibleProvider {
     /// Validate configuration and construct an [`OpenAiCompatibleProvider`].
+    ///
+    /// Defaults to up to 2 bounded exponential-backoff retries (`250ms`, `500ms`)
+    /// on HTTP `429`/`5xx` and transient transport errors.
     pub fn new(config: OpenAiCompatibleConfig) -> Result<Self> {
         config.validate()?;
-        Ok(Self { config })
+        Ok(Self {
+            config,
+            max_retries: 2,
+            base_backoff_ms: 250,
+        })
+    }
+
+    /// Override retry count and base backoff (milliseconds) for transient failures.
+    pub fn with_retry(mut self, max_retries: u32, base_backoff_ms: u64) -> Self {
+        self.max_retries = max_retries;
+        self.base_backoff_ms = base_backoff_ms;
+        self
     }
 
     /// Borrow the active configuration.
     pub fn config(&self) -> &OpenAiCompatibleConfig {
         &self.config
+    }
+
+    fn is_retryable_ureq_error(error: &ureq::Error) -> bool {
+        match error {
+            ureq::Error::StatusCode(code) => matches!(*code, 429 | 500 | 502 | 503 | 504),
+            ureq::Error::Timeout(_) | ureq::Error::Io(_) | ureq::Error::ConnectionFailed => true,
+            _ => false,
+        }
     }
 }
 
@@ -379,6 +403,11 @@ impl ModelProvider for OpenAiCompatibleProvider {
             self.config.base_url.trim_end_matches('/')
         );
         let payload = build_openai_chat_payload(&self.config, request);
+        let body_str = serde_json::to_string(&payload).map_err(|error| {
+            OmegaError::Other(anyhow::anyhow!(
+                "failed to serialize OpenAI-compatible request JSON: {error}"
+            ))
+        })?;
 
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(
@@ -387,24 +416,35 @@ impl ModelProvider for OpenAiCompatibleProvider {
             .build()
             .new_agent();
 
-        let mut req = agent
-            .post(&url)
-            .header("Content-Type", "application/json")
-            .header("Accept", "application/json");
-        if let Some(api_key) = &self.config.api_key {
-            req = req.header("Authorization", &format!("Bearer {api_key}"));
-        }
-
-        let body_str = serde_json::to_string(&payload).map_err(|error| {
-            OmegaError::Other(anyhow::anyhow!(
-                "failed to serialize OpenAI-compatible request JSON: {error}"
-            ))
-        })?;
-        let mut response = req.send(body_str.as_str()).map_err(|error| {
-            OmegaError::Other(anyhow::anyhow!(
-                "OpenAI-compatible request to {url} failed: {error}"
-            ))
-        })?;
+        let mut attempt: u32 = 0;
+        let mut response = loop {
+            let mut req = agent
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json");
+            if let Some(api_key) = &self.config.api_key {
+                req = req.header("Authorization", &format!("Bearer {api_key}"));
+            }
+            match req.send(body_str.as_str()) {
+                Ok(resp) => break resp,
+                Err(error) => {
+                    if attempt < self.max_retries && Self::is_retryable_ureq_error(&error) {
+                        let backoff_ms = self
+                            .base_backoff_ms
+                            .saturating_mul(1u64.checked_shl(attempt.min(6)).unwrap_or(64))
+                            .min(4_000);
+                        if backoff_ms > 0 {
+                            std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
+                        }
+                        attempt += 1;
+                        continue;
+                    }
+                    return Err(OmegaError::Other(anyhow::anyhow!(
+                        "OpenAI-compatible request to {url} failed: {error}"
+                    )));
+                }
+            }
+        };
 
         const MAX_LLM_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
         let raw_text = response
@@ -659,6 +699,61 @@ Connection: close
             })
             .expect("turn 2 must pass strict OpenAI tool_calls validation");
         assert_eq!(resp2.content.as_deref(), Some("all good"));
+        handle.join().unwrap();
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn openai_provider_retries_429_and_fails_fast_on_401() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let responses = [
+                ("429 Too Many Requests", r#"{"error":"rate_limit"}"#),
+                (
+                    "200 OK",
+                    r#"{"choices":[{"message":{"role":"assistant","content":"recovered"}}]}"#,
+                ),
+                ("401 Unauthorized", r#"{"error":"bad_key"}"#),
+            ];
+            for (status, body) in responses {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let http = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(http.as_bytes()).unwrap();
+            }
+        });
+
+        let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+            base_url: format!("http://{addr}/v1"),
+            model: "test-model".into(),
+            api_key: Some("k".into()),
+            timeout_secs: 5,
+        })
+        .unwrap()
+        .with_retry(2, 5);
+
+        let req = ModelRequest {
+            model: None,
+            messages: vec![ChatMessage::user("hi")],
+            tools: Vec::new(),
+            temperature: None,
+        };
+        let ok = provider.complete(&req).expect("429 must retry and succeed");
+        assert_eq!(ok.content.as_deref(), Some("recovered"));
+
+        let err = provider
+            .complete(&req)
+            .expect_err("401 must fail fast without retrying");
+        assert!(err.to_string().contains("401"), "unexpected err: {err}");
         handle.join().unwrap();
     }
 }
