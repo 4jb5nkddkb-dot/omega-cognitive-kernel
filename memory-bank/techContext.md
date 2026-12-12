@@ -2,19 +2,21 @@
 
 ## Toolchain and crate surface
 
-The crate targets Rust 2021 with `rust-version = "1.89"` for core/non-GUI targets and Rust `1.95` for the optional `gui` feature (earlier `v0.14.x` releases supported Rust `1.74`). `src/lib.rs` remains `no_std`-capable through `#![cfg_attr(not(feature = "std"), no_std)]` and always imports `alloc`. Standard-library modules such as API, audit, checkpoint, config, persistence, and task are feature-gated.
+The crate targets Rust 2021 with `rust-version = "1.89"` for core/non-GUI targets and Rust `1.95` for the optional `gui` feature (earlier `v0.14.x` releases supported Rust `1.74`). `src/lib.rs` remains `no_std`-capable through `#![cfg_attr(not(feature = "std"), no_std)]` and always imports `alloc`. Standard-library modules such as API, audit, checkpoint, config, persistence, runtime, and task are feature-gated.
 
 The public crate re-exports `Kernel`, `KernelStatus`, `RunReport`, trajectory replay types, audit types, configuration types, `KernelSnapshot`, `OmegaOrchestrator`, core domain types, and adapter traits. The library generates process-local UUIDs from an atomic sequence; under non-`std`, time falls back to the Unix epoch string.
 
 ## Feature model
 
-The default features are `std`, `cli`, `ureq`, and `toml`. `gui` enables eframe/egui/rfd; `async` enables Tokio, futures, and reqwest; `sqlite` enables optional `SqliteStateStore`; `wasm` enables getrandom JavaScript support; `msrv` provides a focused standard-library subset for minimum-toolchain CI; and `docsrs` enables documentation attributes.
+The default features are `std`, `cli`, `ureq`, and `toml`. `gui` enables eframe/egui/rfd; `async` enables Tokio, futures, and reqwest; `sqlite` enables optional `SqliteStateStore`; `runtime` enables the autonomous agent runtime (`src/runtime/`); `wasm` enables getrandom JavaScript support; `msrv` provides a focused standard-library subset for minimum-toolchain CI; and `docsrs` enables documentation attributes.
 
 ## Module map
 
-`src/api.rs` owns the product-facing generic `Kernel`, default construction, configuration application, step/run/status, snapshot conversion, save/load, checkpoint/rollback, event hooks, audit access, and trajectory replay. `src/orchestrator.rs` composes the three layers.
+`src/api/` owns the product-facing generic `Kernel`, default construction, configuration application, step/run/status, snapshot conversion, save/load, checkpoint/rollback, event hooks, audit access, trajectory replay, and `ClosedLoopKernel` / `ClosedLoopSession`. `src/orchestrator.rs` composes the three layers.
 
-`src/types.rs` defines `Observation`, `Prediction`, `Intent`, `Action`, `Trajectory`, `RuleEffect`, `CognitivePatch`, `MetaMetrics`, and `SystemState`. `src/l0` defines `Observer`, `Predictor`, `DecisionMaker`, `Executor`, and `L0WorldLayer`. `src/l1` defines the abstraction/reflector/sandbox/store patch path. `src/l2` defines monitor, detector, fixed-point scorer, `L2Policy` intervention, and consequence handling. `src/memory` defines case, strategy, CAS, and facade state.
+`src/types.rs` defines `Observation`, `Prediction`, `Intent`, `Action`, `Trajectory`, `RuleEffect`, `CognitivePatch`, `MetaMetrics`, and `SystemState`. `src/l0/` defines `Observer`, `Predictor`, `DecisionMaker`, `Executor`, and `L0WorldLayer`. `src/l1/` defines the abstraction/reflector/sandbox/store patch path. `src/l2/` defines monitor, detector, fixed-point scorer, `L2Policy` intervention, and consequence handling. `src/memory/` defines case, strategy, CAS, and facade state.
+
+`src/runtime/` implements the autonomous agent runtime (`runner/`, `mcp_client/`, `memory_store/`, `provider.rs`, `sensors.rs`, `approvals.rs`, `metacognition.rs`, `queue.rs`, `sqlite_queue.rs`, `trace.rs`, `bus.rs`, `risk.rs`, `reflection.rs`), while `src/cli/` implements the CLI subcommands (`daemon` / `runtime/`, `init.rs`, `top.rs`, `mcp.rs`, `mcp_proxy/`, `mcp_view.rs`, `mcp_policy.rs`, `mcp_auth.rs`, `mcp_tenant.rs`, `benchmark_commands.rs`, `mcp_commands.rs`).
 
 The crate also exports standalone body-channel, goal, planning, reactor, LLM-proposal, entropy-watchdog, critic, and hybrid-world-model utilities. Most are independent integration surfaces rather than components of the default `Kernel` loop; see `src/lib.rs` re-exports.
 
@@ -22,9 +24,9 @@ The crate also exports standalone body-channel, goal, planning, reactor, LLM-pro
 
 ## On-disk artifacts
 
-The default state file is `.omega/state.json`. Audit and trajectory files are placed beside it as `audit.jsonl` and `trajectory.jsonl`; checkpoint snapshots are stored under a sibling `checkpoints/` directory. The state schema is `CURRENT_SCHEMA_VERSION = 6` and includes total steps, biases, constraints, CAS metrics, `RuleEffect`, cases, strategies, active modules, patch history, L1 state, the resident L2 controller, bounded Meta-Cache, online Dayan residual, validated pending/applied policy snapshots, UCB explanations, and a per-instance case-replay cursor.
+The default state file is `.omega/state.json`. Audit and trajectory files are placed beside it as `audit.jsonl` and `trajectory.jsonl`; checkpoint snapshots are stored under a sibling `checkpoints/` directory. The state schema is `CURRENT_SCHEMA_VERSION = 7` (migrates `v0`–`v6` safely, including Adaptive Kernel Protocol v1 state) and includes total steps, biases, constraints, CAS metrics, `RuleEffect`, cases, strategies, active modules, patch history, L1 state, the resident L2 controller, bounded Meta-Cache, online Dayan residual, validated pending/applied policy snapshots, UCB explanations, and a per-instance case-replay cursor.
 
-`KernelSnapshot::load_from` deserializes and migrates older versions through v6. Missing legacy L2 permissions default to `false`; malformed or noncommitted policy snapshots fail closed to `KEEP_L0`. A newer unsupported schema is rejected. `save_to` writes pretty JSON to a synced same-directory temporary file and atomically renames it.
+`KernelSnapshot::load_from` deserializes and migrates older versions through v7. Missing legacy L2 permissions default to `false`; malformed or noncommitted policy snapshots fail closed to `KEEP_L0`. A newer unsupported schema is rejected. `save_to` writes pretty JSON to a synced same-directory temporary file and atomically renames it.
 
 ## Configuration defaults
 
@@ -33,5 +35,3 @@ The default state file is `.omega/state.json`. Audit and trajectory files are pl
 ## Verification entry points
 
 The source contains unit tests in the implementation modules and integration tests in `tests/`. Relevant regression names cover L0/L1/L2 orchestration, patch cooldown, rule preference, fixed-point behavior, event hooks, schema round trips/migration, atomic replacement, audit polling, and configuration policy. The repository also provides `scripts/test-no-std.sh` and `scripts/test-wasm-runtime.sh`.
-
-The Memory Bank initialization inspected source and documentation but did not run the full build/test matrix. Any future update must record actual command results in `progress.md` rather than inferring success from source inspection.
