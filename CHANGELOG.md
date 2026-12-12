@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [3.2.1] - 2026-12-12
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v3.2.1.md).
+
+### Added
+- **MCP `tools/list` Auto-Discovery & Keepalive (`#398`, `#406`, `#412`):** Automatically discover outbound MCP tools when `tools` is omitted, perform the MCP `initialize` / `notifications/initialized` handshake, and reuse persistent `StdioMcpTransport` child sessions across calls with a `2 MiB` bounded read and single automatic respawn on EOF/broken pipe.
+- **One-Line Linux `x86_64` Binary Installer (`#410`):** Added `scripts/install.sh` (plus `scripts/test-install-script.py`) to install `omega-kernel`, `omega-audit-panel`, and `omega-dashboard` from GitHub Release tarballs without requiring a local Rust toolchain.
+- **`SelfModel` Risk Tightening & Python API (`#383`):** Wire `SelfModel` reliability feedback into risk escalation and lesson memory, and expose `self_model()` in the Python SDK.
+
+### Fixed & Hardened
+- **Provider Resilience & Multi-Turn Tool Calls (`#396`, `#412`):** Fix OpenAI multi-turn `tool_calls` serialization (`content: null`), add API key environment variable fallback, and add bounded exponential-backoff retry (`429`/`5xx`/transient transport errors) to `OpenAiCompatibleProvider` while failing fast on `4xx`.
+- **7x24 Daemon, Sensors & Ubuntu Installer Hardening (`#384`–`#392`, `#406`):** Fix `--daemon-config` flag in `deploy/systemd/omega-daemon.service` and `init`, skip memory writes on idle heartbeats, include timestamp+PID in `new_uuid`, support nested `[budget]` and tilde `state_dir` paths, bound queue/approval table growth, probe `daemon.lock` for online status, auto-provision `OMEGA_STATE_KEY` in `install-ubuntu.sh`, normalize cron `dow=7`, prune stale file-watch debounce entries, and reject conflicting `Content-Length` headers in `WebhookSensor`.
+- **Modularization, Docs & Test Stability (`#400`, `#402`, `#404`, `#408`, `#412`):** Modularize 1,000+ line runtime/CLI modules, align `AGENT_RUNTIME` / observability docs with `v3.2.0+`, clarify Cloudflare vs Vercel roles, and stabilize the `audit.rs` size-limit boundary test.
+
 ### Process Records & Remediation
 - **Process Exception — PR `#391` (`4b791a5`, merged 2026-12-11):** Recorded as an already-merged process exception. PR `#391` was merged on an independent branch with all 25 CI checks green, but lacked a `PH-xxx` title prefix, lacked `Closes #xxx`, had no corresponding `PH` task (note: `PH-000`–`PH-051` belonged to the completed `v1.8.2` track and `#391` did not execute `PH-051` or `v1.8.2` tagging/release), and contained only a single commit with generated-script text assertions rather than behavioral execution tests. PR `#391` remains recorded as an already-merged exception without retroactively claiming compliance.
 - **Installer Behavioral Tests & `set -u` Fix (`#393`, `PH-052`):** Added rootless behavioral tests executing `install-ubuntu.sh` to verify both the missing/unprovisionable `OMEGA_STATE_KEY` failure & auto-provisioning/idempotency path and the non-traversable `state_dir` pre-flight failure before `systemctl`; fixed `${USER:-<your-user>}` unbound-variable failure in the traversal error message under `set -euo pipefail`.

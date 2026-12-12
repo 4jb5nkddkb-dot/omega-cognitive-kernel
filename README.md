@@ -80,7 +80,7 @@ curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kern
 
 Adaptive systems often require retraining/fine-tuning or allow unrestricted code changes that are difficult to inspect and reverse. Omega takes a narrower approach: online adaptation is expressed as bounded `RuleEffect` data and validated `L2Policy` snapshots, persisted as cognitive state, and exposed through audit and replay surfaces.
 
-The latest release is `v3.2.0`. Check the linked package registries and Releases page for published artifacts and checksums.
+The latest release is `v3.2.1`. Check the linked package registries and Releases page for published artifacts and checksums.
 
 ## Project roadmap
 
