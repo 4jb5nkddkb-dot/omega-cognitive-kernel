@@ -521,7 +521,12 @@ where
                     });
                 }
 
-                if let Some(text) = &response.content {
+                if !response.tool_calls.is_empty() {
+                    messages.push(ChatMessage::assistant_with_tool_calls(
+                        response.content.clone().unwrap_or_default(),
+                        response.tool_calls.clone(),
+                    ));
+                } else if let Some(text) = &response.content {
                     messages.push(ChatMessage::assistant(text.clone()));
                 }
                 pending_calls = response.tool_calls;
@@ -1628,7 +1633,13 @@ mod tests {
         }
 
         let queue = Arc::new(InMemoryTaskQueue::new());
-        let event = TriggerEvent::new("test.tool", TriggerSource::Manual { actor: "test".into() }, json!({}));
+        let event = TriggerEvent::new(
+            "test.tool",
+            TriggerSource::Manual {
+                actor: "test".into(),
+            },
+            json!({}),
+        );
         queue
             .enqueue(TaskRecord::from_event(&event, StepBudget::default(), 0))
             .unwrap();
@@ -1673,5 +1684,7 @@ mod tests {
             crate::runtime::ChatRole::Assistant,
             "assistant tool-call message must immediately precede role=tool even when content is None"
         );
+        assert_eq!(turn2[tool_idx - 1].tool_calls.len(), 1);
+        assert_eq!(turn2[tool_idx - 1].tool_calls[0].call_id, "call_1");
     }
 }

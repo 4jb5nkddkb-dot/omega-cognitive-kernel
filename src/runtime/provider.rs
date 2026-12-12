@@ -23,7 +23,7 @@ pub enum ChatRole {
 }
 
 /// Single message passed to or returned from a [`ModelProvider`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatMessage {
     /// Speaker role.
     pub role: ChatRole,
@@ -32,6 +32,9 @@ pub struct ChatMessage {
     /// Optional tool call identifier when `role == ChatRole::Tool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Tool calls requested by the assistant when `role == ChatRole::Assistant`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCallRequest>,
 }
 
 impl ChatMessage {
@@ -41,6 +44,7 @@ impl ChatMessage {
             role: ChatRole::System,
             content: content.into(),
             tool_call_id: None,
+            tool_calls: Vec::new(),
         }
     }
 
@@ -50,6 +54,7 @@ impl ChatMessage {
             role: ChatRole::User,
             content: content.into(),
             tool_call_id: None,
+            tool_calls: Vec::new(),
         }
     }
 
@@ -59,6 +64,20 @@ impl ChatMessage {
             role: ChatRole::Assistant,
             content: content.into(),
             tool_call_id: None,
+            tool_calls: Vec::new(),
+        }
+    }
+
+    /// Construct an assistant message carrying requested tool calls.
+    pub fn assistant_with_tool_calls(
+        content: impl Into<String>,
+        tool_calls: Vec<ToolCallRequest>,
+    ) -> Self {
+        Self {
+            role: ChatRole::Assistant,
+            content: content.into(),
+            tool_call_id: None,
+            tool_calls,
         }
     }
 
@@ -68,6 +87,7 @@ impl ChatMessage {
             role: ChatRole::Tool,
             content: content.into(),
             tool_call_id: Some(tool_call_id.into()),
+            tool_calls: Vec::new(),
         }
     }
 }
@@ -253,6 +273,79 @@ pub fn parse_openai_chat_response(body: &Value) -> Result<ModelResponse> {
     })
 }
 
+/// Build an OpenAI `/v1/chat/completions` JSON request payload from [`ModelRequest`].
+pub fn build_openai_chat_payload(config: &OpenAiCompatibleConfig, request: &ModelRequest) -> Value {
+    let model = request.model.as_deref().unwrap_or(config.model.as_str());
+
+    let messages: Vec<Value> = request
+        .messages
+        .iter()
+        .map(|msg| {
+            let content_val = if msg.role == ChatRole::Assistant
+                && !msg.tool_calls.is_empty()
+                && msg.content.is_empty()
+            {
+                Value::Null
+            } else {
+                Value::String(msg.content.clone())
+            };
+            let mut obj = serde_json::json!({
+                "role": msg.role,
+                "content": content_val,
+            });
+            if let Some(call_id) = &msg.tool_call_id {
+                obj["tool_call_id"] = Value::String(call_id.clone());
+            }
+            if msg.role == ChatRole::Assistant && !msg.tool_calls.is_empty() {
+                let serialized_calls: Vec<Value> = msg
+                    .tool_calls
+                    .iter()
+                    .map(|call| {
+                        let args_str = serde_json::to_string(&call.arguments)
+                            .unwrap_or_else(|_| "{}".to_string());
+                        serde_json::json!({
+                            "id": call.call_id,
+                            "type": "function",
+                            "function": {
+                                "name": format!("{}__{}", call.server, call.tool),
+                                "arguments": args_str,
+                            }
+                        })
+                    })
+                    .collect();
+                obj["tool_calls"] = Value::Array(serialized_calls);
+            }
+            obj
+        })
+        .collect();
+
+    let mut payload = serde_json::json!({
+        "model": model,
+        "messages": messages,
+    });
+    if let Some(temp) = request.temperature {
+        payload["temperature"] = serde_json::json!(temp);
+    }
+    if !request.tools.is_empty() {
+        let tools: Vec<Value> = request
+            .tools
+            .iter()
+            .map(|tool| {
+                serde_json::json!({
+                    "type": "function",
+                    "function": {
+                        "name": format!("{}__{}", tool.server, tool.name),
+                        "description": tool.description,
+                        "parameters": tool.input_schema,
+                    }
+                })
+            })
+            .collect();
+        payload["tools"] = Value::Array(tools);
+    }
+    payload
+}
+
 /// HTTP client implementing [`ModelProvider`] against any OpenAI `/v1/chat/completions` endpoint.
 #[cfg(feature = "ureq")]
 #[derive(Debug, Clone)]
@@ -285,50 +378,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
             "{}/chat/completions",
             self.config.base_url.trim_end_matches('/')
         );
-        let model = request
-            .model
-            .as_deref()
-            .unwrap_or(self.config.model.as_str());
-
-        let messages: Vec<Value> = request
-            .messages
-            .iter()
-            .map(|msg| {
-                let mut obj = serde_json::json!({
-                    "role": msg.role,
-                    "content": msg.content,
-                });
-                if let Some(call_id) = &msg.tool_call_id {
-                    obj["tool_call_id"] = Value::String(call_id.clone());
-                }
-                obj
-            })
-            .collect();
-
-        let mut payload = serde_json::json!({
-            "model": model,
-            "messages": messages,
-        });
-        if let Some(temp) = request.temperature {
-            payload["temperature"] = serde_json::json!(temp);
-        }
-        if !request.tools.is_empty() {
-            let tools: Vec<Value> = request
-                .tools
-                .iter()
-                .map(|tool| {
-                    serde_json::json!({
-                        "type": "function",
-                        "function": {
-                            "name": format!("{}__{}", tool.server, tool.name),
-                            "description": tool.description,
-                            "parameters": tool.input_schema,
-                        }
-                    })
-                })
-                .collect();
-            payload["tools"] = Value::Array(tools);
-        }
+        let payload = build_openai_chat_payload(&self.config, request);
 
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(
@@ -420,5 +470,195 @@ mod tests {
             timeout_secs: 30,
         };
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn build_openai_chat_payload_serializes_assistant_tool_calls_with_null_content() {
+        let cfg = OpenAiCompatibleConfig {
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            model: "qwen2.5:14b".into(),
+            api_key: None,
+            timeout_secs: 30,
+        };
+        let req = ModelRequest {
+            model: None,
+            messages: vec![
+                ChatMessage::user("search notes"),
+                ChatMessage::assistant_with_tool_calls(
+                    "",
+                    vec![ToolCallRequest {
+                        call_id: "call_1".into(),
+                        server: "notes".into(),
+                        tool: "search".into(),
+                        arguments: json!({"q": "omega"}),
+                    }],
+                ),
+                ChatMessage::tool_result("call_1", r#"{"hits":1}"#),
+            ],
+            tools: Vec::new(),
+            temperature: None,
+        };
+        let payload = build_openai_chat_payload(&cfg, &req);
+        let assistant = &payload["messages"][1];
+        assert_eq!(assistant["role"], "assistant");
+        assert!(assistant["content"].is_null());
+        assert_eq!(assistant["tool_calls"][0]["id"], "call_1");
+        assert_eq!(assistant["tool_calls"][0]["type"], "function");
+        assert_eq!(
+            assistant["tool_calls"][0]["function"]["name"],
+            "notes__search"
+        );
+        let tool_msg = &payload["messages"][2];
+        assert_eq!(tool_msg["role"], "tool");
+        assert_eq!(tool_msg["tool_call_id"], "call_1");
+    }
+
+    #[cfg(feature = "ureq")]
+    #[test]
+    fn openai_provider_multi_turn_tool_call_roundtrip_passes_strict_server() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock llm");
+        let addr = listener.local_addr().unwrap();
+
+        let handle = std::thread::spawn(move || {
+            for turn in 0..2 {
+                let (mut stream, _) = listener.accept().expect("accept");
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut header_end = None;
+                let mut content_len = 0usize;
+                loop {
+                    let n = stream.read(&mut buf).expect("read request");
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let end = pos + 4;
+                            header_end = Some(end);
+                            let headers = String::from_utf8_lossy(&raw[..end]);
+                            for line in headers.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if raw.len() >= end + content_len {
+                            break;
+                        }
+                    }
+                }
+                let end = header_end.expect("http headers");
+                let body: Value =
+                    serde_json::from_slice(&raw[end..end + content_len]).expect("json body");
+
+                let resp_json = if turn == 0 {
+                    json!({
+                        "choices": [{
+                            "message": {
+                                "role": "assistant",
+                                "content": null,
+                                "tool_calls": [{
+                                    "id": "call_1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "notes__search",
+                                        "arguments": r#"{"q":"omega"}"#
+                                    }
+                                }]
+                            }
+                        }],
+                        "usage": { "total_tokens": 20 }
+                    })
+                } else {
+                    let msgs = body["messages"].as_array().unwrap();
+                    let tool_idx = msgs.iter().position(|m| m["role"] == "tool").unwrap();
+                    let prev = &msgs[tool_idx - 1];
+                    let valid = prev["role"] == "assistant"
+                        && prev["tool_calls"].as_array().is_some_and(|c| {
+                            c.len() == 1
+                                && c[0]["id"] == "call_1"
+                                && c[0]["function"]["name"] == "notes__search"
+                        });
+                    if !valid {
+                        let err =
+                            r#"{"error":"assistant message with tool_calls must precede tool"}"#;
+                        let http = format!(
+                            "HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{}",
+                            err.len(),
+                            err
+                        );
+                        stream.write_all(http.as_bytes()).unwrap();
+                        return;
+                    }
+                    json!({
+                        "choices": [{
+                            "message": { "role": "assistant", "content": "all good" }
+                        }],
+                        "usage": { "total_tokens": 15 }
+                    })
+                };
+
+                let body_bytes = serde_json::to_string(&resp_json).unwrap();
+                let http = format!(
+                    "HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: {}
+Connection: close
+
+{}",
+                    body_bytes.len(),
+                    body_bytes
+                );
+                stream.write_all(http.as_bytes()).unwrap();
+            }
+        });
+
+        let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+            base_url: format!("http://{addr}/v1"),
+            model: "test-model".into(),
+            api_key: None,
+            timeout_secs: 5,
+        })
+        .unwrap();
+
+        let mut msgs = vec![ChatMessage::user("find omega")];
+        let resp1 = provider
+            .complete(&ModelRequest {
+                model: None,
+                messages: msgs.clone(),
+                tools: Vec::new(),
+                temperature: None,
+            })
+            .unwrap();
+        assert_eq!(resp1.tool_calls.len(), 1);
+        msgs.push(ChatMessage::assistant_with_tool_calls(
+            resp1.content.unwrap_or_default(),
+            resp1.tool_calls.clone(),
+        ));
+        msgs.push(ChatMessage::tool_result("call_1", r#"{"ok":true}"#));
+
+        let resp2 = provider
+            .complete(&ModelRequest {
+                model: None,
+                messages: msgs,
+                tools: Vec::new(),
+                temperature: None,
+            })
+            .expect("turn 2 must pass strict OpenAI tool_calls validation");
+        assert_eq!(resp2.content.as_deref(), Some("all good"));
+        handle.join().unwrap();
     }
 }

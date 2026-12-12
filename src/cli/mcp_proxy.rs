@@ -761,9 +761,13 @@ impl UpstreamTransport {
 
 impl Drop for UpstreamTransport {
     fn drop(&mut self) {
-        if let Self::Stdio { child, .. } = self {
-            let _ = child.kill();
-            let _ = child.wait();
+        match self {
+            Self::Stdio { child, .. } => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            #[cfg(feature = "ureq")]
+            Self::Http { .. } => {}
         }
     }
 }
