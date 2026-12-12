@@ -6,7 +6,7 @@
 
 | 项目 | 基线 | 状态 | 入口 |
 | --- | --- | --- | --- |
-| **v3.0 Omega Agent Runtime** | `v2.1.0` | 活跃（`v2.2.0 → v3.0.0` 自主运行时演进） | [路线图](./v3.0-agent-runtime/ROADMAP.md) |
+| **v3.0 Omega Agent Runtime** | `v2.1.0` | 已发布（`v3.0.0`–`v3.2.0` 三端已发，`PH-052`+ 持续加固） | [路线图](./v3.0-agent-runtime/ROADMAP.md) |
 | **v2.1 Omega Gatekeeper** | `v2.0.0` | 已发布（`v2.1.0` 三端已发） | [路线图](./v2.1-gatekeeper/ROADMAP.md) |
 | **v2.0 MCP Guard** | `v1.8.3` | 已发布（`v2.0.0` 三端已发） | [路线图](./v2.0-mcp-guard/ROADMAP.md) |
 | **v1.8.2 Production Hardening** | `v1.8.1` | 已完成（`v1.8.2` / `v1.8.3` 三端已发） | [项目章程](./v1.8.2-production-hardening/README.md) |
