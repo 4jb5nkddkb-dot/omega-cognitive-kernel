@@ -342,14 +342,17 @@ impl StdioMcpTransport {
             .as_mut()
             .ok_or_else(|| OmegaError::Other(anyhow::anyhow!("missing spawned child")))?;
 
-        let request = json!({
-            "jsonrpc": "2.0",
-            "id": crate::new_uuid().to_string(),
-            "method": method,
-            "params": params,
-        });
-        if let Some(mut stdin) = child.stdin.take() {
-            let line = serde_json::to_string(&request).map_err(|error| {
+        let mut stdin = child.stdin.take().ok_or_else(|| {
+            OmegaError::Other(anyhow::anyhow!("stdio MCP server missing stdin pipe"))
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            OmegaError::Other(anyhow::anyhow!("stdio MCP server missing stdout pipe"))
+        })?;
+        let mut reader = BufReader::new(stdout.take((MAX_STDIO_MCP_RESPONSE_BYTES + 1) as u64));
+        let mut total_bytes_read: usize = 0;
+
+        let write_jsonrpc = |stdin: &mut std::process::ChildStdin, payload: &Value| -> Result<()> {
+            let line = serde_json::to_string(payload).map_err(|error| {
                 OmegaError::Other(anyhow::anyhow!("serialize stdio MCP request: {error}"))
             })?;
             writeln!(stdin, "{line}").map_err(|error| {
@@ -358,32 +361,104 @@ impl StdioMcpTransport {
             stdin.flush().map_err(|error| {
                 OmegaError::Other(anyhow::anyhow!("flush stdio MCP request: {error}"))
             })?;
-            // Explicitly drop stdin so EOF-sensitive stdio servers flush and exit cleanly.
-            drop(stdin);
+            Ok(())
+        };
+
+        let mut read_response_for_id = |expected_id: u64| -> Result<Value> {
+            let expected_str = expected_id.to_string();
+            loop {
+                let mut response_line = String::new();
+                let n = reader.read_line(&mut response_line).map_err(|error| {
+                    OmegaError::Other(anyhow::anyhow!("read stdio MCP response: {error}"))
+                })?;
+                total_bytes_read = total_bytes_read.saturating_add(n);
+                if total_bytes_read > MAX_STDIO_MCP_RESPONSE_BYTES {
+                    return Err(OmegaError::Other(anyhow::anyhow!(
+                        "stdio MCP response exceeded {MAX_STDIO_MCP_RESPONSE_BYTES} byte safety limit"
+                    )));
+                }
+                if n == 0 {
+                    return Err(OmegaError::Other(anyhow::anyhow!(
+                        "stdio MCP server closed stdout before responding to request id {expected_id}"
+                    )));
+                }
+                let trimmed = response_line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let msg: Value = serde_json::from_str(trimmed).map_err(|error| {
+                    OmegaError::Other(anyhow::anyhow!(
+                        "parse stdio MCP JSON-RPC response failed: {error}"
+                    ))
+                })?;
+                let id_matches = msg.get("id").is_some_and(|id| {
+                    id.as_u64() == Some(expected_id) || id.as_str() == Some(expected_str.as_str())
+                });
+                if id_matches {
+                    return Ok(msg);
+                }
+                if msg.get("id").is_none() || msg.get("id") == Some(&Value::Null) {
+                    if msg.get("method").is_some() && msg.get("error").is_none() {
+                        // Ignore JSON-RPC server notifications (e.g. progress/logging).
+                        continue;
+                    }
+                    if let Some(err) = msg.get("error") {
+                        return Err(OmegaError::Other(anyhow::anyhow!(
+                            "upstream stdio MCP error: {err}"
+                        )));
+                    }
+                }
+            }
+        };
+
+        // 1. Perform MCP initialize handshake (required by standard Python/Node MCP SDK servers).
+        let init_request = json!({
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {
+                    "name": "omega-cognitive-kernel",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+            },
+        });
+        write_jsonrpc(&mut stdin, &init_request)?;
+        let init_response = read_response_for_id(0)?;
+        if let Some(err) = init_response.get("error") {
+            let is_method_not_found = err.get("code").and_then(|c| c.as_i64()) == Some(-32601);
+            if !is_method_not_found {
+                return Err(OmegaError::Other(anyhow::anyhow!(
+                    "upstream stdio MCP initialize error: {err}"
+                )));
+            }
+        } else {
+            // 2. Acknowledge initialization before issuing tools/list or tools/call.
+            let initialized_notification = json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized",
+            });
+            write_jsonrpc(&mut stdin, &initialized_notification)?;
         }
 
-        let stdout = child.stdout.take().ok_or_else(|| {
-            OmegaError::Other(anyhow::anyhow!("stdio MCP server missing stdout pipe"))
-        })?;
-        let mut reader = BufReader::new(stdout.take((MAX_STDIO_MCP_RESPONSE_BYTES + 1) as u64));
-        let mut response_line = String::new();
-        reader.read_line(&mut response_line).map_err(|error| {
-            OmegaError::Other(anyhow::anyhow!("read stdio MCP response: {error}"))
-        })?;
-        if response_line.len() > MAX_STDIO_MCP_RESPONSE_BYTES {
-            return Err(OmegaError::Other(anyhow::anyhow!(
-                "stdio MCP response exceeded {MAX_STDIO_MCP_RESPONSE_BYTES} byte safety limit"
-            )));
-        }
+        // 3. Send the actual MCP request.
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": method,
+            "params": params,
+        });
+        write_jsonrpc(&mut stdin, &request)?;
+        // Explicitly drop stdin so EOF-sensitive stdio servers flush and exit cleanly.
+        drop(stdin);
+
+        let body = read_response_for_id(1)?;
         if let Some(mut child) = guard.0.take() {
             let _ = child.wait();
         }
 
-        let body: Value = serde_json::from_str(response_line.trim()).map_err(|error| {
-            OmegaError::Other(anyhow::anyhow!(
-                "parse stdio MCP JSON-RPC response failed: {error}"
-            ))
-        })?;
         if let Some(err) = body.get("error") {
             return Err(OmegaError::Other(anyhow::anyhow!(
                 "upstream stdio MCP error: {err}"
