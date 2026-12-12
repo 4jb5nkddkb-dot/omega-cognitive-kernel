@@ -57,7 +57,7 @@ Group={service_user}
 WorkingDirectory={state_str}
 Environment=RUST_LOG=info
 EnvironmentFile=-/etc/omega-runtime/omega.env
-ExecStart=/usr/local/bin/omega-kernel daemon --config {cfg_str} --state-dir {state_str} --foreground --encrypt-state
+ExecStart=/usr/local/bin/omega-kernel daemon --daemon-config {cfg_str} --state-dir {state_str} --foreground --encrypt-state
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=30s
@@ -316,6 +316,8 @@ mod tests {
         assert!(unit.contains("PrivateTmp=yes"));
         assert!(unit.contains("NoNewPrivileges=yes"));
         assert!(unit.contains(&format!("ReadWritePaths={}", state_dir.display())));
+        assert!(unit.contains("--daemon-config "));
+        assert!(!unit.contains(" --config "));
         let script = fs::read_to_string(out_dir.join("install-ubuntu.sh")).expect("read script");
         assert!(script.contains("BASH_SOURCE[0]"));
         assert!(script.contains("ETC_DIR=\"${OMEGA_ETC_DIR:-/etc/omega-runtime}\""));

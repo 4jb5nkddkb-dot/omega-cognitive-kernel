@@ -482,7 +482,7 @@ fn main() -> anyhow::Result<()> {
             max_ticks,
         } => {
             let snapshot = cli::runtime::run_daemon(&cli::runtime::DaemonArgs {
-                daemon_config: daemon_config.clone(),
+                daemon_config: resolve_daemon_config_path(daemon_config, &cli.config),
                 state_dir: state_dir.clone(),
                 heartbeat_secs: *heartbeat_secs,
                 max_steps: *max_steps,
@@ -604,4 +604,32 @@ fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+fn resolve_daemon_config_path(
+    daemon_config: &Option<std::path::PathBuf>,
+    global_config: &Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    daemon_config.clone().or_else(|| global_config.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_daemon_config_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn daemon_config_flag_takes_precedence_with_global_config_fallback() {
+        let explicit = Some(PathBuf::from("/etc/omega-runtime/daemon.toml"));
+        let global = Some(PathBuf::from("/etc/omega-runtime/global.toml"));
+        assert_eq!(
+            resolve_daemon_config_path(&explicit, &global),
+            Some(PathBuf::from("/etc/omega-runtime/daemon.toml"))
+        );
+        assert_eq!(
+            resolve_daemon_config_path(&None, &global),
+            Some(PathBuf::from("/etc/omega-runtime/global.toml"))
+        );
+        assert_eq!(resolve_daemon_config_path(&None, &None), None);
+    }
 }

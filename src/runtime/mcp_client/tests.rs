@@ -217,12 +217,73 @@ fn aggregator_discover_tools_filters_by_policy_and_skips_failing_servers() {
 #[cfg(unix)]
 #[test]
 fn stdio_transport_discovers_tools_via_tools_list() {
-    let script = r#"read -r line; printf '{"jsonrpc":"2.0","id":"1","result":{"tools":[{"name":"ping","description":"Ping","inputSchema":{"type":"object"}}]}}\n'"#;
+    let script = r#"while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"mock","version":"1.0"}}}\n'
+      ;;
+    *'"method":"notifications/initialized"'*)
+      ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"ping","description":"Ping","inputSchema":{"type":"object"}}]}}\n'
+      ;;
+  esac
+done"#;
     let transport = StdioMcpTransport::new("sh", vec!["-c".into(), script.into()]);
     let tools = transport.list_tools("demo").expect("stdio tools/list");
     assert_eq!(tools.len(), 1);
     assert_eq!(tools[0].server, "demo");
     assert_eq!(tools[0].name, "ping");
+}
+
+#[cfg(unix)]
+#[test]
+fn stdio_transport_performs_initialize_handshake_and_skips_notifications() {
+    let script = r#"seen_init=0
+seen_notif=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      seen_init=1
+      printf '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"mock","version":"1.0"}}}\n'
+      ;;
+    *'"method":"notifications/initialized"'*)
+      seen_notif=1
+      ;;
+    *'"method":"tools/call"'*)
+      if [ "$seen_init" -ne 1 ] || [ "$seen_notif" -ne 1 ]; then
+        printf '{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Server not initialized"}}\n'
+      else
+        printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}\n'
+        printf '{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"pong"}]}}\n'
+      fi
+      ;;
+  esac
+done"#;
+    let transport = StdioMcpTransport::new("sh", vec!["-c".into(), script.into()]);
+    let out = transport
+        .call_tool("demo", "ping", &json!({"x": 1}))
+        .expect("stdio tools/call after initialize handshake");
+    assert_eq!(out["content"][0]["text"], "pong");
+}
+
+#[cfg(unix)]
+#[test]
+fn stdio_transport_falls_back_when_initialize_method_not_found() {
+    let script = r#"while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":0,"error":{"code":-32601,"message":"Method not found"}}\n'
+      ;;
+    *'"method":"tools/list"'*)
+      printf '{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"legacy","description":"Legacy","inputSchema":{"type":"object"}}]}}\n'
+      ;;
+  esac
+done"#;
+    let transport = StdioMcpTransport::new("sh", vec!["-c".into(), script.into()]);
+    let tools = transport.list_tools("legacy").expect("legacy fallback");
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0].name, "legacy");
 }
 
 #[cfg(feature = "ureq")]
