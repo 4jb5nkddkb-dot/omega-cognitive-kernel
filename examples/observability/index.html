@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Omega Cognitive Kernel — Live Adaptive Guardrail Demo</title>
-  <meta name="description" content="Zero-install interactive demo of Omega Cognitive Kernel v1.8.0: sensor fault rejection, bounded adaptive throttling, and Active vs Shadow guardrails." />
+  <meta name="description" content="Zero-install interactive demo of Omega Cognitive Kernel v3.2.0: sensor fault rejection, bounded adaptive throttling, and Active vs Shadow guardrails." />
   <style>
     :root {
       --bg: #0b0f19;
@@ -387,12 +387,13 @@
       <div class="brand">
         <span class="brand-mark">Ω</span>
         <span>Omega Cognitive Kernel</span>
-        <span class="badge mono">v1.8.0</span>
+        <span class="badge mono">v3.2.0</span>
       </div>
       <nav class="nav-links">
         <a href="https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel" target="_blank" rel="noopener noreferrer" class="primary">GitHub</a>
         <a href="https://pypi.org/project/omega-cognitive-kernel/" target="_blank" rel="noopener noreferrer">PyPI</a>
         <a href="https://crates.io/crates/omega-cognitive-kernel" target="_blank" rel="noopener noreferrer">crates.io</a>
+        <a href="https://omega-cognitive-kernel.pages.dev/" target="_blank" rel="noopener noreferrer">Sandbox</a>
         <a href="https://docs.rs/omega-cognitive-kernel" target="_blank" rel="noopener noreferrer">docs.rs</a>
         <button id="langBtn" class="lang-btn" type="button">中文</button>
       </nav>
@@ -500,10 +501,10 @@
     <details class="local-box">
       <summary data-i18n="localTitle">Run locally in 60 seconds (Python, Rust, MCP Server, or Docker Compose)</summary>
       <div class="code-grid">
-        <pre class="cmd mono"># Python (PyPI v1.8.0 — Linux/macOS/Windows wheels)
+        <pre class="cmd mono"># Python (PyPI v3.2.0 — Linux/macOS/Windows wheels)
 pip install omega-cognitive-kernel
 
-# Rust crate (crates.io v1.8.0, optional otel &amp; sqlite)
+# Rust crate (crates.io v3.2.0, optional otel &amp; sqlite)
 cargo add omega-cognitive-kernel --features otel</pre>
         <pre class="cmd mono"># Full local Prometheus + Grafana + OTLP demo stack
 git clone https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel

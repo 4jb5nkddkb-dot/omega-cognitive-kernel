@@ -32,3 +32,9 @@ cp deploy/cloudflare-tunnel/config.yml.example ~/.cloudflared/config.yml
 # Fill <TUNNEL_ID> and <YOUR_DOMAIN>, then protect gatekeeper.<YOUR_DOMAIN> with Cloudflare Zero Trust Access.
 ./deploy/cloudflare-tunnel/start-gatekeeper.sh /tmp/omega-audits
 ```
+
+## 4. Relationship to Vercel (`examples/observability/`)
+
+- **Primary public sandbox:** Cloudflare Pages (`site/` -> `https://omega-cognitive-kernel.pages.dev/`).
+- **Optional observability demo preview:** Vercel (`omega-cognitive-kernel-observability`) serves the static causal simulation in `examples/observability/index.html`. Full Prometheus/Grafana metrics collection requires running `docker compose up` locally in `examples/observability/`.
+- If you only want a single hosted web demo, you can disconnect the Vercel GitHub App integration in Vercel Project Settings (`Settings -> Git`) without affecting `site/` on Cloudflare Pages.
