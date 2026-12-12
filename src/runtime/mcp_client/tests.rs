@@ -286,6 +286,95 @@ done"#;
     assert_eq!(tools[0].name, "legacy");
 }
 
+#[cfg(unix)]
+#[test]
+fn stdio_transport_reuses_persistent_session_across_calls_and_respawns_on_eof() {
+    let base = std::env::temp_dir().join(format!("omega_stdio_reuse_{}", crate::new_uuid()));
+    std::fs::create_dir_all(&base).unwrap();
+    let count_file = base.join("spawns.txt");
+
+    // Long-lived mock MCP server: appends one line to spawns.txt on startup, handles initialize + multiple calls.
+    let script = format!(
+        r#"printf '1\n' >> '{}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":0,"result":{{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"mock","version":"1.0"}}}}}}\n'
+      ;;
+    *'"method":"notifications/initialized"'*)
+      ;;
+    *'"method":"tools/list"'*)
+      id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[{{"name":"echo","description":"Echo","inputSchema":{{"type":"object"}}}}]}}}}\n' "$id"
+      ;;
+    *'"method":"tools/call"'*)
+      id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"ok":true}}}}\n' "$id"
+      ;;
+  esac
+done"#,
+        count_file.display()
+    );
+
+    let transport = StdioMcpTransport::new("sh", vec!["-c".into(), script]);
+    let tools = transport.list_tools("persist").expect("first list_tools");
+    assert_eq!(tools.len(), 1);
+    let r1 = transport
+        .call_tool("persist", "echo", &json!({}))
+        .expect("call 1");
+    assert_eq!(r1["ok"], true);
+    let r2 = transport
+        .call_tool("persist", "echo", &json!({}))
+        .expect("call 2");
+    assert_eq!(r2["ok"], true);
+
+    let spawns = std::fs::read_to_string(&count_file).unwrap();
+    assert_eq!(
+        spawns.lines().count(),
+        1,
+        "expected exactly 1 persistent child spawn"
+    );
+    drop(transport);
+
+    // One-shot server that exits after its first tools/call: second call must respawn and succeed.
+    let oneshot_file = base.join("oneshot.txt");
+    let oneshot_script = format!(
+        r#"printf '1\n' >> '{}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":0,"result":{{"protocolVersion":"2024-11-05","capabilities":{{}},"serverInfo":{{"name":"oneshot","version":"1.0"}}}}}}\n'
+      ;;
+    *'"method":"notifications/initialized"'*)
+      ;;
+    *'"method":"tools/call"'*)
+      id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"respawned":true}}}}\n' "$id"
+      exit 0
+      ;;
+  esac
+done"#,
+        oneshot_file.display()
+    );
+    let oneshot = StdioMcpTransport::new("sh", vec!["-c".into(), oneshot_script]);
+    assert_eq!(
+        oneshot.call_tool("o", "ping", &json!({})).unwrap()["respawned"],
+        true
+    );
+    assert_eq!(
+        oneshot.call_tool("o", "ping", &json!({})).unwrap()["respawned"],
+        true
+    );
+    let oneshot_spawns = std::fs::read_to_string(&oneshot_file).unwrap();
+    assert_eq!(
+        oneshot_spawns.lines().count(),
+        2,
+        "expected respawn after EOF exit"
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[cfg(feature = "ureq")]
 #[test]
 fn http_transport_discovers_tools_via_tools_list() {

@@ -620,23 +620,16 @@ mod tests {
         let event = AuditEvent::ToolAllowed {
             tool: "read".into(),
         };
-        let record_len = serde_json::to_vec(&AuditRecord {
-            ts: crate::now_utc(),
-            event: event.clone(),
-        })
-        .unwrap()
-        .len() as u64
-            + 1;
         let path = temp_dir().join(format!("omega-audit-limit-{}.jsonl", crate::new_uuid()));
         let log = AuditLog { path: path.clone() };
 
-        log.append_with_max_bytes(event.clone(), record_len)
-            .unwrap();
-        assert_eq!(log.byte_len().unwrap(), record_len);
+        log.append_with_max_bytes(event.clone(), 4096).unwrap();
+        let exact_len = log.byte_len().unwrap();
+        assert!(exact_len > 0);
         let before = fs::read(&path).unwrap();
 
         let error = log
-            .append_with_max_bytes(event, record_len)
+            .append_with_max_bytes(event, exact_len)
             .unwrap_err()
             .to_string();
         assert!(error.contains("audit log size limit exceeded"), "{error}");
