@@ -6,10 +6,17 @@
 
 | 项目 | 基线 | 状态 | 入口 |
 | --- | --- | --- | --- |
+| **v4.0 Dual-Brain Computer Use** | `v3.2.1` | 规划中（大模型思考决策 + 小模型高频操控 + `ShanAgain` 见证蒸馏） | [路线图](./v4.0-dual-brain-computer-use/ROADMAP.md) |
 | **v3.0 Omega Agent Runtime** | `v2.1.0` | 已发布（`v3.0.0`–`v3.2.0` 三端已发，`PH-052`+ 持续加固） | [路线图](./v3.0-agent-runtime/ROADMAP.md) |
 | **v2.1 Omega Gatekeeper** | `v2.0.0` | 已发布（`v2.1.0` 三端已发） | [路线图](./v2.1-gatekeeper/ROADMAP.md) |
 | **v2.0 MCP Guard** | `v1.8.3` | 已发布（`v2.0.0` 三端已发） | [路线图](./v2.0-mcp-guard/ROADMAP.md) |
 | **v1.8.2 Production Hardening** | `v1.8.1` | 已完成（`v1.8.2` / `v1.8.3` 三端已发） | [项目章程](./v1.8.2-production-hardening/README.md) |
+
+### v4.0 Dual-Brain Computer Use
+
+该项目在 `v3.2.1`（及 `ShanAgain` / `WitnessReceipt` 持久化闭环）基线上推进 `v3.3.0 → v4.0.0` 演进，围绕“大模型慢思考决策 + 本地小模型高频操控 + Omega 内核三态裁决与安全守卫”构建低成本、高效率的 Computer Use Agent 运行时，分阶段交付双脑协同协议与可控靶场、Ubuntu/浏览器手眼适配与降本基准、以及基于 `WitnessReceipt` 的阿赖耶识动作蒸馏闭环。
+
+执行入口：[v4.0 Dual-Brain Computer Use 路线图](./v4.0-dual-brain-computer-use/ROADMAP.md)。
 
 ### v3.0 Omega Agent Runtime
 
