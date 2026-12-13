@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 from urllib.parse import urlparse
 
@@ -51,7 +52,12 @@ def main() -> int:
         return 1
 
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True)
+        headless = os.environ.get("OMEGA_CDP_HEADLESS", "1").strip().lower() not in (
+            "0",
+            "false",
+            "no",
+        )
+        browser = pw.chromium.launch(headless=headless)
         page = browser.new_page()
         try:
             for raw in sys.stdin:

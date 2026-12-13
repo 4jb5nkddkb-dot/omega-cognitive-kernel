@@ -155,30 +155,74 @@ impl BrowserBridgeTransport for SubprocessBrowserBridge {
     }
 }
 
-/// Extracts lowercase host from an `http://` or `https://` URL; rejects all other schemes fail-closed.
+/// Extracts lowercase host from an `http://` or `https://` URL; rejects all other schemes,
+/// credentials, control/whitespace characters, and malformed hosts fail-closed.
 pub fn validate_http_url_host(url: &str) -> Result<String, String> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .ok_or_else(|| {
-            format!("forbidden URL scheme in '{url}'; only http:// and https:// are permitted")
-        })?;
-    let authority = rest.split('/').next().unwrap_or("");
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(format!(
+            "invalid whitespace or control character in URL '{url}'"
+        ));
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Err(format!(
+            "forbidden URL scheme in '{url}'; only http:// and https:// are permitted"
+        ));
+    };
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err(format!(
+            "forbidden URL scheme in '{url}'; only http:// and https:// are permitted"
+        ));
+    }
+    // Split authority on '/', '?', '#', and '\' so query/fragment/backslash suffixes
+    // can never smuggle an allowlisted suffix into the host check.
+    let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
     if authority.is_empty() || authority.contains('@') {
         return Err(format!("invalid or credentialed URL authority in '{url}'"));
     }
-    let host = if authority.starts_with('[') {
-        authority
-            .split(']')
-            .next()
-            .map(|h| format!("{h}]"))
-            .unwrap_or_default()
+    let host = if let Some(inner_and_tail) = authority.strip_prefix('[') {
+        let Some((ipv6_inner, tail)) = inner_and_tail.split_once(']') else {
+            return Err(format!("unclosed IPv6 host bracket in '{url}'"));
+        };
+        if ipv6_inner.is_empty()
+            || !ipv6_inner
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
+        {
+            return Err(format!("invalid IPv6 host in '{url}'"));
+        }
+        if !tail.is_empty() {
+            let Some(port) = tail.strip_prefix(':') else {
+                return Err(format!(
+                    "invalid authority suffix after IPv6 host in '{url}'"
+                ));
+            };
+            if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                return Err(format!("invalid port in '{url}'"));
+            }
+        }
+        format!("[{ipv6_inner}]")
     } else {
-        authority.split(':').next().unwrap_or("").to_string()
+        let (h, port_opt) = match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        };
+        if let Some(port) = port_opt {
+            if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                return Err(format!("invalid port in '{url}'"));
+            }
+        }
+        if h.is_empty()
+            || h.starts_with('.')
+            || h.ends_with('.')
+            || h.contains("..")
+            || !h
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+        {
+            return Err(format!("invalid URL host '{h}' in '{url}'"));
+        }
+        h.to_string()
     };
-    if host.is_empty() {
-        return Err(format!("empty URL host in '{url}'"));
-    }
     Ok(host.to_ascii_lowercase())
 }
 
@@ -279,7 +323,6 @@ impl<T: BrowserBridgeTransport> StructuredTarget for BrowserBridgeTarget<T> {
 
     fn execute(&mut self, action: &ComputerAction) -> Result<ActionVerification, String> {
         let before = self.fetch_anchor()?.state_hash;
-        self.action_count = self.action_count.saturating_add(1);
 
         let req = match action.name.as_str() {
             "read_dom" => BrowserBridgeRequest::SnapshotDom,
@@ -313,6 +356,7 @@ impl<T: BrowserBridgeTransport> StructuredTarget for BrowserBridgeTarget<T> {
             }
         };
 
+        self.action_count = self.action_count.saturating_add(1);
         let resp = self.transport.send(&req)?;
         if !resp.ok {
             return Ok(ActionVerification {
@@ -392,6 +436,16 @@ impl UbuntuAtSpiSubprocessBackend {
             .stdout
             .take()
             .ok_or_else(|| "AT-SPI helper stdout unavailable".to_string())?;
+        // Drain stderr concurrently (keeping up to 4 KiB for diagnostics) to prevent
+        // POSIX pipe deadlocks if the helper writes verbose GTK/D-Bus warnings.
+        let stderr_handle = child.stderr.take().map(|mut stderr| {
+            std::thread::spawn(move || {
+                let mut err_buf = Vec::new();
+                let _ = stderr.by_ref().take(4096).read_to_end(&mut err_buf);
+                let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+                err_buf
+            })
+        });
         let mut buf = Vec::new();
         stdout
             .take((MAX_BRIDGE_LINE_BYTES as u64).saturating_add(1))
@@ -400,6 +454,9 @@ impl UbuntuAtSpiSubprocessBackend {
         if buf.len() > MAX_BRIDGE_LINE_BYTES {
             let _ = child.kill();
             let _ = child.wait();
+            if let Some(h) = stderr_handle {
+                let _ = h.join();
+            }
             return Err(format!(
                 "AT-SPI helper stdout exceeded {MAX_BRIDGE_LINE_BYTES}-byte safety cap"
             ));
@@ -407,11 +464,10 @@ impl UbuntuAtSpiSubprocessBackend {
         let status = child
             .wait()
             .map_err(|e| format!("wait for AT-SPI helper: {e}"))?;
+        let err_buf = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
         if !status.success() {
-            let mut err_buf = Vec::new();
-            if let Some(stderr) = child.stderr.take() {
-                let _ = stderr.take(4096).read_to_end(&mut err_buf);
-            }
             let stderr_text = String::from_utf8_lossy(&err_buf);
             return Err(format!(
                 "AT-SPI helper exited with {status}: {}",
@@ -715,5 +771,42 @@ mod tests {
             })
             .expect_err("redirect to unlisted domain must fail closed");
         assert!(err.contains("redirected_to_disallowed_domain"));
+    }
+
+    #[test]
+    fn validate_http_url_host_blocks_query_fragment_backslash_allowlist_bypass() {
+        assert_eq!(
+            validate_http_url_host("HTTPS://Example.COM:443/path").expect("valid https"),
+            "example.com"
+        );
+        assert_eq!(
+            validate_http_url_host("http://[::1]:11434/v1").expect("valid ipv6"),
+            "[::1]"
+        );
+
+        let mut target = BrowserBridgeTarget::new(
+            MockBrowserTransport::new(),
+            vec!["127.0.0.1".to_string(), "example.com".to_string()],
+        );
+        for spoofed in [
+            "https://evil.com?x=.example.com",
+            "https://evil.com#.example.com",
+            r"https://evil.com\.example.com",
+            "https://example.com@evil.com/phish",
+            "https://example.com./phish",
+        ] {
+            let res = target.execute(&ComputerAction {
+                name: "navigate".to_string(),
+                target: spoofed.to_string(),
+                risk_tier: ActionRiskTier::ClickSafe,
+                expected_state_hash: None,
+                approval_token: None,
+            });
+            assert!(
+                res.is_err(),
+                "spoofed URL '{spoofed}' must be rejected fail-closed"
+            );
+        }
+        assert_eq!(target.action_count(), 0);
     }
 }
