@@ -166,3 +166,7 @@ required-features = ["std"]
 [[example]]
 name = "wasm_runtime_smoke"
 required-features = ["std"]
+
+[[example]]
+name = "dual_brain_benchmark"
+required-features = ["computer-use"]

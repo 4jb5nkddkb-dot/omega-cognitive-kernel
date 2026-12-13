@@ -20,6 +20,15 @@ use crate::dual_brain::{
 use crate::l0::HealthRegime;
 use crate::runtime::{ChatMessage, ModelProvider, ModelRequest};
 
+/// Ubuntu AT-SPI accessibility tree and bounded window-region visual fallback adapter (`v3.4.0` Phase 2).
+#[path = "computer_use_desktop.rs"]
+pub mod desktop;
+
+pub use desktop::{
+    AtSpiNode, AtSpiWindowTree, InMemoryAtSpiBackend, InMemoryVisionFallback, LocalVisionFallback,
+    UbuntuDesktopBackend, UbuntuDesktopTarget, WindowRegion,
+};
+
 /// Computes a deterministic 64-bit FNV-1a hex fingerprint for structured anchor states.
 pub fn fingerprint_hex(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
