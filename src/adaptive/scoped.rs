@@ -511,6 +511,7 @@ impl ScopedAdaptiveGuard {
         receipt: WitnessReceipt,
         anchored_params: Option<BTreeMap<String, f64>>,
     ) -> Result<(), AdaptiveSessionError> {
+        self.prepare_leader_write()?;
         let guard = self.require_guard_mut(scope)?;
         guard.record_witness(receipt, anchored_params)
     }

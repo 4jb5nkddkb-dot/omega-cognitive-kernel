@@ -1,5 +1,6 @@
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
+use alloc::vec::Vec;
 
 use crate::adaptive::types::{
     AdaptiveConfig, AdaptiveError, AdaptiveMode, AdaptivePersistedState, ExecutionReceipt,
@@ -8,6 +9,7 @@ use crate::adaptive::types::{
     PolicySnapshot, ProposalDecision, ProposalRequest, ProposalResponse, ProposalState,
     RecoveryRecommendation,
 };
+use crate::l0::{HealthRegime, WitnessReceipt};
 
 #[derive(Debug, Clone)]
 struct StoredRequest {
@@ -53,6 +55,8 @@ pub struct AdaptiveStateMachine {
     feedbacks: BTreeMap<String, StoredFeedback>,
     expired_tombstones: BTreeSet<String>,
     parameter_bounds: BTreeMap<String, ParameterBound>,
+    witness_anchor_params: Option<BTreeMap<String, f64>>,
+    witness_history: Vec<WitnessReceipt>,
 }
 
 impl AdaptiveStateMachine {
@@ -81,6 +85,8 @@ impl AdaptiveStateMachine {
             feedbacks: BTreeMap::new(),
             expired_tombstones: BTreeSet::new(),
             parameter_bounds: BTreeMap::new(),
+            witness_anchor_params: None,
+            witness_history: Vec::new(),
         })
     }
 
@@ -170,6 +176,8 @@ impl AdaptiveStateMachine {
                 .collect(),
             expired_tombstones: self.expired_tombstones.clone(),
             parameter_bounds: self.parameter_bounds.clone(),
+            witness_anchor_params: self.witness_anchor_params.clone(),
+            witness_history: self.witness_history.clone(),
         }
     }
 
@@ -188,6 +196,18 @@ impl AdaptiveStateMachine {
             .any(|v| !v.is_finite())
         {
             return Err(AdaptiveError::NonFiniteInput);
+        }
+        if let Some(ref anchor) = state.witness_anchor_params {
+            if anchor.values().any(|v| !v.is_finite()) {
+                return Err(AdaptiveError::NonFiniteInput);
+            }
+        }
+        if state
+            .witness_history
+            .iter()
+            .any(|r| r.phase != HealthRegime::ShanAgain)
+        {
+            return Err(AdaptiveError::InvalidTransition);
         }
         let active_permission_granted =
             state.active_permission_granted && config.mode == AdaptiveMode::Active;
@@ -246,6 +266,8 @@ impl AdaptiveStateMachine {
                 .collect(),
             expired_tombstones: state.expired_tombstones,
             parameter_bounds: state.parameter_bounds,
+            witness_anchor_params: state.witness_anchor_params,
+            witness_history: state.witness_history,
         })
     }
 
@@ -566,6 +588,33 @@ impl AdaptiveStateMachine {
     /// Returns the currently configured per-parameter safety bounds.
     pub fn parameter_bounds(&self) -> &BTreeMap<String, ParameterBound> {
         &self.parameter_bounds
+    }
+
+    /// Records a verified `ShanAgain` [`WitnessReceipt`] and anchors `anchored_params`.
+    pub fn record_witness(
+        &mut self,
+        receipt: WitnessReceipt,
+        anchored_params: BTreeMap<String, f64>,
+    ) -> Result<(), AdaptiveError> {
+        if receipt.phase != HealthRegime::ShanAgain {
+            return Err(AdaptiveError::InvalidTransition);
+        }
+        if anchored_params.values().any(|v| !v.is_finite()) {
+            return Err(AdaptiveError::NonFiniteInput);
+        }
+        self.witness_anchor_params = Some(anchored_params);
+        self.witness_history.push(receipt);
+        Ok(())
+    }
+
+    /// Returns the latest verified `ShanAgain` anchor parameters, if any.
+    pub fn witness_anchor_params(&self) -> Option<&BTreeMap<String, f64>> {
+        self.witness_anchor_params.as_ref()
+    }
+
+    /// Returns the append-only slice of persisted [`WitnessReceipt`]s.
+    pub fn witness_history(&self) -> &[WitnessReceipt] {
+        &self.witness_history
     }
 
     /// Renders Adaptive Kernel Protocol v1 operational metrics in Prometheus text exposition format.
