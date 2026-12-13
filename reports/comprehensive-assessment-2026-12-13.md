@@ -48,7 +48,7 @@
 2. **阿赖耶识宏存储尚在内存态**：`AlayaMacroStore` 目前仅驻留内存，进程重启后蒸馏种子会清空，缺乏原子落盘持久化、TTL 衰减与加载期防篡改 fail-closed 校验。
 3. **Python 端到端测试与运维体验缺口**：
    - `DualBrainController` 尚未在 `test_python_bindings.py` 中覆盖完整的 Python 侧 pytest 闭环测试。
-   - 外部 HA（etcd/Consul）的 TLS 与超时配置仍待补齐；日常 PR 在 `ci.yml` 中编译 6 个 Python 版本 manylinux Docker 矩阵导致排队耗时较长。
+   - 日常 PR 在 `ci.yml` 中编译 6 个 Python 版本 manylinux Docker 矩阵导致排队耗时较长（注：外部 etcd/Consul HA 的 connect/global 超时、mTLS 与 HTTPS-only 认证经代码核查已由 `src/ha/lease.rs` 的 `LeaseTransportConfig` 完备实现）。
 
 ## 四、`v4.1.0` 优先演进路线
 
