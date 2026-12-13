@@ -14,8 +14,9 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::dual_brain::{
-    ActionRiskTier, ActionVerification, ActorTier, AlayaMacroStore, AnchoredMacro, ComputerAction,
-    DualBrainRouter, FastActor, FastProposal, RouteDecision, ScreenAnchor, SlowPlan, SlowPlanner,
+    ActionRiskTier, ActionVerification, ActorTier, AlayaMacroSnapshot, AlayaMacroStore,
+    AnchoredMacro, ComputerAction, DualBrainRouter, FastActor, FastProposal, RouteDecision,
+    ScreenAnchor, SlowPlan, SlowPlanner,
 };
 use crate::l0::HealthRegime;
 use crate::runtime::{ChatMessage, ModelProvider, ModelRequest};
@@ -90,6 +91,80 @@ impl FileKillSwitch {
             }
         }
         None
+    }
+}
+
+/// Durable, atomic file-backed persistence for [`AlayaMacroStore`] (`v4.1.0` Phase 1).
+///
+/// Writes snapshots via temp-file + `sync_all` + atomic rename, and validates loaded
+/// snapshots fail-closed via [`AlayaMacroStore::from_snapshot`] so tampered or
+/// destructive macros can never be loaded from disk.
+#[derive(Debug, Clone)]
+pub struct FileAlayaMacroStore {
+    path: PathBuf,
+}
+
+impl FileAlayaMacroStore {
+    /// Creates a file-backed Alaya macro store targeting `path`.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// Returns the underlying file path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Loads and fail-closed validates an [`AlayaMacroStore`] from disk.
+    ///
+    /// Returns an empty store if the file does not exist yet.
+    pub fn load(&self) -> Result<AlayaMacroStore, String> {
+        if !self.path.exists() {
+            return Ok(AlayaMacroStore::new());
+        }
+        let raw = std::fs::read_to_string(&self.path)
+            .map_err(|e| format!("read alaya macro store '{}': {e}", self.path.display()))?;
+        let snap: AlayaMacroSnapshot = serde_json::from_str(&raw)
+            .map_err(|e| format!("parse alaya macro store '{}': {e}", self.path.display()))?;
+        AlayaMacroStore::from_snapshot(snap).map_err(|e| {
+            format!(
+                "fail-closed validation rejected alaya macro store '{}': {e}",
+                self.path.display()
+            )
+        })
+    }
+
+    /// Atomically persists `store` to disk (write temp file -> `sync_all` -> rename).
+    pub fn save(&self, store: &AlayaMacroStore) -> Result<(), String> {
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    format!("create alaya macro parent dir '{}': {e}", parent.display())
+                })?;
+            }
+        }
+        let snap = store.export_snapshot();
+        let bytes = serde_json::to_vec_pretty(&snap)
+            .map_err(|e| format!("serialize alaya macro snapshot: {e}"))?;
+        let tmp_path = self
+            .path
+            .with_extension(format!("tmp.{}", std::process::id()));
+        {
+            let mut f = File::create(&tmp_path)
+                .map_err(|e| format!("create temp alaya file '{}': {e}", tmp_path.display()))?;
+            f.write_all(&bytes)
+                .map_err(|e| format!("write temp alaya file '{}': {e}", tmp_path.display()))?;
+            f.sync_all()
+                .map_err(|e| format!("fsync temp alaya file '{}': {e}", tmp_path.display()))?;
+        }
+        std::fs::rename(&tmp_path, &self.path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            format!(
+                "atomic rename alaya macro store '{}' -> '{}': {e}",
+                tmp_path.display(),
+                self.path.display()
+            )
+        })
     }
 }
 
@@ -601,6 +676,7 @@ pub struct DualBrainRunner<F, S, T> {
     shan_again_fast_steps: u64,
     cost_model: DualBrainCostModel,
     macro_store: AlayaMacroStore,
+    macro_store_file: Option<FileAlayaMacroStore>,
     macro_hits: u64,
     active_macro_queue: Option<(String, String, String, Vec<ComputerAction>)>,
     pending_recovery: Option<(String, String, String, Vec<ComputerAction>)>,
@@ -636,6 +712,7 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
             shan_again_fast_steps: 0,
             cost_model: DualBrainCostModel::default(),
             macro_store: AlayaMacroStore::new(),
+            macro_store_file: None,
             macro_hits: 0,
             active_macro_queue: None,
             pending_recovery: None,
@@ -672,6 +749,21 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
     pub fn with_macro_store(mut self, store: AlayaMacroStore) -> Self {
         self.macro_store = store;
         self
+    }
+
+    /// Attaches a durable [`FileAlayaMacroStore`] path, loading existing macros fail-closed
+    /// and automatically persisting future distillations, replay hits, and revocations.
+    pub fn with_macro_store_path(mut self, path: impl Into<PathBuf>) -> Result<Self, String> {
+        let store_file = FileAlayaMacroStore::new(path);
+        self.macro_store = store_file.load()?;
+        self.macro_store_file = Some(store_file);
+        Ok(self)
+    }
+
+    fn persist_macros_if_configured(&self) {
+        if let Some(ref file) = self.macro_store_file {
+            let _ = file.save(&self.macro_store);
+        }
     }
 
     /// Returns a shared reference to the distilled [`AlayaMacroStore`].
@@ -933,9 +1025,13 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                                     if let Some((dom, trig, g, steps)) =
                                         self.pending_recovery.take()
                                     {
-                                        let _ = self
+                                        if self
                                             .macro_store
-                                            .distill_from_witness(rec, &dom, &trig, &g, steps);
+                                            .distill_from_witness(rec, &dom, &trig, &g, steps)
+                                            .is_ok()
+                                        {
+                                            self.persist_macros_if_configured();
+                                        }
                                     }
                                 }
                                 let ah = ver.after_hash.clone();
@@ -1561,5 +1657,78 @@ mod tests {
         let out = runner.step("submit form");
         assert_eq!(out.trace.decision, "execute_alaya_macro");
         assert_eq!(runner.macro_store().active_len(), 0);
+    }
+
+    #[test]
+    fn file_alaya_macro_store_persists_across_restarts_and_rejects_tampering() {
+        let path =
+            std::env::temp_dir().join(format!("omega_alaya_macros_{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+
+        // Run 1: cold runner escalates on blocking modal -> distills macro to disk.
+        let mut dom1 = StructuredDomTarget::new("portal.internal", "/home");
+        dom1.set_blocking_modal("#close-modal");
+        let cfg = crate::dual_brain::DualBrainConfig {
+            fast_confidence_threshold: 0.75,
+            require_state_change_for_mutating: true,
+            attribution: crate::l0::AttributionTrackerConfig {
+                enter_not_shan_streak: 1,
+                recover_shan_streak: 1,
+                ..crate::l0::AttributionTrackerConfig::default()
+            },
+        };
+        let mut runner1 = DualBrainRunner::new(
+            DualBrainRouter::new(cfg.clone()),
+            NaiveFastActor {
+                target: "#open-settings".to_string(),
+                risk: ActionRiskTier::ClickSafe,
+            },
+            ModalSlowPlanner,
+            dom1,
+            FileKillSwitch::default(),
+            None,
+        )
+        .expect("runner1")
+        .with_macro_store_path(&path)
+        .expect("attach macro path");
+
+        let _ = runner1.step("open settings");
+        let _ = runner1.step("open settings");
+        assert_eq!(runner1.macro_store().active_len(), 1);
+        assert!(path.exists());
+
+        // Run 2 (simulated process restart): fresh runner loads macro from disk and uses 0 slow calls.
+        let mut dom2 = StructuredDomTarget::new("portal.internal", "/home");
+        dom2.set_blocking_modal("#close-modal");
+        let mut runner2 = DualBrainRunner::new(
+            DualBrainRouter::new(cfg),
+            NaiveFastActor {
+                target: "#open-settings".to_string(),
+                risk: ActionRiskTier::ClickSafe,
+            },
+            ModalSlowPlanner,
+            dom2,
+            FileKillSwitch::default(),
+            None,
+        )
+        .expect("runner2")
+        .with_macro_store_path(&path)
+        .expect("reload macros across restart");
+
+        assert_eq!(runner2.macro_store().active_len(), 1);
+        let out = runner2.step("open settings");
+        assert_eq!(out.trace.decision, "execute_alaya_macro");
+        assert_eq!(runner2.router().stats().slow_escalations, 0);
+
+        // Tamper persisted JSON to inject a Destructive step -> must fail closed on reload.
+        let raw = std::fs::read_to_string(&path).expect("read persisted json");
+        let tampered = raw.replace(r#""click_safe""#, r#""destructive""#);
+        std::fs::write(&path, tampered).expect("write tampered json");
+        let err = FileAlayaMacroStore::new(&path)
+            .load()
+            .expect_err("tampered destructive macro file must be rejected");
+        assert!(err.contains("destructive"));
+
+        let _ = std::fs::remove_file(&path);
     }
 }

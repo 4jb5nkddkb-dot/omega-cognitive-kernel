@@ -428,6 +428,10 @@ impl DualBrainRouter {
 ///
 /// Stores only declarative [`ComputerAction`] steps (never arbitrary code) and strictly forbids
 /// [`ActionRiskTier::Destructive`] steps so destructive operations can never be auto-replayed.
+/// Current schema version for [`AlayaMacroSnapshot`].
+pub const ALAYA_MACRO_SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+
+/// Distilled, structured action macro ("Alaya seed") derived from a verified `ShanAgain` witness.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnchoredMacro {
     /// Stable identifier for this distilled macro.
@@ -446,6 +450,32 @@ pub struct AnchoredMacro {
     pub hit_count: u64,
     /// Whether this seed has been revoked due to UI drift or verification failure.
     pub revoked: bool,
+    /// Unix epoch timestamp (seconds) when this macro was distilled (`0` if unspecified).
+    #[serde(default)]
+    pub created_at_epoch_secs: u64,
+    /// Unix epoch timestamp (seconds) of the most recent replay hit (`0` if never replayed).
+    #[serde(default)]
+    pub last_hit_epoch_secs: u64,
+    /// Optional time-to-live in seconds from `created_at_epoch_secs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_secs: Option<u64>,
+}
+
+impl AnchoredMacro {
+    /// Returns `true` when this macro has a configured `ttl_secs` that has elapsed at `now_epoch_secs`.
+    pub fn is_expired(&self, now_epoch_secs: u64) -> bool {
+        self.ttl_secs
+            .is_some_and(|ttl| now_epoch_secs >= self.created_at_epoch_secs.saturating_add(ttl))
+    }
+}
+
+/// JSON-serializable persistence envelope for [`AlayaMacroStore`] (`no_std + alloc`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlayaMacroSnapshot {
+    /// Schema version (must equal [`ALAYA_MACRO_SNAPSHOT_SCHEMA_VERSION`]).
+    pub schema_version: u32,
+    /// Persisted macro seeds.
+    pub macros: Vec<AnchoredMacro>,
 }
 
 /// Evolvable store of distilled [`AnchoredMacro`] seeds (Alaya layer: mutable and revocable).
@@ -474,8 +504,37 @@ impl AlayaMacroStore {
         goal: &str,
         verified_steps: Vec<ComputerAction>,
     ) -> Result<AnchoredMacro, &'static str> {
+        self.distill_from_witness_with_ttl(
+            receipt,
+            domain,
+            trigger_state_hash,
+            goal,
+            verified_steps,
+            0,
+            None,
+        )
+    }
+
+    /// Distills a verified `NotShan -> ShanAgain` recovery sequence with explicit timestamp and TTL.
+    ///
+    /// Fails closed if `receipt.phase != HealthRegime::ShanAgain`, `receipt.cycle_id == 0`,
+    /// `verified_steps` is empty, or any step has [`ActionRiskTier::Destructive`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn distill_from_witness_with_ttl(
+        &mut self,
+        receipt: &WitnessReceipt,
+        domain: &str,
+        trigger_state_hash: &str,
+        goal: &str,
+        verified_steps: Vec<ComputerAction>,
+        now_epoch_secs: u64,
+        ttl_secs: Option<u64>,
+    ) -> Result<AnchoredMacro, &'static str> {
         if receipt.phase != HealthRegime::ShanAgain {
             return Err("cannot distill macro from non-ShanAgain witness receipt");
+        }
+        if receipt.cycle_id == 0 {
+            return Err("cannot distill macro without a positive witness cycle_id");
         }
         if verified_steps.is_empty() {
             return Err("cannot distill empty action sequence");
@@ -501,6 +560,9 @@ impl AlayaMacroStore {
             witness_cycle_id: receipt.cycle_id,
             hit_count: 0,
             revoked: false,
+            created_at_epoch_secs: now_epoch_secs,
+            last_hit_epoch_secs: 0,
+            ttl_secs,
         };
         self.macros.insert(key, macro_rec.clone());
         Ok(macro_rec)
@@ -516,8 +578,30 @@ impl AlayaMacroStore {
         self.macros.get(&key).filter(|m| !m.revoked)
     }
 
+    /// Looks up a live (non-revoked, non-expired at `now_epoch_secs`) [`AnchoredMacro`].
+    pub fn lookup_at(
+        &self,
+        anchor: &ScreenAnchor,
+        goal: &str,
+        now_epoch_secs: u64,
+    ) -> Option<&AnchoredMacro> {
+        self.lookup(anchor, goal)
+            .filter(|m| !m.is_expired(now_epoch_secs))
+    }
+
     /// Increments the replay hit counter for the macro matching `(domain, trigger_state_hash, goal)`.
     pub fn record_hit(&mut self, domain: &str, trigger_state_hash: &str, goal: &str) {
+        self.record_hit_at(domain, trigger_state_hash, goal, 0);
+    }
+
+    /// Increments the replay hit counter and updates `last_hit_epoch_secs`.
+    pub fn record_hit_at(
+        &mut self,
+        domain: &str,
+        trigger_state_hash: &str,
+        goal: &str,
+        now_epoch_secs: u64,
+    ) {
         let key = (
             domain.to_string(),
             trigger_state_hash.to_string(),
@@ -525,6 +609,9 @@ impl AlayaMacroStore {
         );
         if let Some(m) = self.macros.get_mut(&key) {
             m.hit_count = m.hit_count.saturating_add(1);
+            if now_epoch_secs > 0 {
+                m.last_hit_epoch_secs = now_epoch_secs;
+            }
         }
     }
 
@@ -543,9 +630,57 @@ impl AlayaMacroStore {
         }
     }
 
+    /// Removes all revoked or expired macros at `now_epoch_secs`, returning the number pruned.
+    pub fn prune_expired(&mut self, now_epoch_secs: u64) -> usize {
+        let before = self.macros.len();
+        self.macros
+            .retain(|_, m| !m.revoked && !m.is_expired(now_epoch_secs));
+        before.saturating_sub(self.macros.len())
+    }
+
     /// Returns the number of active (non-revoked) macros currently stored.
     pub fn active_len(&self) -> usize {
         self.macros.values().filter(|m| !m.revoked).count()
+    }
+
+    /// Exports a JSON-serializable [`AlayaMacroSnapshot`] of all stored macros.
+    pub fn export_snapshot(&self) -> AlayaMacroSnapshot {
+        AlayaMacroSnapshot {
+            schema_version: ALAYA_MACRO_SNAPSHOT_SCHEMA_VERSION,
+            macros: self.macros.values().cloned().collect(),
+        }
+    }
+
+    /// Reconstructs an [`AlayaMacroStore`] from a persisted [`AlayaMacroSnapshot`].
+    ///
+    /// Fails closed on unsupported schema versions, empty step sequences, missing witness
+    /// cycles (`witness_cycle_id == 0`), or any macro containing [`ActionRiskTier::Destructive`].
+    pub fn from_snapshot(snapshot: AlayaMacroSnapshot) -> Result<Self, &'static str> {
+        if snapshot.schema_version != ALAYA_MACRO_SNAPSHOT_SCHEMA_VERSION {
+            return Err("unsupported alaya macro snapshot schema_version");
+        }
+        let mut store = Self::new();
+        for m in snapshot.macros {
+            if m.witness_cycle_id == 0 {
+                return Err("persisted macro missing positive witness_cycle_id");
+            }
+            if m.steps.is_empty() {
+                return Err("persisted macro has empty action sequence");
+            }
+            if m.steps
+                .iter()
+                .any(|a| a.risk_tier == ActionRiskTier::Destructive)
+            {
+                return Err("persisted macro contains forbidden destructive action");
+            }
+            let key = (
+                m.domain.clone(),
+                m.trigger_state_hash.clone(),
+                m.goal.clone(),
+            );
+            store.macros.insert(key, m);
+        }
+        Ok(store)
     }
 }
 
@@ -795,5 +930,55 @@ mod tests {
             .distill_from_witness(&good_receipt, "app", "h1", "g", vec![destructive])
             .is_err());
         assert_eq!(store.active_len(), 0);
+    }
+
+    #[test]
+    fn alaya_macro_snapshot_roundtrip_ttl_and_tamper_fail_closed() {
+        let receipt = WitnessReceipt {
+            cycle_id: 2,
+            anchor_hash: "h-snap".to_string(),
+            wall_hits: vec!["modal".to_string()],
+            attributions: Vec::new(),
+            calibration_note: "dismiss".to_string(),
+            phase: HealthRegime::ShanAgain,
+        };
+        let mut store = AlayaMacroStore::new();
+        store
+            .distill_from_witness_with_ttl(
+                &receipt,
+                "github.com",
+                "h-snap",
+                "merge pr",
+                vec![ComputerAction {
+                    name: "click".to_string(),
+                    target: "#dismiss".to_string(),
+                    risk_tier: ActionRiskTier::ClickSafe,
+                    expected_state_hash: None,
+                    approval_token: None,
+                }],
+                1_000,
+                Some(60),
+            )
+            .expect("distill with ttl");
+
+        let anchor = sample_anchor("h-snap");
+        assert!(store.lookup_at(&anchor, "merge pr", 1_059).is_some());
+        assert!(store.lookup_at(&anchor, "merge pr", 1_060).is_none());
+
+        let snap = store.export_snapshot();
+        let reloaded = AlayaMacroStore::from_snapshot(snap.clone()).expect("reload clean snapshot");
+        assert_eq!(reloaded.active_len(), 1);
+        assert!(reloaded.lookup_at(&anchor, "merge pr", 1_050).is_some());
+
+        // Tampering a persisted macro to inject a Destructive step must fail closed.
+        let mut tampered = snap;
+        tampered.macros[0].steps[0].risk_tier = ActionRiskTier::Destructive;
+        let err = AlayaMacroStore::from_snapshot(tampered).expect_err("tampered destructive macro");
+        assert!(err.contains("destructive"));
+
+        // Pruning at expiry removes stale seed.
+        let mut prunable = reloaded;
+        assert_eq!(prunable.prune_expired(1_060), 1);
+        assert_eq!(prunable.active_len(), 0);
     }
 }
