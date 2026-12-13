@@ -682,15 +682,17 @@ impl ScopedAdaptiveGuard {
     ) -> PyResult<()> {
         let parsed = parse_witness_receipt(py, receipt)?;
         let handle = self.get_scope_handle(scope)?;
-        lock_guard(&handle)?
+        let res = lock_guard(&handle)?
             .record_witness(parsed, anchored_params)
-            .map_err(map_session_err)
+            .map_err(map_session_err);
+        res
     }
 
     /// Returns the latest verified `shan_again` anchor parameters for `scope`, or `None`.
     pub fn witness_anchor_params(&self, scope: &str) -> PyResult<Option<BTreeMap<String, f64>>> {
         let handle = self.get_scope_handle(scope)?;
-        Ok(lock_guard(&handle)?.witness_anchor_params().cloned())
+        let anchored = lock_guard(&handle)?.witness_anchor_params().cloned();
+        Ok(anchored)
     }
 
     /// Returns the append-only list of recorded witness receipt dicts for `scope`.
