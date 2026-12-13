@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-13
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v4.1.0.md).
+
+### Added
+- Durable Alaya macro persistence (`AlayaMacroSnapshot` in `src/dual_brain.rs`, atomic `FileAlayaMacroStore` and `DualBrainRunner::with_macro_store_path` in `src/computer_use.rs`), TTL expiration/pruning, and fail-closed reload tamper validation (`#427`).
+- Python `DualBrainController` persistence methods (`macro_store_path`, `save_macros`, `load_macros`, `prune_expired_macros`) with synced `.pyi` stubs and full end-to-end pytest lifecycle coverage (`#427`).
+- Live Browser CDP/Playwright bridge (`src/computer_use_live.rs`, `scripts/cdp-bridge-helper.py`), `UbuntuAtSpiSubprocessBackend`, loopback-only `OllamaFastActorConfig`, and runnable `examples/live_dual_brain_ollama_demo.rs` (`#428`).
+- Archived `v4.0.0` comprehensive engineering assessment (`reports/comprehensive-assessment-2026-12-13.md`, `#426`).
+
 ## [4.0.0] - 2026-12-13
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v4.0.0.md).
