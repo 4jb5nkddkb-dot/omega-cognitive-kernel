@@ -45,3 +45,14 @@ Maintainers and reviewers should pause and conduct an explicit safety review whe
 - Execution shortcuts that invoke OS shells or external networks while bypassing `McpToolAggregator`, `ToolRiskMatrix`, or write-ahead `fsync` audit logging.
 - Community usage patterns repurposing the runtime for unattended credentialed actions, scraping/evasion, or bypassing third-party guardrails.
 - Operational complacency (disabling audit inspection or relaxing `Destructive` gates purely for convenience).
+
+## 5. Dual-Brain Computer Use Security Boundaries (`v3.3.0+` / `v4.0.0`)
+
+The optional `computer-use` feature (`src/dual_brain.rs`, `src/computer_use.rs`, `src/computer_use_desktop.rs`, and Python `DualBrainController`) introduces desktop, browser DOM, and CLI automation under the following additional non-negotiable red lines:
+
+1. **Four-Tier Risk Matrix & Fail-Closed Destructive Gate:** Every proposed action must declare an `ActionRiskTier` (`Read`, `ClickSafe`, `Input`, `Destructive`). Any `Destructive` action proposed by either `FastActor` or `SlowPlanner` is rejected fail-closed (`RouteDecision::RequireApproval`) unless an explicit, non-empty single-use HITL `approval_token` is supplied. Neither model tier may self-mint or bypass approval tokens.
+2. **Physical / File Kill Switch Supremacy:** `FileKillSwitch` is checked before every fast-path dispatch, slow-planner recovery, and Alaya macro replay. Engaging the in-memory switch or creating the configured kill-switch file on disk immediately freezes all execution (`RouteDecision::Halted`) and emits an audit trace record.
+3. **Structured-First Execution & Bounded Window-Region Vision:** Desktop targets must read the Ubuntu AT-SPI accessibility tree first. Local vision fallback is permitted **only** when the AT-SPI semantic tree is empty (e.g. custom canvas) and **strictly within a validated `WindowRegion` inside the active window bounds**. Out-of-window coordinates and unbounded fullscreen blind scans are rejected fail-closed.
+4. **No Shell Interpolation in CLI Targets:** `AllowlistedCliTarget` requires an explicit binary allowlist (empty allowlist denies all) and rejects shell metacharacters (`;`, `|`, `&`, `$`, `` ` ``, `>`, `<`, newlines) fail-closed.
+5. **Alaya Distillation vs. Akashic Audit Separation:** `AlayaMacroStore` may distill an `AnchoredMacro` **only** from a verified `WitnessReceipt` with `phase == HealthRegime::ShanAgain`, and permanently forbids `Destructive` steps inside distilled macros. Any UI drift or post-action verification failure immediately revokes the stale macro and escalates to `SlowPlanner`; every execution, escalation, and revocation is recorded in append-only JSONL step traces.
+6. **`no_std` Core Isolation:** Core routing protocol and Alaya macro contracts (`src/dual_brain.rs`) remain strictly `no_std + alloc` compatible; OS/desktop/HTTP adapters remain strictly gated behind optional `std` / `computer-use` features.
