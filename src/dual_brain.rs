@@ -302,6 +302,7 @@ impl DualBrainRouter {
                 .approval_token
                 .as_deref()
                 .unwrap_or("")
+                .trim()
                 .is_empty()
         {
             self.approvals_blocked = self.approvals_blocked.saturating_add(1);
@@ -365,6 +366,7 @@ impl DualBrainRouter {
                 .approval_token
                 .as_deref()
                 .unwrap_or("")
+                .trim()
                 .is_empty()
         {
             self.approvals_blocked = self.approvals_blocked.saturating_add(1);
@@ -753,7 +755,7 @@ mod tests {
         ));
 
         let slow_verdict = router.apply_slow_plan(SlowPlan {
-            action: destructive,
+            action: destructive.clone(),
             calibration_note: "attempted slow bypass".to_string(),
             verified: true,
         });
@@ -761,7 +763,20 @@ mod tests {
             slow_verdict,
             RouteDecision::RequireApproval { .. }
         ));
-        assert_eq!(router.stats().approvals_blocked, 2);
+        let ws_token_action = ComputerAction {
+            approval_token: Some("   \t  ".to_string()),
+            ..destructive
+        };
+        let ws_verdict = router.route_fast_proposal(
+            &sample_anchor("h1"),
+            FastProposal {
+                action: ws_token_action,
+                confidence: 0.99,
+                rationale: "whitespace token must fail closed".to_string(),
+            },
+        );
+        assert!(matches!(ws_verdict, RouteDecision::RequireApproval { .. }));
+        assert_eq!(router.stats().approvals_blocked, 3);
     }
 
     #[test]
