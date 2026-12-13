@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-13
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v4.0.0.md).
+
+### Added
+- `Shan -> NotShan -> ShanAgain` cognitive triad, `WitnessReceipt`, and cross-restart witness persistence in `AdaptivePersistedState` (`#415`, `#416`, `#417`).
+- Dual-Brain Computer Use protocol (`src/dual_brain.rs`, `no_std + alloc`), optional `computer-use` runner (`src/computer_use.rs`), `FileKillSwitch`, DOM/CLI/Ubuntu AT-SPI targets with bounded window-region visual fallback, and 10-task reproducible benchmark (`#418`–`#421`, `#423`).
+- Alaya Skill Distillation (`AnchoredMacro`, `AlayaMacroStore`) for zero-`SlowPlanner` macro replay and automatic stale-seed revocation on UI drift (`#422`).
+- Python `DualBrainController` bindings with synced `.pyi` stubs and `SECURITY_BOUNDARIES.md` Section 5 Computer Use red-line audit (`#424`).
+
 ## [3.2.1] - 2026-12-12
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v3.2.1.md).
