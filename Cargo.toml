@@ -170,3 +170,7 @@ required-features = ["std"]
 [[example]]
 name = "dual_brain_benchmark"
 required-features = ["computer-use"]
+
+[[example]]
+name = "live_dual_brain_ollama_demo"
+required-features = ["computer-use"]

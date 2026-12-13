@@ -1,0 +1,616 @@
+//! Live hardware/OS bridge adapters for Dual-Brain Computer Use (`v4.1.0` Phase 2).
+//!
+//! Provides zero-extra-dependency, fail-closed adapters connecting
+//! [`crate::computer_use::DualBrainRunner`] to:
+//! 1. **Real Browser CDP / Playwright** via NDJSON stdio bridge ([`BrowserBridgeTarget`],
+//!    [`SubprocessBrowserBridge`]) with URL scheme + domain allowlist enforcement.
+//! 2. **Real Ubuntu AT-SPI D-Bus desktop** via bounded subprocess helper
+//!    ([`UbuntuAtSpiSubprocessBackend`]).
+//! 3. **Local Ollama 2B–7B `FastActor` preset** ([`OllamaFastActorConfig`]) enforcing
+//!    loopback-only endpoints by default.
+
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+
+use crate::computer_use::desktop::{AtSpiWindowTree, UbuntuDesktopBackend, WindowRegion};
+use crate::computer_use::{fingerprint_hex, StructuredTarget};
+use crate::dual_brain::{ActionVerification, ComputerAction, ScreenAnchor};
+
+/// Maximum single NDJSON response line accepted from an external bridge helper (2 MiB).
+pub const MAX_BRIDGE_LINE_BYTES: usize = 2 * 1024 * 1024;
+
+/// Request frame sent over NDJSON stdio to a live browser CDP/Playwright bridge helper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum BrowserBridgeRequest {
+    /// Captures the current page URL, title, and structured DOM digest.
+    SnapshotDom,
+    /// Navigates to an allowlisted `http://` or `https://` URL.
+    Navigate {
+        /// Destination URL.
+        url: String,
+    },
+    /// Clicks a CSS/ARIA selector.
+    Click {
+        /// Selector string.
+        selector: String,
+    },
+    /// Types text into a selector (`selector=value`).
+    TypeText {
+        /// Target input selector.
+        selector: String,
+        /// Text value to enter.
+        text: String,
+    },
+}
+
+/// Response frame returned by a live browser CDP/Playwright bridge helper.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserBridgeResponse {
+    /// Whether the bridge operation succeeded.
+    pub ok: bool,
+    /// Current page origin/domain (e.g. `"github.com"` or `"127.0.0.1"`).
+    pub domain: String,
+    /// Current page URL.
+    pub url: String,
+    /// Compact structured DOM summary (title + visible interactive node digest).
+    #[serde(default)]
+    pub dom_summary: String,
+    /// Deterministic hash of the structured DOM state (computed by helper or fallback).
+    #[serde(default)]
+    pub dom_hash: String,
+    /// Optional error message when `ok == false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl BrowserBridgeResponse {
+    fn effective_hash(&self) -> String {
+        if !self.dom_hash.is_empty() {
+            return self.dom_hash.clone();
+        }
+        let repr = format!("cdp|{}|{}|{}", self.domain, self.url, self.dom_summary);
+        fingerprint_hex(repr.as_bytes())
+    }
+}
+
+/// Transport abstraction for live browser CDP/Playwright helpers (subprocess or mock).
+pub trait BrowserBridgeTransport {
+    /// Sends one structured [`BrowserBridgeRequest`] and waits for a [`BrowserBridgeResponse`].
+    fn send(&mut self, req: &BrowserBridgeRequest) -> Result<BrowserBridgeResponse, String>;
+}
+
+/// Reads a single UTF-8 line from `reader`, failing closed if it exceeds `max_bytes`.
+fn read_bounded_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<String, String> {
+    let mut buf = Vec::new();
+    let mut limited = reader.take((max_bytes as u64).saturating_add(1));
+    let n = limited
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| format!("bridge read failed: {e}"))?;
+    if n == 0 {
+        return Err("bridge process closed stdout (EOF)".to_string());
+    }
+    if buf.len() > max_bytes {
+        return Err(format!(
+            "bridge response exceeded {max_bytes}-byte safety cap"
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("bridge emitted non-UTF-8 output: {e}"))
+}
+
+/// RAII subprocess transport talking NDJSON over stdin/stdout to a Playwright/CDP helper
+/// (e.g. `python3 scripts/cdp-bridge-helper.py`).
+pub struct SubprocessBrowserBridge {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+}
+
+impl SubprocessBrowserBridge {
+    /// Spawns a controlled bridge subprocess with piped stdin/stdout (no shell interpolation).
+    pub fn spawn(program: &str, args: &[&str]) -> Result<Self, String> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| format!("spawn browser bridge '{program}': {e}"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "browser bridge stdin unavailable".to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "browser bridge stdout unavailable".to_string())?;
+        Ok(Self {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+        })
+    }
+}
+
+impl Drop for SubprocessBrowserBridge {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl BrowserBridgeTransport for SubprocessBrowserBridge {
+    fn send(&mut self, req: &BrowserBridgeRequest) -> Result<BrowserBridgeResponse, String> {
+        let line =
+            serde_json::to_string(req).map_err(|e| format!("serialize bridge request: {e}"))?;
+        writeln!(self.stdin, "{line}").map_err(|e| format!("write bridge stdin: {e}"))?;
+        self.stdin
+            .flush()
+            .map_err(|e| format!("flush bridge stdin: {e}"))?;
+        let raw = read_bounded_line(&mut self.stdout, MAX_BRIDGE_LINE_BYTES)?;
+        serde_json::from_str(raw.trim()).map_err(|e| format!("parse bridge response JSON: {e}"))
+    }
+}
+
+/// Extracts lowercase host from an `http://` or `https://` URL; rejects all other schemes fail-closed.
+pub fn validate_http_url_host(url: &str) -> Result<String, String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .ok_or_else(|| {
+            format!("forbidden URL scheme in '{url}'; only http:// and https:// are permitted")
+        })?;
+    let authority = rest.split('/').next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!("invalid or credentialed URL authority in '{url}'"));
+    }
+    let host = if authority.starts_with('[') {
+        authority
+            .split(']')
+            .next()
+            .map(|h| format!("{h}]"))
+            .unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or("").to_string()
+    };
+    if host.is_empty() {
+        return Err(format!("empty URL host in '{url}'"));
+    }
+    Ok(host.to_ascii_lowercase())
+}
+
+/// Fail-closed browser CDP/Playwright target implementing [`StructuredTarget`].
+///
+/// Enforces:
+/// - Only `http://` and `https://` navigation (rejects `javascript:`, `file://`, `data:`).
+/// - Explicit domain allowlist (empty allowlist defaults strictly to loopback hosts).
+/// - Mandatory before/after DOM anchor hash verification on every action.
+pub struct BrowserBridgeTarget<T: BrowserBridgeTransport> {
+    transport: T,
+    allowed_domains: BTreeSet<String>,
+    last_anchor: Option<ScreenAnchor>,
+    action_count: u64,
+}
+
+impl<T: BrowserBridgeTransport> BrowserBridgeTarget<T> {
+    /// Creates a new [`BrowserBridgeTarget`] permitting only `allowed_domains`.
+    ///
+    /// If `allowed_domains` is empty, defaults fail-closed to loopback (`127.0.0.1`, `localhost`, `[::1]`).
+    pub fn new(transport: T, allowed_domains: impl IntoIterator<Item = String>) -> Self {
+        let mut set: BTreeSet<String> = allowed_domains
+            .into_iter()
+            .map(|d| d.trim().to_ascii_lowercase())
+            .filter(|d| !d.is_empty())
+            .collect();
+        if set.is_empty() {
+            set.insert("127.0.0.1".to_string());
+            set.insert("localhost".to_string());
+            set.insert("[::1]".to_string());
+        }
+        Self {
+            transport,
+            allowed_domains: set,
+            last_anchor: None,
+            action_count: 0,
+        }
+    }
+
+    /// Returns the total number of executed browser actions.
+    pub fn action_count(&self) -> u64 {
+        self.action_count
+    }
+
+    /// Returns whether `host` is permitted by the configured allowlist.
+    pub fn is_host_allowed(&self, host: &str) -> bool {
+        let h = host.to_ascii_lowercase();
+        self.allowed_domains
+            .iter()
+            .any(|allowed| h == *allowed || h.ends_with(&format!(".{allowed}")))
+    }
+
+    fn fetch_anchor(&mut self) -> Result<ScreenAnchor, String> {
+        let resp = self.transport.send(&BrowserBridgeRequest::SnapshotDom)?;
+        if !resp.ok {
+            return Err(resp
+                .error
+                .unwrap_or_else(|| "browser snapshot failed".to_string()));
+        }
+        let anchor = ScreenAnchor {
+            domain: resp.domain.clone(),
+            state_hash: resp.effective_hash(),
+            summary: format!("url={} {}", resp.url, resp.dom_summary),
+        };
+        self.last_anchor = Some(anchor.clone());
+        Ok(anchor)
+    }
+}
+
+impl<T: BrowserBridgeTransport> StructuredTarget for BrowserBridgeTarget<T> {
+    fn snapshot_anchor(&self) -> ScreenAnchor {
+        self.last_anchor.clone().unwrap_or_else(|| ScreenAnchor {
+            domain: "cdp:uninitialized".to_string(),
+            state_hash: fingerprint_hex(b"cdp:uninitialized"),
+            summary: "awaiting first bridge snapshot".to_string(),
+        })
+    }
+
+    fn execute(&mut self, action: &ComputerAction) -> Result<ActionVerification, String> {
+        let before = self.fetch_anchor()?.state_hash;
+        self.action_count = self.action_count.saturating_add(1);
+
+        let req = match action.name.as_str() {
+            "read_dom" => BrowserBridgeRequest::SnapshotDom,
+            "navigate" => {
+                let host = validate_http_url_host(&action.target)?;
+                if !self.is_host_allowed(&host) {
+                    return Err(format!(
+                        "domain '{host}' is not in BrowserBridgeTarget allowlist"
+                    ));
+                }
+                BrowserBridgeRequest::Navigate {
+                    url: action.target.clone(),
+                }
+            }
+            "click" => BrowserBridgeRequest::Click {
+                selector: action.target.clone(),
+            },
+            "type" => {
+                let (sel, text) = action.target.split_once('=').ok_or_else(|| {
+                    "type action target must use 'selector=value' format".to_string()
+                })?;
+                BrowserBridgeRequest::TypeText {
+                    selector: sel.to_string(),
+                    text: text.to_string(),
+                }
+            }
+            other => {
+                return Err(format!(
+                    "unsupported browser bridge action '{other}'; expected read_dom|navigate|click|type"
+                ));
+            }
+        };
+
+        let resp = self.transport.send(&req)?;
+        if !resp.ok {
+            return Ok(ActionVerification {
+                before_hash: before.clone(),
+                after_hash: before,
+                state_changed: false,
+                matched_expected: false,
+                error: 0.85,
+                sensor_confidence: 0.96,
+            });
+        }
+
+        let after_anchor = ScreenAnchor {
+            domain: resp.domain.clone(),
+            state_hash: resp.effective_hash(),
+            summary: format!("url={} {}", resp.url, resp.dom_summary),
+        };
+        let after = after_anchor.state_hash.clone();
+        self.last_anchor = Some(after_anchor);
+
+        let state_changed = after != before;
+        let is_read = !action.risk_tier.is_mutating();
+        let matched_expected = match &action.expected_state_hash {
+            Some(exp) => &after == exp,
+            None => is_read || state_changed,
+        };
+        let error = if matched_expected { 0.05 } else { 0.80 };
+
+        Ok(ActionVerification {
+            before_hash: before,
+            after_hash: after,
+            state_changed,
+            matched_expected,
+            error,
+            sensor_confidence: 0.97,
+        })
+    }
+}
+
+/// Subprocess-backed Ubuntu AT-SPI D-Bus backend implementing [`UbuntuDesktopBackend`].
+///
+/// Invokes a bounded local helper binary (no shell interpolation, 2 MiB stdout cap) so
+/// real Ubuntu desktops can plug into [`crate::computer_use::UbuntuDesktopTarget`] without
+/// requiring D-Bus C libraries in the Rust crate.
+#[derive(Debug, Clone)]
+pub struct UbuntuAtSpiSubprocessBackend {
+    program: String,
+    args: Vec<String>,
+}
+
+impl UbuntuAtSpiSubprocessBackend {
+    /// Creates a new AT-SPI subprocess backend using `program` and `args`.
+    pub fn new(program: impl Into<String>, args: Vec<String>) -> Self {
+        Self {
+            program: program.into(),
+            args,
+        }
+    }
+
+    fn run_helper(&self, payload: &serde_json::Value) -> Result<String, String> {
+        let mut child = Command::new(&self.program)
+            .args(&self.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("spawn ubuntu AT-SPI helper '{}': {e}", self.program))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let body = serde_json::to_vec(payload)
+                .map_err(|e| format!("serialize AT-SPI helper request: {e}"))?;
+            stdin
+                .write_all(&body)
+                .map_err(|e| format!("write AT-SPI helper stdin: {e}"))?;
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|e| format!("wait for AT-SPI helper: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "AT-SPI helper exited with {}: {}",
+                output.status,
+                stderr.trim()
+            ));
+        }
+        if output.stdout.len() > MAX_BRIDGE_LINE_BYTES {
+            return Err(format!(
+                "AT-SPI helper stdout exceeded {MAX_BRIDGE_LINE_BYTES}-byte safety cap"
+            ));
+        }
+        String::from_utf8(output.stdout)
+            .map_err(|e| format!("AT-SPI helper emitted non-UTF-8 output: {e}"))
+    }
+}
+
+impl UbuntuDesktopBackend for UbuntuAtSpiSubprocessBackend {
+    fn snapshot_tree(&self) -> Result<AtSpiWindowTree, String> {
+        let raw = self.run_helper(&serde_json::json!({ "op": "snapshot_tree" }))?;
+        serde_json::from_str(raw.trim()).map_err(|e| format!("parse AT-SPI window tree JSON: {e}"))
+    }
+
+    fn perform_semantic_action(&mut self, action: &ComputerAction) -> Result<(), String> {
+        let _ = self.run_helper(&serde_json::json!({
+            "op": "semantic_action",
+            "name": action.name,
+            "target": action.target,
+        }))?;
+        Ok(())
+    }
+
+    fn perform_region_action(
+        &mut self,
+        region: &WindowRegion,
+        action: &ComputerAction,
+    ) -> Result<(), String> {
+        let _ = self.run_helper(&serde_json::json!({
+            "op": "region_action",
+            "name": action.name,
+            "region": region,
+        }))?;
+        Ok(())
+    }
+}
+
+/// Safe local Ollama OpenAI-compatible preset for [`crate::computer_use::ProviderFastActor`].
+///
+/// Enforces loopback-only endpoints (`127.0.0.1`, `localhost`, `[::1]`) by default so
+/// desktop/browser context is never accidentally exfiltrated to an external host.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OllamaFastActorConfig {
+    /// OpenAI-compatible chat completions endpoint (default: `http://127.0.0.1:11434/v1/chat/completions`).
+    pub endpoint: String,
+    /// Local model tag (e.g. `"qwen2.5:3b"`, `"llama3.2:3b"`).
+    pub model: String,
+    /// Sampling temperature for deterministic UI grounding (default: `0.1`).
+    pub temperature: f32,
+    /// Whether non-loopback endpoints are explicitly allowed (default: `false`, fail-closed).
+    pub allow_remote: bool,
+}
+
+impl OllamaFastActorConfig {
+    /// Creates a loopback-only local Ollama configuration for `model`.
+    pub fn local_default(model: impl Into<String>) -> Self {
+        Self {
+            endpoint: "http://127.0.0.1:11434/v1/chat/completions".to_string(),
+            model: model.into(),
+            temperature: 0.1,
+            allow_remote: false,
+        }
+    }
+
+    /// Validates that `endpoint` is a valid HTTP(S) URL and strictly loopback unless `allow_remote == true`.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.model.trim().is_empty() {
+            return Err("ollama model name must not be empty".to_string());
+        }
+        let host = validate_http_url_host(&self.endpoint)?;
+        let is_loopback = matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]");
+        if !self.allow_remote && !is_loopback {
+            return Err(format!(
+                "refusing non-loopback Ollama endpoint host '{host}' while allow_remote=false"
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dual_brain::ActionRiskTier;
+
+    struct MockBrowserTransport {
+        url: String,
+        domain: String,
+        revision: u64,
+    }
+
+    impl MockBrowserTransport {
+        fn new() -> Self {
+            Self {
+                url: "http://127.0.0.1:8080/login".to_string(),
+                domain: "127.0.0.1".to_string(),
+                revision: 0,
+            }
+        }
+    }
+
+    impl BrowserBridgeTransport for MockBrowserTransport {
+        fn send(&mut self, req: &BrowserBridgeRequest) -> Result<BrowserBridgeResponse, String> {
+            match req {
+                BrowserBridgeRequest::SnapshotDom => {}
+                BrowserBridgeRequest::Navigate { url } => {
+                    self.url = url.clone();
+                    self.domain = validate_http_url_host(url)?;
+                    self.revision += 1;
+                }
+                BrowserBridgeRequest::Click { selector } => {
+                    if selector == "#missing" {
+                        return Ok(BrowserBridgeResponse {
+                            ok: false,
+                            domain: self.domain.clone(),
+                            url: self.url.clone(),
+                            dom_summary: "missing element".to_string(),
+                            dom_hash: String::new(),
+                            error: Some("selector #missing not found".to_string()),
+                        });
+                    }
+                    self.revision += 1;
+                }
+                BrowserBridgeRequest::TypeText { .. } => {
+                    self.revision += 1;
+                }
+            }
+            Ok(BrowserBridgeResponse {
+                ok: true,
+                domain: self.domain.clone(),
+                url: self.url.clone(),
+                dom_summary: format!("rev={}", self.revision),
+                dom_hash: String::new(),
+                error: None,
+            })
+        }
+    }
+
+    #[test]
+    fn browser_bridge_executes_allowed_navigation_click_and_type() {
+        let mut target = BrowserBridgeTarget::new(
+            MockBrowserTransport::new(),
+            vec!["127.0.0.1".to_string(), "github.com".to_string()],
+        );
+        let v1 = target
+            .execute(&ComputerAction {
+                name: "navigate".to_string(),
+                target: "https://github.com/pulls".to_string(),
+                risk_tier: ActionRiskTier::ClickSafe,
+                expected_state_hash: None,
+                approval_token: None,
+            })
+            .expect("allowed domain navigate");
+        assert!(v1.state_changed);
+        assert!(v1.matched_expected);
+
+        let v2 = target
+            .execute(&ComputerAction {
+                name: "type".to_string(),
+                target: "#search=omega".to_string(),
+                risk_tier: ActionRiskTier::Input,
+                expected_state_hash: None,
+                approval_token: None,
+            })
+            .expect("type input");
+        assert!(v2.state_changed);
+
+        let v_miss = target
+            .execute(&ComputerAction {
+                name: "click".to_string(),
+                target: "#missing".to_string(),
+                risk_tier: ActionRiskTier::ClickSafe,
+                expected_state_hash: None,
+                approval_token: None,
+            })
+            .expect("missing selector returns drift verification");
+        assert!(!v_miss.matched_expected);
+        assert!(v_miss.error >= 0.8);
+    }
+
+    #[test]
+    fn browser_bridge_rejects_forbidden_schemes_and_unlisted_domains_fail_closed() {
+        let mut target = BrowserBridgeTarget::new(MockBrowserTransport::new(), Vec::new());
+
+        let err_js = target
+            .execute(&ComputerAction {
+                name: "navigate".to_string(),
+                target: "javascript:alert(1)".to_string(),
+                risk_tier: ActionRiskTier::ClickSafe,
+                expected_state_hash: None,
+                approval_token: None,
+            })
+            .expect_err("javascript: scheme must fail closed");
+        assert!(err_js.contains("forbidden URL scheme"));
+
+        let err_file = target
+            .execute(&ComputerAction {
+                name: "navigate".to_string(),
+                target: "file:///etc/passwd".to_string(),
+                risk_tier: ActionRiskTier::ClickSafe,
+                expected_state_hash: None,
+                approval_token: None,
+            })
+            .expect_err("file:// scheme must fail closed");
+        assert!(err_file.contains("forbidden URL scheme"));
+
+        let err_ext = target
+            .execute(&ComputerAction {
+                name: "navigate".to_string(),
+                target: "https://evil.example.com/phish".to_string(),
+                risk_tier: ActionRiskTier::ClickSafe,
+                expected_state_hash: None,
+                approval_token: None,
+            })
+            .expect_err("unlisted external domain must fail closed");
+        assert!(err_ext.contains("not in BrowserBridgeTarget allowlist"));
+    }
+
+    #[test]
+    fn ollama_fast_actor_config_enforces_loopback_by_default() {
+        let local = OllamaFastActorConfig::local_default("qwen2.5:3b");
+        assert!(local.validate().is_ok());
+
+        let mut remote = OllamaFastActorConfig::local_default("qwen2.5:3b");
+        remote.endpoint = "https://remote-gpu.example.com/v1/chat/completions".to_string();
+        let err = remote
+            .validate()
+            .expect_err("remote endpoint must be rejected by default");
+        assert!(err.contains("non-loopback"));
+
+        remote.allow_remote = true;
+        assert!(remote.validate().is_ok());
+    }
+}
