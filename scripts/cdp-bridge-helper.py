@@ -64,13 +64,32 @@ def main() -> int:
                     if op == "snapshot_dom":
                         resp = _dom_snapshot(page)
                     elif op == "navigate":
-                        page.goto(req["url"], wait_until="domcontentloaded", timeout=15000)
+                        url = req.get("url")
+                        parsed = urlparse(url) if isinstance(url, str) else None
+                        if (
+                            not parsed
+                            or parsed.scheme.lower() not in ("http", "https")
+                            or not parsed.hostname
+                        ):
+                            raise ValueError(
+                                "navigate requires an http:// or https:// URL with a valid host"
+                            )
+                        page.goto(url, wait_until="domcontentloaded", timeout=15000)
                         resp = _dom_snapshot(page)
                     elif op == "click":
-                        page.locator(req["selector"]).first.click(timeout=5000)
+                        selector = req.get("selector")
+                        if not isinstance(selector, str) or not selector.strip():
+                            raise ValueError("click requires a non-empty selector")
+                        page.locator(selector).first.click(timeout=5000)
                         resp = _dom_snapshot(page)
                     elif op == "type_text":
-                        page.locator(req["selector"]).first.fill(req["text"], timeout=5000)
+                        selector = req.get("selector")
+                        text = req.get("text")
+                        if not isinstance(selector, str) or not selector.strip():
+                            raise ValueError("type_text requires a non-empty selector")
+                        if not isinstance(text, str):
+                            raise ValueError("type_text requires string text")
+                        page.locator(selector).first.fill(text, timeout=5000)
                         resp = _dom_snapshot(page)
                     else:
                         resp = {

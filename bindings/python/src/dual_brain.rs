@@ -35,6 +35,13 @@ fn parse_risk_tier(raw: &str) -> PyResult<ActionRiskTier> {
     }
 }
 
+fn current_epoch_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 fn regime_name(regime: HealthRegime) -> &'static str {
     match regime {
         HealthRegime::Shan => "shan",
@@ -311,12 +318,14 @@ impl DualBrainController {
             let mut distilled_macro_id: Option<String> = None;
             if auto_distill_macro {
                 if let Some(ref receipt) = new_receipt {
-                    if let Ok(m) = guard.macros.distill_from_witness(
+                    if let Ok(m) = guard.macros.distill_from_witness_with_ttl(
                         receipt,
                         domain,
                         before_hash,
                         goal,
                         vec![action.clone()],
+                        current_epoch_secs(),
+                        None,
                     ) {
                         distilled_macro_id = Some(m.macro_id);
                         if let Some(ref f) = guard.macro_store_file {
@@ -360,10 +369,11 @@ impl DualBrainController {
             if guard.router.is_halted() {
                 None
             } else {
-                let found = guard.macros.lookup(&anchor, goal).cloned();
+                let now = current_epoch_secs();
+                let found = guard.macros.lookup_at(&anchor, goal, now).cloned();
                 if let Some(m) = found {
                     if record_hit {
-                        guard.macros.record_hit(domain, state_hash, goal);
+                        guard.macros.record_hit_at(domain, state_hash, goal, now);
                         guard.macro_replays_total = guard.macro_replays_total.saturating_add(1);
                         if let Some(ref f) = guard.macro_store_file {
                             let _ = f.save(&guard.macros);

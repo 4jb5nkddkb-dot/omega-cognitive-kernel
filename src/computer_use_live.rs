@@ -231,6 +231,25 @@ impl<T: BrowserBridgeTransport> BrowserBridgeTarget<T> {
             .any(|allowed| h == *allowed || h.ends_with(&format!(".{allowed}")))
     }
 
+    fn validate_response_url(&self, url: &str) -> Result<(), String> {
+        if url.is_empty() || url == "about:blank" {
+            return Ok(());
+        }
+        let host = validate_http_url_host(url)?;
+        if !self.is_host_allowed(&host) {
+            return Err(format!(
+                "redirected_to_disallowed_domain: browser landed on '{host}' ({url}) outside allowlist"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Captures and caches an initial live DOM [`ScreenAnchor`] from the browser bridge so
+    /// the first [`DualBrainRunner::step`] sees real page state rather than `cdp:uninitialized`.
+    pub fn init_snapshot(&mut self) -> Result<ScreenAnchor, String> {
+        self.fetch_anchor()
+    }
+
     fn fetch_anchor(&mut self) -> Result<ScreenAnchor, String> {
         let resp = self.transport.send(&BrowserBridgeRequest::SnapshotDom)?;
         if !resp.ok {
@@ -238,6 +257,7 @@ impl<T: BrowserBridgeTransport> BrowserBridgeTarget<T> {
                 .error
                 .unwrap_or_else(|| "browser snapshot failed".to_string()));
         }
+        self.validate_response_url(&resp.url)?;
         let anchor = ScreenAnchor {
             domain: resp.domain.clone(),
             state_hash: resp.effective_hash(),
@@ -305,6 +325,7 @@ impl<T: BrowserBridgeTransport> StructuredTarget for BrowserBridgeTarget<T> {
             });
         }
 
+        self.validate_response_url(&resp.url)?;
         let after_anchor = ScreenAnchor {
             domain: resp.domain.clone(),
             state_hash: resp.effective_hash(),
@@ -367,24 +388,37 @@ impl UbuntuAtSpiSubprocessBackend {
                 .write_all(&body)
                 .map_err(|e| format!("write AT-SPI helper stdin: {e}"))?;
         }
-        let output = child
-            .wait_with_output()
-            .map_err(|e| format!("wait for AT-SPI helper: {e}"))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!(
-                "AT-SPI helper exited with {}: {}",
-                output.status,
-                stderr.trim()
-            ));
-        }
-        if output.stdout.len() > MAX_BRIDGE_LINE_BYTES {
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "AT-SPI helper stdout unavailable".to_string())?;
+        let mut buf = Vec::new();
+        stdout
+            .take((MAX_BRIDGE_LINE_BYTES as u64).saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("read AT-SPI helper stdout: {e}"))?;
+        if buf.len() > MAX_BRIDGE_LINE_BYTES {
+            let _ = child.kill();
+            let _ = child.wait();
             return Err(format!(
                 "AT-SPI helper stdout exceeded {MAX_BRIDGE_LINE_BYTES}-byte safety cap"
             ));
         }
-        String::from_utf8(output.stdout)
-            .map_err(|e| format!("AT-SPI helper emitted non-UTF-8 output: {e}"))
+        let status = child
+            .wait()
+            .map_err(|e| format!("wait for AT-SPI helper: {e}"))?;
+        if !status.success() {
+            let mut err_buf = Vec::new();
+            if let Some(stderr) = child.stderr.take() {
+                let _ = stderr.take(4096).read_to_end(&mut err_buf);
+            }
+            let stderr_text = String::from_utf8_lossy(&err_buf);
+            return Err(format!(
+                "AT-SPI helper exited with {status}: {}",
+                stderr_text.trim()
+            ));
+        }
+        String::from_utf8(buf).map_err(|e| format!("AT-SPI helper emitted non-UTF-8 output: {e}"))
     }
 }
 
@@ -457,6 +491,29 @@ impl OllamaFastActorConfig {
             ));
         }
         Ok(())
+    }
+
+    /// Builds a validated [`crate::runtime::OpenAiCompatibleProvider`] targeting this Ollama server.
+    #[cfg(feature = "ureq")]
+    pub fn build_provider(
+        &self,
+        timeout_secs: u64,
+    ) -> Result<crate::runtime::OpenAiCompatibleProvider, String> {
+        self.validate()?;
+        let base_url = self
+            .endpoint
+            .trim_end_matches('/')
+            .strip_suffix("/chat/completions")
+            .unwrap_or(self.endpoint.trim_end_matches('/'))
+            .to_string();
+        let cfg = crate::runtime::OpenAiCompatibleConfig {
+            base_url,
+            model: self.model.clone(),
+            api_key: None,
+            timeout_secs: timeout_secs.max(1),
+        };
+        crate::runtime::OpenAiCompatibleProvider::new(cfg)
+            .map_err(|e| format!("build Ollama OpenAiCompatibleProvider: {e}"))
     }
 }
 
@@ -612,5 +669,51 @@ mod tests {
 
         remote.allow_remote = true;
         assert!(remote.validate().is_ok());
+    }
+
+    struct RedirectingMockTransport;
+    impl BrowserBridgeTransport for RedirectingMockTransport {
+        fn send(&mut self, req: &BrowserBridgeRequest) -> Result<BrowserBridgeResponse, String> {
+            match req {
+                BrowserBridgeRequest::SnapshotDom => Ok(BrowserBridgeResponse {
+                    ok: true,
+                    domain: "example.com".to_string(),
+                    url: "https://example.com/start".to_string(),
+                    dom_summary: "start".to_string(),
+                    dom_hash: String::new(),
+                    error: None,
+                }),
+                BrowserBridgeRequest::Navigate { .. } => Ok(BrowserBridgeResponse {
+                    ok: true,
+                    domain: "evil.attacker.invalid".to_string(),
+                    url: "https://evil.attacker.invalid/phish".to_string(),
+                    dom_summary: "phish".to_string(),
+                    dom_hash: String::new(),
+                    error: None,
+                }),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn browser_bridge_rejects_redirect_to_unlisted_domain_fail_closed() {
+        let mut target =
+            BrowserBridgeTarget::new(RedirectingMockTransport, vec!["example.com".to_string()]);
+        let snap = target
+            .init_snapshot()
+            .expect("initial snapshot on allowed domain");
+        assert_eq!(snap.domain, "example.com");
+
+        let err = target
+            .execute(&ComputerAction {
+                name: "navigate".to_string(),
+                target: "https://example.com/open-redirect".to_string(),
+                risk_tier: ActionRiskTier::ClickSafe,
+                expected_state_hash: None,
+                approval_token: None,
+            })
+            .expect_err("redirect to unlisted domain must fail closed");
+        assert!(err.contains("redirected_to_disallowed_domain"));
     }
 }

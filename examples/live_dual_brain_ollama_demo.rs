@@ -3,10 +3,12 @@
 //! Runs a deterministic dry-run by default so it works offline in CI:
 //!   `cargo run --example live_dual_brain_ollama_demo --features computer-use`
 //!
-//! On an Ubuntu machine with Playwright installed, pass `--live-cdp` to spawn
-//! `python3 scripts/cdp-bridge-helper.py` and drive a real Chromium browser under
-//! Omega's fail-closed domain allowlist, kill switch, and durable Alaya macro store.
+//! On an Ubuntu machine with Playwright (and optionally Ollama) installed:
+//!   `cargo run --example live_dual_brain_ollama_demo --features computer-use -- --live-cdp`
+//!   `cargo run --example live_dual_brain_ollama_demo --features computer-use -- --live-cdp --ollama-model qwen2.5:3b`
 
+#[cfg(feature = "ureq")]
+use omega_cognitive_kernel::computer_use::ProviderFastActor;
 use omega_cognitive_kernel::computer_use::{
     BrowserBridgeRequest, BrowserBridgeResponse, BrowserBridgeTarget, BrowserBridgeTransport,
     DualBrainRunner, FileKillSwitch, OllamaFastActorConfig, SubprocessBrowserBridge,
@@ -15,6 +17,8 @@ use omega_cognitive_kernel::dual_brain::{
     ActionRiskTier, ComputerAction, DualBrainRouter, FastActor, FastProposal, ScreenAnchor,
     SlowPlan, SlowPlanner,
 };
+#[cfg(feature = "ureq")]
+use omega_cognitive_kernel::runtime::OpenAiCompatibleProvider;
 
 struct OfflineDemoBridge {
     url: String,
@@ -61,6 +65,22 @@ impl FastActor for DemoFastActor {
     }
 }
 
+enum ActiveFastActor {
+    Demo(DemoFastActor),
+    #[cfg(feature = "ureq")]
+    Ollama(ProviderFastActor<OpenAiCompatibleProvider>),
+}
+
+impl FastActor for ActiveFastActor {
+    fn propose(&mut self, anchor: &ScreenAnchor, goal: &str) -> FastProposal {
+        match self {
+            Self::Demo(a) => a.propose(anchor, goal),
+            #[cfg(feature = "ureq")]
+            Self::Ollama(a) => a.propose(anchor, goal),
+        }
+    }
+}
+
 struct DemoSlowPlanner;
 impl SlowPlanner for DemoSlowPlanner {
     fn plan_recovery(
@@ -84,27 +104,84 @@ impl SlowPlanner for DemoSlowPlanner {
     }
 }
 
+fn parse_ollama_model(args: &[String]) -> Result<Option<String>, String> {
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--ollama-model" {
+            let model = args
+                .get(i + 1)
+                .filter(|v| !v.starts_with("--") && !v.trim().is_empty())
+                .ok_or_else(|| {
+                    "--ollama-model requires a model tag (e.g. qwen2.5:3b)".to_string()
+                })?;
+            return Ok(Some(model.clone()));
+        }
+        if let Some(val) = args[i].strip_prefix("--ollama-model=") {
+            if val.trim().is_empty() {
+                return Err("--ollama-model requires a non-empty model tag".to_string());
+            }
+            return Ok(Some(val.to_string()));
+        }
+        i += 1;
+    }
+    Ok(None)
+}
+
+fn build_fast_actor(
+    ollama_cfg: &OllamaFastActorConfig,
+    use_ollama: bool,
+) -> Result<ActiveFastActor, String> {
+    if !use_ollama {
+        return Ok(ActiveFastActor::Demo(DemoFastActor));
+    }
+    #[cfg(feature = "ureq")]
+    {
+        let provider = ollama_cfg.build_provider(30)?;
+        println!(
+            "Connected live Ollama FastActor: model={} endpoint={}",
+            ollama_cfg.model, ollama_cfg.endpoint
+        );
+        Ok(ActiveFastActor::Ollama(ProviderFastActor::new(
+            provider,
+            Some(ollama_cfg.model.clone()),
+        )))
+    }
+    #[cfg(not(feature = "ureq"))]
+    {
+        let _ = ollama_cfg;
+        Err("--ollama-model requires the `ureq` feature (enabled by default)".to_string())
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let live_cdp = args.iter().any(|a| a == "--live-cdp");
+    let ollama_model = parse_ollama_model(&args)?;
 
-    let ollama_cfg = OllamaFastActorConfig::local_default("qwen2.5:3b");
+    let model_tag = ollama_model.as_deref().unwrap_or("qwen2.5:3b");
+    let ollama_cfg = OllamaFastActorConfig::local_default(model_tag);
     ollama_cfg.validate()?;
     println!(
         "Validated Ollama FastActor preset: model={} endpoint={} (loopback-only)",
         ollama_cfg.model, ollama_cfg.endpoint
     );
 
+    let fast_actor = build_fast_actor(&ollama_cfg, ollama_model.is_some())?;
     let macro_path = std::env::temp_dir().join("omega_live_demo_alaya_macros.json");
 
     if live_cdp {
         println!("Spawning live Playwright CDP bridge: python3 scripts/cdp-bridge-helper.py");
         let transport =
             SubprocessBrowserBridge::spawn("python3", &["scripts/cdp-bridge-helper.py"])?;
-        let target = BrowserBridgeTarget::new(transport, vec!["example.com".to_string()]);
+        let mut target = BrowserBridgeTarget::new(transport, vec!["example.com".to_string()]);
+        let init_anchor = target.init_snapshot()?;
+        println!(
+            "Initial live CDP anchor: domain={} hash={}",
+            init_anchor.domain, init_anchor.state_hash
+        );
         let mut runner = DualBrainRunner::new(
             DualBrainRouter::default(),
-            DemoFastActor,
+            fast_actor,
             DemoSlowPlanner,
             target,
             FileKillSwitch::default(),
@@ -117,16 +194,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             out.trace.decision, out.trace.after_hash
         );
     } else {
-        let target = BrowserBridgeTarget::new(
+        let mut target = BrowserBridgeTarget::new(
             OfflineDemoBridge {
                 url: "http://127.0.0.1:8080/".to_string(),
                 rev: 0,
             },
             vec!["127.0.0.1".to_string(), "example.com".to_string()],
         );
+        let init_anchor = target.init_snapshot()?;
+        println!(
+            "Initial dry-run anchor: domain={} hash={}",
+            init_anchor.domain, init_anchor.state_hash
+        );
         let mut runner = DualBrainRunner::new(
             DualBrainRouter::default(),
-            DemoFastActor,
+            fast_actor,
             DemoSlowPlanner,
             target,
             FileKillSwitch::default(),

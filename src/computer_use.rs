@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -104,9 +104,19 @@ impl FileKillSwitch {
     }
 }
 
+/// Maximum allowed on-disk byte size for an Alaya macro store JSON file (4 MiB).
+pub const MAX_ALAYA_MACRO_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+static ALAYA_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn current_epoch_secs() -> u64 {
+    u64::try_from(Utc::now().timestamp()).unwrap_or(0)
+}
+
 /// Durable, atomic file-backed persistence for [`AlayaMacroStore`] (`v4.1.0` Phase 1).
 ///
-/// Writes snapshots via temp-file + `sync_all` + atomic rename, and validates loaded
+/// Writes snapshots via unique temp-file (`0o600` on Unix) + `sync_all` + atomic rename,
+/// enforces a bounded read cap ([`MAX_ALAYA_MACRO_FILE_BYTES`]), and validates loaded
 /// snapshots fail-closed via [`AlayaMacroStore::from_snapshot`] so tampered or
 /// destructive macros can never be loaded from disk.
 #[derive(Debug, Clone)]
@@ -127,14 +137,36 @@ impl FileAlayaMacroStore {
 
     /// Loads and fail-closed validates an [`AlayaMacroStore`] from disk.
     ///
-    /// Returns an empty store if the file does not exist yet.
+    /// Returns an empty store if the file does not exist yet. Rejects files exceeding
+    /// [`MAX_ALAYA_MACRO_FILE_BYTES`] to prevent unbounded memory allocation.
     pub fn load(&self) -> Result<AlayaMacroStore, String> {
         if !self.path.exists() {
             return Ok(AlayaMacroStore::new());
         }
-        let raw = std::fs::read_to_string(&self.path)
+        let meta = std::fs::metadata(&self.path)
+            .map_err(|e| format!("stat alaya macro store '{}': {e}", self.path.display()))?;
+        if meta.len() > MAX_ALAYA_MACRO_FILE_BYTES {
+            return Err(format!(
+                "alaya macro store '{}' exceeds max size ({} > {} bytes)",
+                self.path.display(),
+                meta.len(),
+                MAX_ALAYA_MACRO_FILE_BYTES
+            ));
+        }
+        let f = File::open(&self.path)
+            .map_err(|e| format!("open alaya macro store '{}': {e}", self.path.display()))?;
+        let mut buf = Vec::new();
+        f.take(MAX_ALAYA_MACRO_FILE_BYTES + 1)
+            .read_to_end(&mut buf)
             .map_err(|e| format!("read alaya macro store '{}': {e}", self.path.display()))?;
-        let snap: AlayaMacroSnapshot = serde_json::from_str(&raw)
+        if buf.len() as u64 > MAX_ALAYA_MACRO_FILE_BYTES {
+            return Err(format!(
+                "alaya macro store '{}' exceeded max size ({} bytes) while reading",
+                self.path.display(),
+                MAX_ALAYA_MACRO_FILE_BYTES
+            ));
+        }
+        let snap: AlayaMacroSnapshot = serde_json::from_slice(&buf)
             .map_err(|e| format!("parse alaya macro store '{}': {e}", self.path.display()))?;
         AlayaMacroStore::from_snapshot(snap).map_err(|e| {
             format!(
@@ -144,7 +176,7 @@ impl FileAlayaMacroStore {
         })
     }
 
-    /// Atomically persists `store` to disk (write temp file -> `sync_all` -> rename).
+    /// Atomically persists `store` to disk (write unique temp file -> `sync_all` -> rename).
     pub fn save(&self, store: &AlayaMacroStore) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -156,12 +188,18 @@ impl FileAlayaMacroStore {
         let snap = store.export_snapshot();
         let bytes = serde_json::to_vec_pretty(&snap)
             .map_err(|e| format!("serialize alaya macro snapshot: {e}"))?;
-        let tmp_path = self
-            .path
-            .with_extension(format!("tmp.{}", std::process::id()));
+        let seq = ALAYA_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut tmp_os = self.path.as_os_str().to_os_string();
+        tmp_os.push(format!(".tmp.{}.{seq}", std::process::id()));
+        let tmp_path = PathBuf::from(tmp_os);
         {
             let mut f = File::create(&tmp_path)
                 .map_err(|e| format!("create temp alaya file '{}': {e}", tmp_path.display()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+            }
             f.write_all(&bytes)
                 .map_err(|e| format!("write temp alaya file '{}': {e}", tmp_path.display()))?;
             f.sync_all()
@@ -870,19 +908,22 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
         }
 
         // Alaya macro fast-path: replay distilled non-destructive steps with zero SlowPlanner calls.
-        let mut macro_meta: Option<(String, String, String)> = None;
+        let now_secs = current_epoch_secs();
         let macro_step = if let Some((dom, trig, g, mut steps)) = self.active_macro_queue.take() {
             if !steps.is_empty() && g == goal {
                 let next_action = steps.remove(0);
                 if !steps.is_empty() {
                     self.active_macro_queue = Some((dom.clone(), trig.clone(), g.clone(), steps));
                 }
-                macro_meta = Some((dom, trig, g));
-                Some(next_action)
+                Some((next_action, dom, trig, g))
             } else {
                 None
             }
-        } else if let Some(m) = self.macro_store.lookup(&before_anchor, goal).cloned() {
+        } else if let Some(m) = self
+            .macro_store
+            .lookup_at(&before_anchor, goal, now_secs)
+            .cloned()
+        {
             let AnchoredMacro {
                 domain,
                 trigger_state_hash,
@@ -900,8 +941,7 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                         steps,
                     ));
                 }
-                macro_meta = Some((domain, trigger_state_hash, m_goal));
-                Some(first)
+                Some((first, domain, trigger_state_hash, m_goal))
             } else {
                 None
             }
@@ -909,9 +949,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
             None
         };
 
-        if let Some(action) = macro_step {
-            let (dom, trig, g) = macro_meta.expect("macro_meta");
-            self.macro_store.record_hit(&dom, &trig, &g);
+        if let Some((action, dom, trig, g)) = macro_step {
+            self.macro_store.record_hit_at(&dom, &trig, &g, now_secs);
             self.macro_hits = self.macro_hits.saturating_add(1);
             let mut witness_cycle_id = None;
             let (ver_opt, after_hash, dec_label) = match self.target.execute(&action) {
@@ -934,6 +973,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                     (None, before_anchor.state_hash.clone(), "error".to_string())
                 }
             };
+            // Persist hit metadata or revocation so revoked seeds never resurrect across restarts.
+            self.persist_macros_if_configured();
             let trace = ComputerUseStepTrace {
                 step_index: self.step_index,
                 timestamp_utc: Utc::now().to_rfc3339(),
@@ -1037,7 +1078,15 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                                     {
                                         if self
                                             .macro_store
-                                            .distill_from_witness(rec, &dom, &trig, &g, steps)
+                                            .distill_from_witness_with_ttl(
+                                                rec,
+                                                &dom,
+                                                &trig,
+                                                &g,
+                                                steps,
+                                                current_epoch_secs(),
+                                                None,
+                                            )
                                             .is_ok()
                                         {
                                             self.persist_macros_if_configured();
@@ -1738,6 +1787,92 @@ mod tests {
             .load()
             .expect_err("tampered destructive macro file must be rejected");
         assert!(err.contains("destructive"));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn revoked_alaya_macro_stays_revoked_across_restarts() {
+        let path = std::env::temp_dir().join(format!(
+            "omega_alaya_revoked_persist_{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+
+        let mut dom = StructuredDomTarget::new("portal.internal", "/form");
+        dom.set_blocking_modal("#close-modal");
+        let anchor = dom.snapshot_anchor();
+
+        let receipt = crate::l0::WitnessReceipt {
+            cycle_id: 42,
+            anchor_hash: "done".to_string(),
+            wall_hits: vec!["post_action_state_mismatch".to_string()],
+            attributions: vec![],
+            calibration_note: "dismiss modal".to_string(),
+            phase: HealthRegime::ShanAgain,
+        };
+        let mut store = AlayaMacroStore::new();
+        store
+            .distill_from_witness_with_ttl(
+                &receipt,
+                &anchor.domain,
+                &anchor.state_hash,
+                "submit form",
+                vec![ComputerAction {
+                    name: "click".to_string(),
+                    target: "#stale-missing-modal".to_string(),
+                    risk_tier: ActionRiskTier::ClickSafe,
+                    expected_state_hash: None,
+                    approval_token: None,
+                }],
+                current_epoch_secs(),
+                None,
+            )
+            .expect("distill");
+        FileAlayaMacroStore::new(&path)
+            .save(&store)
+            .expect("save initial macro");
+
+        let mut runner = DualBrainRunner::new(
+            DualBrainRouter::default(),
+            NaiveFastActor {
+                target: "#submit".to_string(),
+                risk: ActionRiskTier::ClickSafe,
+            },
+            ModalSlowPlanner,
+            dom,
+            FileKillSwitch::default(),
+            None,
+        )
+        .expect("runner")
+        .with_macro_store_path(&path)
+        .expect("attach macro store");
+
+        // Stale selector fails verification -> macro is revoked AND persisted as revoked.
+        let out = runner.step("submit form");
+        assert_eq!(out.trace.decision, "execute_alaya_macro");
+        assert_eq!(runner.macro_store().active_len(), 0);
+
+        // Reload from disk after simulated restart -> revoked seed must stay revoked!
+        let reloaded = FileAlayaMacroStore::new(&path)
+            .load()
+            .expect("reload after revoke");
+        assert_eq!(reloaded.active_len(), 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn file_alaya_macro_store_rejects_oversized_file() {
+        let path =
+            std::env::temp_dir().join(format!("omega_alaya_oversized_{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+
+        let oversized = vec![b' '; (MAX_ALAYA_MACRO_FILE_BYTES as usize) + 16];
+        std::fs::write(&path, oversized).expect("write oversized file");
+        let err = FileAlayaMacroStore::new(&path)
+            .load()
+            .expect_err("oversized macro file must be rejected");
+        assert!(err.contains("exceeds max size"));
 
         let _ = std::fs::remove_file(&path);
     }
