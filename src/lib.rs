@@ -83,6 +83,8 @@ pub mod config;
 pub mod config_toml;
 #[doc(hidden)]
 pub mod critic;
+/// Dual-brain Computer Use routing protocol (`FastActor` + `SlowPlanner` + risk gate).
+pub mod dual_brain;
 #[doc(hidden)]
 pub mod error;
 #[doc(hidden)]
