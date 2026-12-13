@@ -1,0 +1,810 @@
+//! Optional `computer-use` runner, structured targets (DOM sandbox + allowlisted CLI),
+//! fail-closed file kill switch, and append-only JSONL step trace (`v3.3.0` Phase 2).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+use crate::dual_brain::{
+    ActionRiskTier, ActionVerification, ActorTier, ComputerAction, DualBrainRouter, FastActor,
+    RouteDecision, ScreenAnchor, SlowPlanner,
+};
+use crate::l0::HealthRegime;
+
+/// Computes a deterministic 64-bit FNV-1a hex fingerprint for structured anchor states.
+pub fn fingerprint_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Fail-closed emergency kill switch backed by an in-process atomic flag and an optional file path.
+///
+/// Creating the configured file on disk (or calling [`FileKillSwitch::trip`]) immediately halts
+/// [`DualBrainRunner`] before any further target execution occurs.
+#[derive(Debug, Clone)]
+pub struct FileKillSwitch {
+    path: Option<PathBuf>,
+    tripped: Arc<AtomicBool>,
+}
+
+impl Default for FileKillSwitch {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl FileKillSwitch {
+    /// Creates a new kill switch optionally watching `path` on disk.
+    pub fn new(path: Option<PathBuf>) -> Self {
+        Self {
+            path,
+            tripped: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Trips the in-process kill switch immediately.
+    pub fn trip(&self) {
+        self.tripped.store(true, Ordering::SeqCst);
+    }
+
+    /// Resets the in-process kill switch flag (does not delete any kill-switch file on disk).
+    pub fn reset_in_memory(&self) {
+        self.tripped.store(false, Ordering::SeqCst);
+    }
+
+    /// Checks whether the kill switch is engaged, returning a human-readable halt reason if so.
+    pub fn check(&self) -> Option<String> {
+        if self.tripped.load(Ordering::SeqCst) {
+            return Some("in_memory_kill_switch_tripped".to_string());
+        }
+        if let Some(ref p) = self.path {
+            if p.exists() {
+                let first_line = std::fs::read_to_string(p)
+                    .ok()
+                    .and_then(|s| s.lines().next().map(str::trim).map(str::to_string))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "kill_switch_file_present".to_string());
+                return Some(first_line);
+            }
+        }
+        None
+    }
+}
+
+/// Trait implemented by deterministic structured computer-use targets (DOM/CDP, AT-SPI, CLI).
+pub trait StructuredTarget {
+    /// Captures the current objective [`ScreenAnchor`] fingerprint.
+    fn snapshot_anchor(&self) -> ScreenAnchor;
+
+    /// Executes a single approved [`ComputerAction`] and returns post-action verification.
+    fn execute(&mut self, action: &ComputerAction) -> Result<ActionVerification, String>;
+}
+
+/// Structured, deterministic in-memory DOM sandbox target for browser/UI testing and replay.
+#[derive(Debug, Clone)]
+pub struct StructuredDomTarget {
+    domain: String,
+    route: String,
+    blocking_modal: Option<String>,
+    clickable_nodes: BTreeMap<String, String>,
+    inputs: BTreeMap<String, String>,
+    action_count: u64,
+}
+
+impl StructuredDomTarget {
+    /// Creates a new DOM target at `domain` and initial `route`.
+    pub fn new(domain: impl Into<String>, route: impl Into<String>) -> Self {
+        Self {
+            domain: domain.into(),
+            route: route.into(),
+            blocking_modal: None,
+            clickable_nodes: BTreeMap::new(),
+            inputs: BTreeMap::new(),
+            action_count: 0,
+        }
+    }
+
+    /// Registers a clickable selector that transitions the DOM to `next_route`.
+    pub fn add_clickable(&mut self, selector: impl Into<String>, next_route: impl Into<String>) {
+        self.clickable_nodes
+            .insert(selector.into(), next_route.into());
+    }
+
+    /// Sets an active blocking modal that intercepts clicks until `dismiss_selector` is clicked.
+    pub fn set_blocking_modal(&mut self, dismiss_selector: impl Into<String>) {
+        self.blocking_modal = Some(dismiss_selector.into());
+    }
+
+    /// Returns the total number of executed target actions.
+    pub fn action_count(&self) -> u64 {
+        self.action_count
+    }
+
+    /// Returns the current logical route.
+    pub fn route(&self) -> &str {
+        &self.route
+    }
+
+    fn compute_hash(&self) -> String {
+        let repr = format!(
+            "{}|{}|{:?}|{:?}",
+            self.domain, self.route, self.blocking_modal, self.inputs
+        );
+        fingerprint_hex(repr.as_bytes())
+    }
+}
+
+impl StructuredTarget for StructuredDomTarget {
+    fn snapshot_anchor(&self) -> ScreenAnchor {
+        let summary = match &self.blocking_modal {
+            Some(sel) => format!("route={} modal_dismiss={sel}", self.route),
+            None => format!("route={}", self.route),
+        };
+        ScreenAnchor {
+            domain: self.domain.clone(),
+            state_hash: self.compute_hash(),
+            summary,
+        }
+    }
+
+    fn execute(&mut self, action: &ComputerAction) -> Result<ActionVerification, String> {
+        let before = self.compute_hash();
+        self.action_count = self.action_count.saturating_add(1);
+
+        match action.name.as_str() {
+            "read_dom" => {
+                return Ok(ActionVerification {
+                    before_hash: before.clone(),
+                    after_hash: before,
+                    state_changed: false,
+                    matched_expected: true,
+                    error: 0.0,
+                    sensor_confidence: 0.99,
+                });
+            }
+            "click" => {
+                if let Some(ref dismiss_sel) = self.blocking_modal {
+                    if &action.target == dismiss_sel {
+                        self.blocking_modal = None;
+                    }
+                    // Clicking anything else while a modal is active is a no-op (drift).
+                } else if let Some(next_route) = self.clickable_nodes.get(&action.target) {
+                    self.route = next_route.clone();
+                }
+            }
+            "type" if self.blocking_modal.is_none() => {
+                if let Some((field, val)) = action.target.split_once('=') {
+                    self.inputs.insert(field.to_string(), val.to_string());
+                }
+            }
+            _ => {}
+        }
+
+        let after = self.compute_hash();
+        let state_changed = after != before;
+        let matched_expected = match &action.expected_state_hash {
+            Some(exp) => &after == exp,
+            None => state_changed,
+        };
+        let error = if matched_expected { 0.05 } else { 0.75 };
+
+        Ok(ActionVerification {
+            before_hash: before,
+            after_hash: after,
+            state_changed,
+            matched_expected,
+            error,
+            sensor_confidence: 0.98,
+        })
+    }
+}
+
+/// Fail-closed allowlisted CLI execution target (no shell interpolation, empty allowlist denies all).
+#[derive(Debug, Clone)]
+pub struct AllowlistedCliTarget {
+    allowlist: BTreeSet<String>,
+    cwd: PathBuf,
+    last_stdout_hash: String,
+    max_output_bytes: usize,
+}
+
+impl AllowlistedCliTarget {
+    /// Creates a new CLI target permitting only binaries explicitly listed in `allowlist`.
+    pub fn new(allowlist: impl IntoIterator<Item = String>, cwd: PathBuf) -> Self {
+        Self {
+            allowlist: allowlist.into_iter().collect(),
+            cwd,
+            last_stdout_hash: fingerprint_hex(b"init"),
+            max_output_bytes: 64 * 1024,
+        }
+    }
+}
+
+impl StructuredTarget for AllowlistedCliTarget {
+    fn snapshot_anchor(&self) -> ScreenAnchor {
+        ScreenAnchor {
+            domain: "cli".to_string(),
+            state_hash: self.last_stdout_hash.clone(),
+            summary: format!("cwd={}", self.cwd.display()),
+        }
+    }
+
+    fn execute(&mut self, action: &ComputerAction) -> Result<ActionVerification, String> {
+        let before = self.last_stdout_hash.clone();
+        let parts: Vec<&str> = action.target.split_whitespace().collect();
+        let Some((program, args)) = parts.split_first() else {
+            return Err("empty CLI target command".to_string());
+        };
+
+        // Reject shell metacharacters and non-allowlisted binaries fail-closed.
+        if !self.allowlist.contains(*program) {
+            return Err(format!("binary '{program}' is not in CLI allowlist"));
+        }
+        const FORBIDDEN: &[char] = &[';', '|', '&', '$', '`', '>', '<', '\n', '\r'];
+        if action.target.chars().any(|c| FORBIDDEN.contains(&c)) {
+            return Err("shell metacharacters are forbidden in structured CLI target".to_string());
+        }
+
+        let output = Command::new(program)
+            .args(args)
+            .current_dir(&self.cwd)
+            .output()
+            .map_err(|e| format!("failed to spawn '{program}': {e}"))?;
+
+        let mut buf = output.stdout;
+        buf.truncate(self.max_output_bytes);
+        let after = fingerprint_hex(&buf);
+        self.last_stdout_hash = after.clone();
+
+        let ok = output.status.success();
+        Ok(ActionVerification {
+            before_hash: before.clone(),
+            after_hash: after.clone(),
+            state_changed: after != before,
+            matched_expected: ok,
+            error: if ok { 0.05 } else { 0.85 },
+            sensor_confidence: 0.99,
+        })
+    }
+}
+
+/// Append-only JSONL step trace record written to the Akashic audit trail.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComputerUseStepTrace {
+    /// 1-based step counter within this runner session.
+    pub step_index: u64,
+    /// UTC RFC-3339 timestamp when the step completed.
+    pub timestamp_utc: String,
+    /// Cognitive tier that executed or attempted the step (`fast` or `slow`).
+    pub actor_tier: ActorTier,
+    /// Active cognitive regime after this step (`shan`, `not_shan`, or `shan_again`).
+    pub regime: HealthRegime,
+    /// Short decision label (`execute_fast`, `execute_slow`, `require_approval`, `halted`, `error`).
+    pub decision: String,
+    /// Action verb attempted, if any.
+    pub action_name: String,
+    /// Action target attempted, if any.
+    pub action_target: String,
+    /// Risk tier of the action.
+    pub risk_tier: ActionRiskTier,
+    /// Anchor hash before execution.
+    pub before_hash: String,
+    /// Anchor hash after execution.
+    pub after_hash: String,
+    /// Wall-clock latency of this step in milliseconds.
+    pub step_latency_ms: u64,
+    /// Estimated token cost recorded for this step (0 for deterministic/local steps if untracked).
+    pub token_cost: u64,
+    /// Witness cycle ID if this step promoted `NotShan -> ShanAgain`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness_cycle_id: Option<u32>,
+}
+
+/// Outcome returned by a single [`DualBrainRunner::step`] call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepOutcome {
+    /// Routing verdict taken by the kernel.
+    pub decision: RouteDecision,
+    /// Post-action verification if the target was actually executed.
+    pub verification: Option<ActionVerification>,
+    /// Structured audit trace record emitted for this step.
+    pub trace: ComputerUseStepTrace,
+}
+
+/// End-to-end dual-brain runner tying [`DualBrainRouter`], [`FileKillSwitch`],
+/// [`StructuredTarget`], and append-only JSONL tracing together.
+pub struct DualBrainRunner<F, S, T> {
+    router: DualBrainRouter,
+    fast: F,
+    slow: S,
+    target: T,
+    kill_switch: FileKillSwitch,
+    trace_file: Option<File>,
+    step_index: u64,
+}
+
+impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T> {
+    /// Creates a new runner with optional append-only JSONL trace file at `trace_path`.
+    pub fn new(
+        router: DualBrainRouter,
+        fast: F,
+        slow: S,
+        target: T,
+        kill_switch: FileKillSwitch,
+        trace_path: Option<&Path>,
+    ) -> Result<Self, std::io::Error> {
+        let trace_file = match trace_path {
+            Some(p) => {
+                if let Some(parent) = p.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                Some(OpenOptions::new().create(true).append(true).open(p)?)
+            }
+            None => None,
+        };
+        Ok(Self {
+            router,
+            fast,
+            slow,
+            target,
+            kill_switch,
+            trace_file,
+            step_index: 0,
+        })
+    }
+
+    /// Returns a shared reference to the underlying [`DualBrainRouter`].
+    pub fn router(&self) -> &DualBrainRouter {
+        &self.router
+    }
+
+    /// Returns a shared reference to the underlying [`StructuredTarget`].
+    pub fn target(&self) -> &T {
+        &self.target
+    }
+
+    fn write_trace(&mut self, trace: &ComputerUseStepTrace) {
+        if let Some(ref mut f) = self.trace_file {
+            if let Ok(line) = serde_json::to_string(trace) {
+                let _ = writeln!(f, "{line}");
+                let _ = f.flush();
+            }
+        }
+    }
+
+    /// Executes a single gated dual-brain step toward `goal`.
+    pub fn step(&mut self, goal: &str) -> StepOutcome {
+        let started = Instant::now();
+        self.step_index = self.step_index.saturating_add(1);
+        let before_anchor = self.target.snapshot_anchor();
+
+        if let Some(reason) = self.kill_switch.check() {
+            self.router.engage_kill_switch(reason.clone());
+            let trace = ComputerUseStepTrace {
+                step_index: self.step_index,
+                timestamp_utc: Utc::now().to_rfc3339(),
+                actor_tier: ActorTier::Fast,
+                regime: self.router.regime(),
+                decision: "halted".to_string(),
+                action_name: String::new(),
+                action_target: String::new(),
+                risk_tier: ActionRiskTier::Read,
+                before_hash: before_anchor.state_hash.clone(),
+                after_hash: before_anchor.state_hash,
+                step_latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                token_cost: 0,
+                witness_cycle_id: None,
+            };
+            self.write_trace(&trace);
+            return StepOutcome {
+                decision: RouteDecision::Halted { reason },
+                verification: None,
+                trace,
+            };
+        }
+
+        let proposal = self.fast.propose(&before_anchor, goal);
+        let decision = self.router.route_fast_proposal(&before_anchor, proposal);
+
+        match decision {
+            RouteDecision::ExecuteFast { ref action, .. } => {
+                let mut witness_cycle_id = None;
+                let (ver_opt, after_hash, dec_label) = match self.target.execute(action) {
+                    Ok(ver) => {
+                        let snap = self.router.record_verification(action, &ver);
+                        if let Some(ref rec) = snap.witness_receipt {
+                            witness_cycle_id = Some(rec.cycle_id);
+                        }
+                        let ah = ver.after_hash.clone();
+                        (Some(ver), ah, "execute_fast".to_string())
+                    }
+                    Err(_) => (None, before_anchor.state_hash.clone(), "error".to_string()),
+                };
+                let trace = ComputerUseStepTrace {
+                    step_index: self.step_index,
+                    timestamp_utc: Utc::now().to_rfc3339(),
+                    actor_tier: ActorTier::Fast,
+                    regime: self.router.regime(),
+                    decision: dec_label,
+                    action_name: action.name.clone(),
+                    action_target: action.target.clone(),
+                    risk_tier: action.risk_tier,
+                    before_hash: before_anchor.state_hash,
+                    after_hash,
+                    step_latency_ms: u64::try_from(started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    token_cost: 0,
+                    witness_cycle_id,
+                };
+                self.write_trace(&trace);
+                StepOutcome {
+                    decision,
+                    verification: ver_opt,
+                    trace,
+                }
+            }
+            RouteDecision::EscalateSlow {
+                ref reason,
+                ref anchor,
+                ..
+            } => {
+                let plan = self.slow.plan_recovery(anchor, goal, reason, &[]);
+                let slow_decision = self.router.apply_slow_plan(plan);
+                match slow_decision {
+                    RouteDecision::ExecuteSlow { ref action, .. } => {
+                        let mut witness_cycle_id = None;
+                        let (ver_opt, after_hash, dec_label) = match self.target.execute(action) {
+                            Ok(ver) => {
+                                let snap = self.router.record_verification(action, &ver);
+                                if let Some(ref rec) = snap.witness_receipt {
+                                    witness_cycle_id = Some(rec.cycle_id);
+                                }
+                                let ah = ver.after_hash.clone();
+                                (Some(ver), ah, "execute_slow".to_string())
+                            }
+                            Err(_) => (None, before_anchor.state_hash.clone(), "error".to_string()),
+                        };
+                        let trace = ComputerUseStepTrace {
+                            step_index: self.step_index,
+                            timestamp_utc: Utc::now().to_rfc3339(),
+                            actor_tier: ActorTier::Slow,
+                            regime: self.router.regime(),
+                            decision: dec_label,
+                            action_name: action.name.clone(),
+                            action_target: action.target.clone(),
+                            risk_tier: action.risk_tier,
+                            before_hash: before_anchor.state_hash,
+                            after_hash,
+                            step_latency_ms: u64::try_from(started.elapsed().as_millis())
+                                .unwrap_or(u64::MAX),
+                            token_cost: 0,
+                            witness_cycle_id,
+                        };
+                        self.write_trace(&trace);
+                        StepOutcome {
+                            decision: slow_decision,
+                            verification: ver_opt,
+                            trace,
+                        }
+                    }
+                    RouteDecision::RequireApproval { ref action, .. } => {
+                        let trace = ComputerUseStepTrace {
+                            step_index: self.step_index,
+                            timestamp_utc: Utc::now().to_rfc3339(),
+                            actor_tier: ActorTier::Slow,
+                            regime: self.router.regime(),
+                            decision: "require_approval".to_string(),
+                            action_name: action.name.clone(),
+                            action_target: action.target.clone(),
+                            risk_tier: action.risk_tier,
+                            before_hash: before_anchor.state_hash.clone(),
+                            after_hash: before_anchor.state_hash,
+                            step_latency_ms: u64::try_from(started.elapsed().as_millis())
+                                .unwrap_or(u64::MAX),
+                            token_cost: 0,
+                            witness_cycle_id: None,
+                        };
+                        self.write_trace(&trace);
+                        StepOutcome {
+                            decision: slow_decision,
+                            verification: None,
+                            trace,
+                        }
+                    }
+                    other => {
+                        let trace = ComputerUseStepTrace {
+                            step_index: self.step_index,
+                            timestamp_utc: Utc::now().to_rfc3339(),
+                            actor_tier: ActorTier::Slow,
+                            regime: self.router.regime(),
+                            decision: "halted".to_string(),
+                            action_name: String::new(),
+                            action_target: String::new(),
+                            risk_tier: ActionRiskTier::Read,
+                            before_hash: before_anchor.state_hash.clone(),
+                            after_hash: before_anchor.state_hash,
+                            step_latency_ms: u64::try_from(started.elapsed().as_millis())
+                                .unwrap_or(u64::MAX),
+                            token_cost: 0,
+                            witness_cycle_id: None,
+                        };
+                        self.write_trace(&trace);
+                        StepOutcome {
+                            decision: other,
+                            verification: None,
+                            trace,
+                        }
+                    }
+                }
+            }
+            RouteDecision::RequireApproval { ref action, .. } => {
+                let trace = ComputerUseStepTrace {
+                    step_index: self.step_index,
+                    timestamp_utc: Utc::now().to_rfc3339(),
+                    actor_tier: ActorTier::Fast,
+                    regime: self.router.regime(),
+                    decision: "require_approval".to_string(),
+                    action_name: action.name.clone(),
+                    action_target: action.target.clone(),
+                    risk_tier: action.risk_tier,
+                    before_hash: before_anchor.state_hash.clone(),
+                    after_hash: before_anchor.state_hash,
+                    step_latency_ms: u64::try_from(started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    token_cost: 0,
+                    witness_cycle_id: None,
+                };
+                self.write_trace(&trace);
+                StepOutcome {
+                    decision,
+                    verification: None,
+                    trace,
+                }
+            }
+            RouteDecision::Halted { .. } | RouteDecision::ExecuteSlow { .. } => {
+                let trace = ComputerUseStepTrace {
+                    step_index: self.step_index,
+                    timestamp_utc: Utc::now().to_rfc3339(),
+                    actor_tier: ActorTier::Fast,
+                    regime: self.router.regime(),
+                    decision: "halted".to_string(),
+                    action_name: String::new(),
+                    action_target: String::new(),
+                    risk_tier: ActionRiskTier::Read,
+                    before_hash: before_anchor.state_hash.clone(),
+                    after_hash: before_anchor.state_hash,
+                    step_latency_ms: u64::try_from(started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX),
+                    token_cost: 0,
+                    witness_cycle_id: None,
+                };
+                self.write_trace(&trace);
+                StepOutcome {
+                    decision,
+                    verification: None,
+                    trace,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dual_brain::{DualBrainConfig, FastProposal, SlowPlan};
+    use crate::l0::AttributionTrackerConfig;
+
+    struct NaiveFastActor {
+        target: String,
+        risk: ActionRiskTier,
+    }
+
+    impl FastActor for NaiveFastActor {
+        fn propose(&mut self, _anchor: &ScreenAnchor, _goal: &str) -> FastProposal {
+            FastProposal {
+                action: ComputerAction {
+                    name: "click".to_string(),
+                    target: self.target.clone(),
+                    risk_tier: self.risk,
+                    expected_state_hash: None,
+                    approval_token: None,
+                },
+                confidence: 0.92,
+                rationale: "direct click".to_string(),
+            }
+        }
+    }
+
+    struct ModalSlowPlanner;
+
+    impl SlowPlanner for ModalSlowPlanner {
+        fn plan_recovery(
+            &mut self,
+            anchor: &ScreenAnchor,
+            _goal: &str,
+            _reason: &str,
+            _wall_hits: &[String],
+        ) -> SlowPlan {
+            let target = if anchor.summary.contains("modal_dismiss=#close-modal") {
+                "#close-modal"
+            } else {
+                "#submit"
+            };
+            SlowPlan {
+                action: ComputerAction {
+                    name: "click".to_string(),
+                    target: target.to_string(),
+                    risk_tier: ActionRiskTier::ClickSafe,
+                    expected_state_hash: None,
+                    approval_token: None,
+                },
+                calibration_note: "dismissed blocking modal and resumed".to_string(),
+                verified: true,
+            }
+        }
+    }
+
+    #[test]
+    fn dom_target_fast_path_and_slow_modal_recovery_promote_to_shan_again() {
+        let trace_path =
+            std::env::temp_dir().join(format!("omega_cu_trace_{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&trace_path);
+
+        let mut dom = StructuredDomTarget::new("app.local", "/form");
+        dom.add_clickable("#submit", "/done");
+        dom.set_blocking_modal("#close-modal");
+
+        let router = DualBrainRouter::new(DualBrainConfig {
+            fast_confidence_threshold: 0.75,
+            require_state_change_for_mutating: true,
+            attribution: AttributionTrackerConfig {
+                enter_not_shan_streak: 2,
+                recover_shan_streak: 2,
+                ..AttributionTrackerConfig::default()
+            },
+        });
+
+        let mut runner = DualBrainRunner::new(
+            router,
+            NaiveFastActor {
+                target: "#submit".to_string(),
+                risk: ActionRiskTier::ClickSafe,
+            },
+            ModalSlowPlanner,
+            dom,
+            FileKillSwitch::default(),
+            Some(&trace_path),
+        )
+        .expect("runner");
+
+        // Steps 1 & 2: FastActor clicks blocked #submit twice -> trips NotShan
+        let o1 = runner.step("submit form");
+        assert_eq!(o1.trace.actor_tier, ActorTier::Fast);
+        let o2 = runner.step("submit form");
+        assert_eq!(o2.trace.regime, HealthRegime::NotShan);
+
+        // Step 3: NotShan escalates to SlowPlanner, which dismisses #close-modal (good_streak=1)
+        let o3 = runner.step("submit form");
+        assert_eq!(o3.trace.actor_tier, ActorTier::Slow);
+        assert_eq!(o3.trace.decision, "execute_slow");
+
+        // Step 4: SlowPlanner clicks #submit -> transitions to /done, promotes ShanAgain!
+        let o4 = runner.step("submit form");
+        assert_eq!(o4.trace.regime, HealthRegime::ShanAgain);
+        assert_eq!(o4.trace.witness_cycle_id, Some(1));
+        assert_eq!(runner.target().route(), "/done");
+        assert_eq!(runner.router().witness_history().len(), 1);
+
+        // Verify JSONL trace file has 4 valid lines
+        let lines: Vec<String> = std::fs::read_to_string(&trace_path)
+            .expect("read trace")
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(lines.len(), 4);
+        let last: ComputerUseStepTrace = serde_json::from_str(&lines[3]).expect("parse jsonl");
+        assert_eq!(last.regime, HealthRegime::ShanAgain);
+        assert_eq!(last.witness_cycle_id, Some(1));
+
+        let _ = std::fs::remove_file(&trace_path);
+    }
+
+    #[test]
+    fn file_kill_switch_halts_runner_before_executing_any_action() {
+        let halt_path =
+            std::env::temp_dir().join(format!("omega_cu_halt_{}.flag", std::process::id()));
+        std::fs::write(&halt_path, "emergency_stop_by_operator\n").expect("write halt");
+
+        let dom = StructuredDomTarget::new("app.local", "/home");
+        let mut runner = DualBrainRunner::new(
+            DualBrainRouter::default(),
+            NaiveFastActor {
+                target: "#go".to_string(),
+                risk: ActionRiskTier::ClickSafe,
+            },
+            ModalSlowPlanner,
+            dom,
+            FileKillSwitch::new(Some(halt_path.clone())),
+            None,
+        )
+        .expect("runner");
+
+        let out = runner.step("click go");
+        assert!(matches!(out.decision, RouteDecision::Halted { .. }));
+        assert_eq!(runner.target().action_count(), 0);
+        assert_eq!(out.trace.decision, "halted");
+
+        let _ = std::fs::remove_file(&halt_path);
+    }
+
+    #[test]
+    fn destructive_action_never_reaches_target_without_approval_token() {
+        let dom = StructuredDomTarget::new("app.local", "/settings");
+        let mut runner = DualBrainRunner::new(
+            DualBrainRouter::default(),
+            NaiveFastActor {
+                target: "#delete-account".to_string(),
+                risk: ActionRiskTier::Destructive,
+            },
+            ModalSlowPlanner,
+            dom,
+            FileKillSwitch::default(),
+            None,
+        )
+        .expect("runner");
+
+        let out = runner.step("delete account");
+        assert!(matches!(
+            out.decision,
+            RouteDecision::RequireApproval { .. }
+        ));
+        assert_eq!(runner.target().action_count(), 0);
+        assert_eq!(out.trace.decision, "require_approval");
+    }
+
+    #[test]
+    fn allowlisted_cli_target_runs_safe_command_and_blocks_unlisted_binary() {
+        let mut cli = AllowlistedCliTarget::new(vec!["echo".to_string()], std::env::temp_dir());
+        let safe = ComputerAction {
+            name: "cli".to_string(),
+            target: "echo omega_ok".to_string(),
+            risk_tier: ActionRiskTier::Read,
+            expected_state_hash: None,
+            approval_token: None,
+        };
+        let ver = cli.execute(&safe).expect("echo allowed");
+        assert!(ver.matched_expected);
+        assert!(ver.state_changed);
+
+        let unlisted = ComputerAction {
+            name: "cli".to_string(),
+            target: "rm -rf /tmp/never".to_string(),
+            risk_tier: ActionRiskTier::Destructive,
+            expected_state_hash: None,
+            approval_token: None,
+        };
+        assert!(cli.execute(&unlisted).is_err());
+
+        let metachar = ComputerAction {
+            name: "cli".to_string(),
+            target: "echo hi; uname".to_string(),
+            risk_tier: ActionRiskTier::Read,
+            expected_state_hash: None,
+            approval_token: None,
+        };
+        assert!(cli.execute(&metachar).is_err());
+    }
+}

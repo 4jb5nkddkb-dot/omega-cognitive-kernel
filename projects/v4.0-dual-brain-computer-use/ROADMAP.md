@@ -28,13 +28,13 @@
 
 目标：在不接管真实桌面鼠标的前提下，先在内核中把“双脑路由 + 升降级状态机 + 风险门控 + 见证闭环”跑成确定性协议，并以终端 + 浏览器 DOM 作为第一个可控靶场。
 
-- [ ] **Phase 1 — `DualBrainRouter` 核心 Trait 与桌面四级风险矩阵（分支：`feat/v3.3-dual-brain-protocol`）**
+- [x] **Phase 1 — `DualBrainRouter` 核心 Trait 与桌面四级风险矩阵（分支：`feat/v3.3-dual-brain-protocol`，PR `#419`）**
   - 定义 `FastActor`、`SlowPlanner`、`ScreenAnchor`（页面/窗口状态指纹）、`ComputerAction`（`Read` / `ClickSafe` / `Input` / `Destructive`）与 `ActionVerification`（动作执行前后的状态 diff 校验）
   - 将 `AttributionTracker`（`Shan`/`NotShan`/`ShanAgain`）接入路由决策：`Shan`/`ShanAgain` 默认走 `FastActor`，触发 `wall_hit` 或后置校验连续失败进入 `NotShan` 升级至 `SlowPlanner`
   - 所有 `Destructive` 动作（删除、支付、外发消息、修改系统配置）强制 fail-closed 挂起至 HITL `ApprovalStore`
   - 单元测试覆盖正常直行、噪声不误升级、碰壁升级大模型、越权动作 100% 拦截
 
-- [ ] **Phase 2 — 结构化靶场适配（CLI + 浏览器 CDP/DOM）与急停开关（分支：`feat/v3.3-structured-computer-use`）**
+- [x] **Phase 2 — 结构化靶场适配（CLI + 浏览器 CDP/DOM）与急停开关（分支：`feat/v3.3-structured-computer-use`）**
   - 新增可选 `computer-use` Feature，接入首个受控靶场：结构化终端执行器 + 浏览器 DOM/CDP 操控适配器（优先用语义节点与选择器，零像素盲点）
   - 实现物理级 Kill Switch（监听本地急停文件或中断信号，触发后立即冻结全部动作并落盘审计事件）
   - 全链路写入 `TraceLog`（含 `actor_tier: fast|slow`、`anchor_hash`、`token_cost`、`step_latency_ms`）

@@ -75,6 +75,9 @@ pub mod body;
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod checkpoint;
+/// Structured Computer Use runner, file kill switch, and JSONL trace (`computer-use` feature).
+#[cfg(feature = "computer-use")]
+pub mod computer_use;
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod config;
