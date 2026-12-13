@@ -1,5 +1,7 @@
 use crate::error::{PyResult, PythonBindingError};
-use omega_cognitive_kernel::computer_use::{DualBrainCostModel, FileKillSwitch};
+use omega_cognitive_kernel::computer_use::{
+    DualBrainCostModel, FileAlayaMacroStore, FileKillSwitch,
+};
 use omega_cognitive_kernel::dual_brain::{
     ActionRiskTier, ActionVerification, AlayaMacroStore, ComputerAction, DualBrainConfig,
     DualBrainRouter, FastProposal, RouteDecision, ScreenAnchor, SlowPlan,
@@ -44,6 +46,7 @@ fn regime_name(regime: HealthRegime) -> &'static str {
 struct DualBrainInner {
     router: DualBrainRouter,
     macros: AlayaMacroStore,
+    macro_store_file: Option<FileAlayaMacroStore>,
     kill_switch: FileKillSwitch,
     cost_model: DualBrainCostModel,
     fast_tokens_total: u64,
@@ -77,15 +80,18 @@ impl DualBrainController {
         enter_not_shan_streak = 2,
         recover_shan_streak = 2,
         kill_switch_path = None,
+        macro_store_path = None,
         fast_usd_per_million_tokens = 0.0,
         slow_usd_per_million_tokens = 5.0,
     ))]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         fast_confidence_threshold: f64,
         require_state_change_for_mutating: bool,
         enter_not_shan_streak: u32,
         recover_shan_streak: u32,
         kill_switch_path: Option<String>,
+        macro_store_path: Option<String>,
         fast_usd_per_million_tokens: f64,
         slow_usd_per_million_tokens: f64,
     ) -> PyResult<Self> {
@@ -110,10 +116,19 @@ impl DualBrainController {
             fast_usd_per_million_tokens: fast_usd_per_million_tokens.max(0.0),
             slow_usd_per_million_tokens: slow_usd_per_million_tokens.max(0.0),
         };
+        let (macros, macro_store_file) = match macro_store_path {
+            Some(path) => {
+                let file = FileAlayaMacroStore::new(path);
+                let loaded = file.load().map_err(PythonBindingError::InvalidArgument)?;
+                (loaded, Some(file))
+            }
+            None => (AlayaMacroStore::new(), None),
+        };
         Ok(Self {
             inner: Arc::new(Mutex::new(DualBrainInner {
                 router: DualBrainRouter::new(cfg),
-                macros: AlayaMacroStore::new(),
+                macros,
+                macro_store_file,
                 kill_switch,
                 cost_model,
                 fast_tokens_total: 0,
@@ -304,6 +319,9 @@ impl DualBrainController {
                         vec![action.clone()],
                     ) {
                         distilled_macro_id = Some(m.macro_id);
+                        if let Some(ref f) = guard.macro_store_file {
+                            let _ = f.save(&guard.macros);
+                        }
                     }
                 }
             }
@@ -347,6 +365,9 @@ impl DualBrainController {
                     if record_hit {
                         guard.macros.record_hit(domain, state_hash, goal);
                         guard.macro_replays_total = guard.macro_replays_total.saturating_add(1);
+                        if let Some(ref f) = guard.macro_store_file {
+                            let _ = f.save(&guard.macros);
+                        }
                     }
                     Some(serde_json::to_value(m).map_err(PythonBindingError::Serde)?)
                 } else {
@@ -369,9 +390,51 @@ impl DualBrainController {
     ) -> PyResult<bool> {
         let revoked = {
             let mut guard = self.lock_inner()?;
-            guard.macros.revoke(domain, trigger_state_hash, goal)
+            let r = guard.macros.revoke(domain, trigger_state_hash, goal);
+            if r {
+                if let Some(ref f) = guard.macro_store_file {
+                    let _ = f.save(&guard.macros);
+                }
+            }
+            r
         };
         Ok(revoked)
+    }
+
+    /// Atomically saves the current Alaya macro store to `path`.
+    pub fn save_macros(&self, path: &str) -> PyResult<()> {
+        let guard = self.lock_inner()?;
+        FileAlayaMacroStore::new(path)
+            .save(&guard.macros)
+            .map_err(PythonBindingError::InvalidArgument)
+    }
+
+    /// Loads and fail-closed validates an Alaya macro store from `path`, returning active macro count.
+    pub fn load_macros(&self, path: &str) -> PyResult<usize> {
+        let loaded = FileAlayaMacroStore::new(path)
+            .load()
+            .map_err(PythonBindingError::InvalidArgument)?;
+        let count = {
+            let mut guard = self.lock_inner()?;
+            guard.macros = loaded;
+            guard.macros.active_len()
+        };
+        Ok(count)
+    }
+
+    /// Prunes all revoked or expired macros at `now_epoch_secs`, returning the number pruned.
+    pub fn prune_expired_macros(&self, now_epoch_secs: u64) -> PyResult<usize> {
+        let pruned = {
+            let mut guard = self.lock_inner()?;
+            let n = guard.macros.prune_expired(now_epoch_secs);
+            if n > 0 {
+                if let Some(ref f) = guard.macro_store_file {
+                    let _ = f.save(&guard.macros);
+                }
+            }
+            n
+        };
+        Ok(pruned)
     }
 
     /// Engages the fail-closed emergency kill switch immediately.

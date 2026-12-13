@@ -1067,3 +1067,107 @@ def test_runtime_controller_expands_tilde_state_dir(monkeypatch, tmp_path):
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
     ctrl = ok.RuntimeController("~/.omega-runtime")
     assert ctrl.state_dir == str(tmp_path / ".omega-runtime")
+
+
+def test_dual_brain_controller_full_lifecycle_persistence_and_safety(tmp_path):
+    macro_file = tmp_path / "alaya_macros.json"
+    ks_file = tmp_path / "kill.switch"
+
+    ctrl = ok.DualBrainController(
+        fast_confidence_threshold=0.75,
+        enter_not_shan_streak=1,
+        recover_shan_streak=1,
+        kill_switch_path=str(ks_file),
+        macro_store_path=str(macro_file),
+        fast_usd_per_million_tokens=0.0,
+        slow_usd_per_million_tokens=5.0,
+    )
+
+    # 1. Destructive action without approval token is blocked fail-closed.
+    blocked = ctrl.route_fast(
+        "billing.internal",
+        "h-bill",
+        "click",
+        "#wire-now",
+        "destructive",
+        0.99,
+    )
+    assert blocked["decision"] == "require_approval"
+
+    # 2. Fast step fails post-action verification -> enters NotShan.
+    fast_ok = ctrl.route_fast(
+        "portal.internal",
+        "h-modal",
+        "click",
+        "#export",
+        "click_safe",
+        0.92,
+        fast_tokens=180,
+    )
+    assert fast_ok["decision"] == "execute_fast"
+    v_fail = ctrl.record_verification(
+        "portal.internal",
+        "export report",
+        "click",
+        "#export",
+        "click_safe",
+        "h-modal",
+        "h-modal",
+        False,
+        False,
+        0.80,
+    )
+    assert v_fail["regime"] == "not_shan"
+
+    # 3. SlowPlanner recovers -> ShanAgain + auto-distills macro to disk.
+    slow_dec = ctrl.apply_slow_plan(
+        "click",
+        "#dismiss-modal",
+        "click_safe",
+        "dismiss blocking modal",
+        slow_tokens=1450,
+    )
+    assert slow_dec["decision"] == "execute_slow"
+    v_rec = ctrl.record_verification(
+        "portal.internal",
+        "export report",
+        "click",
+        "#dismiss-modal",
+        "click_safe",
+        "h-modal",
+        "h-clear",
+        True,
+        True,
+        0.05,
+    )
+    assert v_rec["regime"] == "shan_again"
+    assert v_rec["distilled_macro_id"] is not None
+    assert v_rec["active_macros"] == 1
+    assert macro_file.exists()
+
+    # 4. Cross-restart persistence: fresh controller reloads macro & replays with 0 slow calls.
+    ctrl2 = ok.DualBrainController(macro_store_path=str(macro_file))
+    macro = ctrl2.lookup_macro("portal.internal", "h-modal", "export report", record_hit=True)
+    assert macro is not None
+    assert macro["steps"][0]["target"] == "#dismiss-modal"
+    stats2 = ctrl2.stats()
+    assert stats2["active_macros"] == 1
+    assert stats2["macro_replays_total"] == 1
+    assert stats2["slow_escalations"] == 0
+
+    # 5. Prometheus metrics export works and includes cost + active macros.
+    prom = ctrl.prometheus_metrics()
+    assert "omega_dual_brain_fast_steps_total" in prom
+    assert "omega_dual_brain_estimated_cost_usd" in prom
+
+    # 6. Tampered disk file with destructive step is rejected fail-closed.
+    tampered = macro_file.read_text(encoding="utf-8").replace('"click_safe"', '"destructive"')
+    macro_file.write_text(tampered, encoding="utf-8")
+    with pytest.raises(ValueError, match="destructive"):
+        ok.DualBrainController(macro_store_path=str(macro_file))
+
+    # 7. File-backed kill switch halts routing immediately.
+    ks_file.write_text("operator emergency stop\n", encoding="utf-8")
+    assert ctrl.is_halted() is True
+    halted = ctrl.route_fast("portal.internal", "h-clear", "click", "#export", "click_safe", 0.99)
+    assert halted["decision"] == "halted"
