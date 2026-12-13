@@ -8,6 +8,7 @@ use crate::adaptive::types::{
     RecoveryRecommendation,
 };
 use crate::error::{OmegaError, Result};
+use crate::l0::WitnessReceipt;
 use crate::persist::{KernelSnapshot, StateStore, CURRENT_SCHEMA_VERSION};
 
 /// Durable Phase 1 Adaptive Kernel Protocol v1 session backed by a [`StateStore`].
@@ -234,6 +235,27 @@ impl DurableAdaptiveSession {
     /// Returns the currently configured per-parameter safety bounds.
     pub fn parameter_bounds(&self) -> &BTreeMap<String, ParameterBound> {
         self.machine.parameter_bounds()
+    }
+
+    /// Durably records a verified `ShanAgain` [`WitnessReceipt`] and anchors `anchored_params`.
+    pub fn record_witness(
+        &mut self,
+        receipt: WitnessReceipt,
+        anchored_params: BTreeMap<String, f64>,
+    ) -> core::result::Result<(), AdaptiveSessionError> {
+        let mut next = self.machine.clone();
+        next.record_witness(receipt, anchored_params)?;
+        self.commit_machine(next)
+    }
+
+    /// Returns the latest verified `ShanAgain` anchor parameters, if any.
+    pub fn witness_anchor_params(&self) -> Option<&BTreeMap<String, f64>> {
+        self.machine.witness_anchor_params()
+    }
+
+    /// Returns the append-only slice of persisted [`WitnessReceipt`]s.
+    pub fn witness_history(&self) -> &[WitnessReceipt] {
+        self.machine.witness_history()
     }
 
     /// Renders Adaptive Kernel Protocol v1 operational metrics in Prometheus text exposition format.

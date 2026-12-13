@@ -1,5 +1,7 @@
+use crate::l0::WitnessReceipt;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt;
 use serde::{Deserialize, Serialize};
 
@@ -400,4 +402,10 @@ pub struct AdaptivePersistedState {
     /// Optional per-parameter safety bounds enforced on proposals.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parameter_bounds: BTreeMap<String, ParameterBound>,
+    /// Latest verified `ShanAgain` post-calibration anchor parameters (Alaya seed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness_anchor_params: Option<BTreeMap<String, f64>>,
+    /// Append-only history of verified `ShanAgain` witness receipts (Akashic trail).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub witness_history: Vec<WitnessReceipt>,
 }
