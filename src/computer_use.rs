@@ -6,7 +6,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -15,9 +15,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::dual_brain::{
     ActionRiskTier, ActionVerification, ActorTier, ComputerAction, DualBrainRouter, FastActor,
-    RouteDecision, ScreenAnchor, SlowPlanner,
+    FastProposal, RouteDecision, ScreenAnchor, SlowPlan, SlowPlanner,
 };
 use crate::l0::HealthRegime;
+use crate::runtime::{ChatMessage, ModelProvider, ModelRequest};
 
 /// Computes a deterministic 64-bit FNV-1a hex fingerprint for structured anchor states.
 pub fn fingerprint_hex(bytes: &[u8]) -> String {
@@ -323,6 +324,261 @@ pub struct StepOutcome {
     pub trace: ComputerUseStepTrace,
 }
 
+/// Token pricing model used to estimate dual-brain operating cost in USD.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DualBrainCostModel {
+    /// USD cost per 1,000,000 tokens for the local/fast actor (defaults to `0.0` for local Ollama).
+    pub fast_usd_per_million_tokens: f64,
+    /// USD cost per 1,000,000 tokens for the cloud/slow planner.
+    pub slow_usd_per_million_tokens: f64,
+}
+
+impl Default for DualBrainCostModel {
+    fn default() -> Self {
+        Self {
+            fast_usd_per_million_tokens: 0.0,
+            slow_usd_per_million_tokens: 5.0,
+        }
+    }
+}
+
+impl DualBrainCostModel {
+    /// Computes estimated USD cost from accumulated fast and slow token counts.
+    pub fn estimate_usd(&self, fast_tokens: u64, slow_tokens: u64) -> f64 {
+        let fast_usd = (fast_tokens as f64 / 1_000_000.0) * self.fast_usd_per_million_tokens;
+        let slow_usd = (slow_tokens as f64 / 1_000_000.0) * self.slow_usd_per_million_tokens;
+        fast_usd + slow_usd
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct FastActorJsonPayload {
+    name: String,
+    target: String,
+    #[serde(default = "default_click_safe")]
+    risk_tier: ActionRiskTier,
+    confidence: f64,
+    #[serde(default)]
+    rationale: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SlowPlannerJsonPayload {
+    name: String,
+    target: String,
+    #[serde(default = "default_click_safe")]
+    risk_tier: ActionRiskTier,
+    #[serde(default)]
+    calibration_note: String,
+    #[serde(default)]
+    verified: bool,
+}
+
+const fn default_click_safe() -> ActionRiskTier {
+    ActionRiskTier::ClickSafe
+}
+
+/// [`FastActor`] adapter backed by any [`ModelProvider`] (e.g. local Ollama / llama.cpp via
+/// [`crate::runtime::OpenAiCompatibleProvider`]).
+///
+/// Fails closed on provider errors or malformed JSON by emitting `confidence = 0.0`,
+/// forcing [`DualBrainRouter`] to escalate cleanly to [`SlowPlanner`].
+pub struct ProviderFastActor<P: ModelProvider> {
+    provider: P,
+    model_override: Option<String>,
+    total_tokens: Arc<AtomicU64>,
+    last_tokens: Arc<AtomicU64>,
+}
+
+impl<P: ModelProvider> ProviderFastActor<P> {
+    /// Creates a new fast actor backed by `provider`.
+    pub fn new(provider: P, model_override: Option<String>) -> Self {
+        Self {
+            provider,
+            model_override,
+            total_tokens: Arc::new(AtomicU64::new(0)),
+            last_tokens: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Returns total tokens consumed across all fast actor calls.
+    pub fn total_tokens_used(&self) -> u64 {
+        self.total_tokens.load(Ordering::SeqCst)
+    }
+
+    /// Returns tokens consumed by the most recent fast actor call.
+    pub fn last_tokens_used(&self) -> u64 {
+        self.last_tokens.load(Ordering::SeqCst)
+    }
+}
+
+impl<P: ModelProvider> FastActor for ProviderFastActor<P> {
+    fn propose(&mut self, anchor: &ScreenAnchor, goal: &str) -> FastProposal {
+        let prompt = format!(
+            "Return strict JSON {{\"name\",\"target\",\"risk_tier\",\"confidence\",\"rationale\"}}.\n\
+             Domain: {}\nAnchorHash: {}\nSummary: {}\nGoal: {}",
+            anchor.domain, anchor.state_hash, anchor.summary, goal
+        );
+        let req = ModelRequest {
+            model: self.model_override.clone(),
+            messages: vec![ChatMessage::user(prompt)],
+            tools: Vec::new(),
+            temperature: Some(0.0),
+        };
+
+        let resp = match self.provider.complete(&req) {
+            Ok(r) => r,
+            Err(e) => {
+                self.last_tokens.store(0, Ordering::SeqCst);
+                return FastProposal {
+                    action: ComputerAction {
+                        name: "read_dom".to_string(),
+                        target: String::new(),
+                        risk_tier: ActionRiskTier::Read,
+                        expected_state_hash: None,
+                        approval_token: None,
+                    },
+                    confidence: 0.0,
+                    rationale: format!("fast provider error (fail-closed escalate): {e}"),
+                };
+            }
+        };
+
+        self.last_tokens.store(resp.tokens_used, Ordering::SeqCst);
+        self.total_tokens
+            .fetch_add(resp.tokens_used, Ordering::SeqCst);
+
+        let raw = resp.content.unwrap_or_default();
+        match serde_json::from_str::<FastActorJsonPayload>(raw.trim()) {
+            Ok(parsed) => FastProposal {
+                action: ComputerAction {
+                    name: parsed.name,
+                    target: parsed.target,
+                    risk_tier: parsed.risk_tier,
+                    expected_state_hash: None,
+                    approval_token: None,
+                },
+                confidence: parsed.confidence,
+                rationale: parsed.rationale,
+            },
+            Err(_) => FastProposal {
+                action: ComputerAction {
+                    name: "read_dom".to_string(),
+                    target: String::new(),
+                    risk_tier: ActionRiskTier::Read,
+                    expected_state_hash: None,
+                    approval_token: None,
+                },
+                confidence: 0.0,
+                rationale: "malformed fast actor JSON (fail-closed escalate)".to_string(),
+            },
+        }
+    }
+}
+
+/// [`SlowPlanner`] adapter backed by any frontier [`ModelProvider`].
+///
+/// Fails closed on provider errors or malformed JSON by returning a non-mutating `Read`
+/// action with `verified = false` so `ShanAgain` is never forged.
+pub struct ProviderSlowPlanner<P: ModelProvider> {
+    provider: P,
+    model_override: Option<String>,
+    total_tokens: Arc<AtomicU64>,
+    last_tokens: Arc<AtomicU64>,
+}
+
+impl<P: ModelProvider> ProviderSlowPlanner<P> {
+    /// Creates a new slow planner backed by `provider`.
+    pub fn new(provider: P, model_override: Option<String>) -> Self {
+        Self {
+            provider,
+            model_override,
+            total_tokens: Arc::new(AtomicU64::new(0)),
+            last_tokens: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Returns total tokens consumed across all slow planner calls.
+    pub fn total_tokens_used(&self) -> u64 {
+        self.total_tokens.load(Ordering::SeqCst)
+    }
+
+    /// Returns tokens consumed by the most recent slow planner call.
+    pub fn last_tokens_used(&self) -> u64 {
+        self.last_tokens.load(Ordering::SeqCst)
+    }
+}
+
+impl<P: ModelProvider> SlowPlanner for ProviderSlowPlanner<P> {
+    fn plan_recovery(
+        &mut self,
+        anchor: &ScreenAnchor,
+        goal: &str,
+        reason: &str,
+        wall_hits: &[String],
+    ) -> SlowPlan {
+        let prompt = format!(
+            "Return strict JSON {{\"name\",\"target\",\"risk_tier\",\"calibration_note\",\"verified\"}}.\n\
+             Domain: {}\nAnchorHash: {}\nSummary: {}\nGoal: {}\nEscalationReason: {}\nWallHits: {:?}",
+            anchor.domain, anchor.state_hash, anchor.summary, goal, reason, wall_hits
+        );
+        let req = ModelRequest {
+            model: self.model_override.clone(),
+            messages: vec![ChatMessage::user(prompt)],
+            tools: Vec::new(),
+            temperature: Some(0.0),
+        };
+
+        let resp = match self.provider.complete(&req) {
+            Ok(r) => r,
+            Err(e) => {
+                self.last_tokens.store(0, Ordering::SeqCst);
+                return SlowPlan {
+                    action: ComputerAction {
+                        name: "read_dom".to_string(),
+                        target: String::new(),
+                        risk_tier: ActionRiskTier::Read,
+                        expected_state_hash: None,
+                        approval_token: None,
+                    },
+                    calibration_note: format!("slow provider error: {e}"),
+                    verified: false,
+                };
+            }
+        };
+
+        self.last_tokens.store(resp.tokens_used, Ordering::SeqCst);
+        self.total_tokens
+            .fetch_add(resp.tokens_used, Ordering::SeqCst);
+
+        let raw = resp.content.unwrap_or_default();
+        match serde_json::from_str::<SlowPlannerJsonPayload>(raw.trim()) {
+            Ok(parsed) => SlowPlan {
+                action: ComputerAction {
+                    name: parsed.name,
+                    target: parsed.target,
+                    risk_tier: parsed.risk_tier,
+                    expected_state_hash: None,
+                    approval_token: None,
+                },
+                calibration_note: parsed.calibration_note,
+                verified: parsed.verified,
+            },
+            Err(_) => SlowPlan {
+                action: ComputerAction {
+                    name: "read_dom".to_string(),
+                    target: String::new(),
+                    risk_tier: ActionRiskTier::Read,
+                    expected_state_hash: None,
+                    approval_token: None,
+                },
+                calibration_note: "malformed slow planner JSON".to_string(),
+                verified: false,
+            },
+        }
+    }
+}
+
 /// End-to-end dual-brain runner tying [`DualBrainRouter`], [`FileKillSwitch`],
 /// [`StructuredTarget`], and append-only JSONL tracing together.
 pub struct DualBrainRunner<F, S, T> {
@@ -333,6 +589,8 @@ pub struct DualBrainRunner<F, S, T> {
     kill_switch: FileKillSwitch,
     trace_file: Option<File>,
     step_index: u64,
+    shan_again_fast_steps: u64,
+    cost_model: DualBrainCostModel,
 }
 
 impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T> {
@@ -362,6 +620,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
             kill_switch,
             trace_file,
             step_index: 0,
+            shan_again_fast_steps: 0,
+            cost_model: DualBrainCostModel::default(),
         })
     }
 
@@ -373,6 +633,65 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
     /// Returns a shared reference to the underlying [`StructuredTarget`].
     pub fn target(&self) -> &T {
         &self.target
+    }
+
+    /// Returns a shared reference to the fast actor.
+    pub fn fast_actor(&self) -> &F {
+        &self.fast
+    }
+
+    /// Returns a shared reference to the slow planner.
+    pub fn slow_planner(&self) -> &S {
+        &self.slow
+    }
+
+    /// Configures token pricing used for [`DualBrainRunner::to_prometheus_text`].
+    pub fn with_cost_model(mut self, cost_model: DualBrainCostModel) -> Self {
+        self.cost_model = cost_model;
+        self
+    }
+
+    /// Exports dual-brain operational counters, estimated USD cost, and `ShanAgain` hit ratio
+    /// in Prometheus text exposition format.
+    pub fn to_prometheus_text(&self, fast_tokens: u64, slow_tokens: u64) -> String {
+        let stats = self.router.stats();
+        let estimated_cost = self.cost_model.estimate_usd(fast_tokens, slow_tokens);
+        let hit_ratio = if stats.fast_steps == 0 {
+            0.0
+        } else {
+            self.shan_again_fast_steps as f64 / stats.fast_steps as f64
+        };
+        format!(
+            "# HELP omega_dual_brain_fast_steps_total Total actions executed by the fast actor.
+             # TYPE omega_dual_brain_fast_steps_total counter
+             omega_dual_brain_fast_steps_total {}
+             # HELP omega_dual_brain_slow_escalations_total Total escalations to the slow planner.
+             # TYPE omega_dual_brain_slow_escalations_total counter
+             omega_dual_brain_slow_escalations_total {}
+             # HELP omega_dual_brain_approvals_blocked_total Total destructive actions blocked for HITL approval.
+             # TYPE omega_dual_brain_approvals_blocked_total counter
+             omega_dual_brain_approvals_blocked_total {}
+             # HELP omega_dual_brain_fast_tokens_total Total tokens consumed by the fast actor.
+             # TYPE omega_dual_brain_fast_tokens_total counter
+             omega_dual_brain_fast_tokens_total {}
+             # HELP omega_dual_brain_slow_tokens_total Total tokens consumed by the slow planner.
+             # TYPE omega_dual_brain_slow_tokens_total counter
+             omega_dual_brain_slow_tokens_total {}
+             # HELP omega_dual_brain_estimated_cost_usd Estimated dual-brain USD token cost.
+             # TYPE omega_dual_brain_estimated_cost_usd gauge
+             omega_dual_brain_estimated_cost_usd {:.6}
+             # HELP omega_dual_brain_shan_again_hit_ratio Share of fast steps executed in ShanAgain regime.
+             # TYPE omega_dual_brain_shan_again_hit_ratio gauge
+             omega_dual_brain_shan_again_hit_ratio {:.6}
+",
+            stats.fast_steps,
+            stats.slow_escalations,
+            stats.approvals_blocked,
+            fast_tokens,
+            slow_tokens,
+            estimated_cost,
+            hit_ratio
+        )
     }
 
     fn write_trace(&mut self, trace: &ComputerUseStepTrace) {
@@ -419,7 +738,13 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
         let decision = self.router.route_fast_proposal(&before_anchor, proposal);
 
         match decision {
-            RouteDecision::ExecuteFast { ref action, .. } => {
+            RouteDecision::ExecuteFast {
+                ref action,
+                regime: dispatch_regime,
+            } => {
+                if dispatch_regime == HealthRegime::ShanAgain {
+                    self.shan_again_fast_steps = self.shan_again_fast_steps.saturating_add(1);
+                }
                 let mut witness_cycle_id = None;
                 let (ver_opt, after_hash, dec_label) = match self.target.execute(action) {
                     Ok(ver) => {
@@ -806,5 +1131,171 @@ mod tests {
             approval_token: None,
         };
         assert!(cli.execute(&metachar).is_err());
+    }
+
+    struct ScriptedProvider {
+        name: &'static str,
+        replies: std::sync::Mutex<std::collections::VecDeque<(String, u64)>>,
+    }
+
+    impl ScriptedProvider {
+        fn new(name: &'static str, replies: Vec<(&str, u64)>) -> Self {
+            Self {
+                name,
+                replies: std::sync::Mutex::new(
+                    replies
+                        .into_iter()
+                        .map(|(s, t)| (s.to_string(), t))
+                        .collect(),
+                ),
+            }
+        }
+    }
+
+    impl ModelProvider for ScriptedProvider {
+        fn provider_name(&self) -> &str {
+            self.name
+        }
+
+        fn complete(
+            &self,
+            _request: &ModelRequest,
+        ) -> crate::error::Result<crate::runtime::ModelResponse> {
+            let (content, tokens_used) = self
+                .replies
+                .lock()
+                .expect("lock")
+                .pop_front()
+                .unwrap_or_else(|| ("{}".to_string(), 10));
+            Ok(crate::runtime::ModelResponse {
+                content: Some(content),
+                tool_calls: Vec::new(),
+                tokens_used,
+            })
+        }
+    }
+
+    #[test]
+    fn provider_fast_actor_and_slow_planner_run_full_escalation_and_cost_accounting() {
+        let mut dom = StructuredDomTarget::new("app.local", "/form");
+        dom.add_clickable("#submit", "/done");
+        dom.add_clickable("#next", "/final");
+        dom.set_blocking_modal("#close-modal");
+
+        let fast_provider = ScriptedProvider::new(
+            "ollama-local",
+            vec![
+                (
+                    r##"{"name":"click","target":"#submit","risk_tier":"click_safe","confidence":0.95,"rationale":"submit"}"##,
+                    120,
+                ),
+                (
+                    r##"{"name":"click","target":"#submit","risk_tier":"click_safe","confidence":0.95,"rationale":"retry"}"##,
+                    120,
+                ),
+                (
+                    r##"{"name":"click","target":"#submit","risk_tier":"click_safe","confidence":0.95,"rationale":"blocked"}"##,
+                    100,
+                ),
+                (
+                    r##"{"name":"click","target":"#submit","risk_tier":"click_safe","confidence":0.95,"rationale":"blocked2"}"##,
+                    100,
+                ),
+                (
+                    r##"{"name":"click","target":"#next","risk_tier":"click_safe","confidence":0.96,"rationale":"post-witness"}"##,
+                    90,
+                ),
+            ],
+        );
+        let slow_provider = ScriptedProvider::new(
+            "cloud-frontier",
+            vec![
+                (
+                    r##"{"name":"click","target":"#close-modal","risk_tier":"click_safe","calibration_note":"closed modal","verified":true}"##,
+                    800,
+                ),
+                (
+                    r##"{"name":"click","target":"#submit","risk_tier":"click_safe","calibration_note":"submitted","verified":true}"##,
+                    700,
+                ),
+            ],
+        );
+
+        let router = DualBrainRouter::new(DualBrainConfig {
+            fast_confidence_threshold: 0.75,
+            require_state_change_for_mutating: true,
+            attribution: AttributionTrackerConfig {
+                enter_not_shan_streak: 2,
+                recover_shan_streak: 2,
+                ..AttributionTrackerConfig::default()
+            },
+        });
+
+        let mut runner = DualBrainRunner::new(
+            router,
+            ProviderFastActor::new(fast_provider, Some("qwen2.5:3b".to_string())),
+            ProviderSlowPlanner::new(slow_provider, Some("frontier-v1".to_string())),
+            dom,
+            FileKillSwitch::default(),
+            None,
+        )
+        .expect("runner")
+        .with_cost_model(DualBrainCostModel {
+            fast_usd_per_million_tokens: 0.0,
+            slow_usd_per_million_tokens: 10.0,
+        });
+
+        runner.step("submit form");
+        runner.step("submit form");
+        assert_eq!(runner.router().regime(), HealthRegime::NotShan);
+
+        runner.step("submit form");
+        let o4 = runner.step("submit form");
+        assert_eq!(o4.trace.regime, HealthRegime::ShanAgain);
+
+        let o5 = runner.step("go next");
+        assert_eq!(o5.trace.actor_tier, ActorTier::Fast);
+        assert_eq!(runner.target().route(), "/final");
+
+        let fast_tok = runner.fast_actor().total_tokens_used();
+        let slow_tok = runner.slow_planner().total_tokens_used();
+        assert_eq!(fast_tok, 530);
+        assert_eq!(slow_tok, 1500);
+
+        let prom = runner.to_prometheus_text(fast_tok, slow_tok);
+        assert!(prom.contains("omega_dual_brain_fast_steps_total 3"));
+        assert!(prom.contains("omega_dual_brain_slow_escalations_total 2"));
+        assert!(prom.contains("omega_dual_brain_estimated_cost_usd 0.015000"));
+        assert!(prom.contains("omega_dual_brain_shan_again_hit_ratio 0.333333"));
+    }
+
+    #[test]
+    fn provider_fast_actor_malformed_json_fails_closed_to_slow_escalation() {
+        let mut dom = StructuredDomTarget::new("app.local", "/home");
+        dom.add_clickable("#safe", "/ok");
+
+        let fast_provider = ScriptedProvider::new("ollama-local", vec![("not valid json!", 50)]);
+        let slow_provider = ScriptedProvider::new(
+            "cloud-frontier",
+            vec![(
+                r##"{"name":"click","target":"#safe","risk_tier":"click_safe","calibration_note":"fallback","verified":true}"##,
+                400,
+            )],
+        );
+
+        let mut runner = DualBrainRunner::new(
+            DualBrainRouter::default(),
+            ProviderFastActor::new(fast_provider, None),
+            ProviderSlowPlanner::new(slow_provider, None),
+            dom,
+            FileKillSwitch::default(),
+            None,
+        )
+        .expect("runner");
+
+        let out = runner.step("go ok");
+        assert_eq!(out.trace.actor_tier, ActorTier::Slow);
+        assert_eq!(out.trace.decision, "execute_slow");
+        assert_eq!(runner.target().route(), "/ok");
     }
 }
