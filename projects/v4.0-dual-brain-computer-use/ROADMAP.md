@@ -53,11 +53,11 @@
   - 在 `ScopedAdaptiveGuard` 下按任务域隔离路由参数（小模型置信度门槛、最大连续试错步数、升级冷却时间）
   - 扩展 Prometheus 与 `omega-kernel top` 指标：分拆展示 `fast_steps_total`、`slow_escalations_total`、`estimated_cost_usd`、`shan_again_hit_ratio`
 
-- [ ] **Phase 2 — Ubuntu 桌面语义树 + 局部视觉兜底适配器（分支：`feat/v3.4-ubuntu-desktop-adapter`）**
+- [x] **Phase 2 — Ubuntu 桌面语义树 + 局部视觉兜底适配器（PR `#423`）**
   - 优先通过 Ubuntu AT-SPI 无障碍语义树读取窗口与控件结构；语义树缺失时降级到窗口级局部截图（禁止无边界全屏盲扫）
   - 动作执行后强制采集 `ScreenAnchor` 变化，连续无变化自动归因为 `Model` 偏航并触发 `NotShan`
 
-- [ ] **Phase 3 — 公开可复现基准报告（分支：`docs/v3.4-dual-brain-benchmark`）**
+- [x] **Phase 3 — 公开可复现基准报告（PR `#423`，`reports/dual-brain-computer-use-benchmark.md`）**
   - 设计 10 个固定电脑操控基准任务（文档整理、表单填写、GitHub PR 巡检、本地文件归类等），在相同硬件下实测对比 **纯大模型基线** vs **Omega 双脑协同**
   - 发布基准报告 `reports/dual-brain-computer-use-benchmark.md`（真实记录 Token 成本、平均步延迟、任务完成率与安全拦截率，不美化数据）
 
@@ -73,7 +73,7 @@
   - 每次 `NotShan → ShanAgain` 闭环完成后，提取经验证的 `(ScreenAnchor 特征, 成功动作序列, 边界约束)` 蒸馏为受限 `AnchoredMacro`（仅存结构化动作与校验条件，不存任意可执行代码）
   - 后续任务命中相同 `ScreenAnchor` 且处于 `ShanAgain` 态时，`FastActor` 直接按已验证宏执行；一旦后置校验偏离立即退回 `NotShan` 吊销陈旧种子
 
-- [ ] **Phase 2 — Python 控制面、端到端安全审计与 `v4.0.0` 三端发布（分支：`chore/v4.0-release-prep`）**
+- [x] **Phase 2 — Python 控制面与端到端安全审计（`DualBrainController` + `.pyi` + `SECURITY_BOUNDARIES.md` Section 5）**（待执行 `v4.0.0` 三端发版）
   - 在 `bindings/python` 暴露 `DualBrainController` 与基准指标接口，同步更新 `.pyi` 存根
   - 完成 `SECURITY_BOUNDARIES.md` Computer Use 专项红线审计与跨重启冒烟测试
   - 推进 GitHub Releases、crates.io、PyPI 三端正式发版

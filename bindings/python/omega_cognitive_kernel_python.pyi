@@ -660,3 +660,76 @@ class RuntimeController:
         actor: str = "python-sdk",
         note: str | None = None,
     ) -> dict[str, Any]: ...
+
+
+class DualBrainController:
+    """Dual-Brain Computer Use router, Alaya macro store, kill switch, and Prometheus metrics."""
+
+    def __init__(
+        self,
+        fast_confidence_threshold: float = 0.75,
+        require_state_change_for_mutating: bool = True,
+        enter_not_shan_streak: int = 2,
+        recover_shan_streak: int = 2,
+        kill_switch_path: str | None = None,
+        fast_usd_per_million_tokens: float = 0.0,
+        slow_usd_per_million_tokens: float = 5.0,
+    ) -> None: ...
+    def route_fast(
+        self,
+        domain: str,
+        state_hash: str,
+        action_name: str,
+        target: str,
+        risk_tier: str,
+        confidence: float,
+        summary: str = "",
+        rationale: str = "",
+        expected_state_hash: str | None = None,
+        approval_token: str | None = None,
+        fast_tokens: int = 0,
+    ) -> dict[str, Any]: ...
+    def apply_slow_plan(
+        self,
+        action_name: str,
+        target: str,
+        risk_tier: str,
+        calibration_note: str,
+        verified: bool = True,
+        expected_state_hash: str | None = None,
+        approval_token: str | None = None,
+        slow_tokens: int = 0,
+    ) -> dict[str, Any]: ...
+    def record_verification(
+        self,
+        domain: str,
+        goal: str,
+        action_name: str,
+        target: str,
+        risk_tier: str,
+        before_hash: str,
+        after_hash: str,
+        state_changed: bool,
+        matched_expected: bool,
+        error: float,
+        sensor_confidence: float = 0.98,
+        auto_distill_macro: bool = True,
+    ) -> dict[str, Any]: ...
+    def lookup_macro(
+        self,
+        domain: str,
+        state_hash: str,
+        goal: str,
+        record_hit: bool = False,
+    ) -> dict[str, Any] | None: ...
+    def revoke_macro(
+        self,
+        domain: str,
+        trigger_state_hash: str,
+        goal: str,
+    ) -> bool: ...
+    def engage_kill_switch(self, reason: str) -> None: ...
+    def clear_kill_switch(self) -> None: ...
+    def is_halted(self) -> bool: ...
+    def stats(self) -> dict[str, Any]: ...
+    def prometheus_metrics(self) -> str: ...
