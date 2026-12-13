@@ -780,7 +780,35 @@ impl AttributionTracker {
         json_value_to_py(py, &value)
     }
 
-    /// Returns the active regime (`"shan"` or `"not_shan"`).
+    /// Sets the external anchor hash attached to emitted witness receipts.
+    pub fn set_anchor_hash(&self, anchor_hash: &str) -> PyResult<()> {
+        self.inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("attribution tracker lock poisoned"))?
+            .set_anchor_hash(anchor_hash);
+        Ok(())
+    }
+
+    /// Records a boundary/guard wall hit for the active episode.
+    pub fn record_wall_hit(&self, wall: &str) -> PyResult<()> {
+        self.inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("attribution tracker lock poisoned"))?
+            .record_wall_hit(wall);
+        Ok(())
+    }
+
+    /// Marks the active `not_shan` episode as calibrated and verified.
+    #[pyo3(signature = (note, verified=true))]
+    pub fn mark_calibrated(&self, note: &str, verified: bool) -> PyResult<()> {
+        self.inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("attribution tracker lock poisoned"))?
+            .mark_calibrated(note, verified);
+        Ok(())
+    }
+
+    /// Returns the active regime (`"shan"`, `"not_shan"`, or `"shan_again"`).
     pub fn regime(&self) -> PyResult<&'static str> {
         let r = self
             .inner
@@ -790,7 +818,26 @@ impl AttributionTracker {
         Ok(match r {
             HealthRegime::Shan => "shan",
             HealthRegime::NotShan => "not_shan",
+            HealthRegime::ShanAgain => "shan_again",
         })
+    }
+
+    /// Returns `true` when operating in a steady regime (`"shan"` or `"shan_again"`).
+    pub fn is_steady(&self) -> PyResult<bool> {
+        Ok(self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("attribution tracker lock poisoned"))?
+            .is_steady())
+    }
+
+    /// Returns the total completed `not_shan` -> `shan_again` witness cycles.
+    pub fn witness_cycles(&self) -> PyResult<u32> {
+        Ok(self
+            .inner
+            .lock()
+            .map_err(|_| PyRuntimeError::new_err("attribution tracker lock poisoned"))?
+            .witness_cycles())
     }
 
     /// Returns the current consecutive healthy step streak.

@@ -31,7 +31,7 @@ pub use executor::{AsyncExecutor, AsyncExecutorAdapter, AsyncLoggingExecutor};
 
 pub use attribution::{
     AttributionSnapshot, AttributionTracker, AttributionTrackerConfig, ErrorAttribution,
-    HealthRegime,
+    HealthRegime, WitnessReceipt,
 };
 pub use gate::{L0GateConfig, L0GateDecision};
 pub use hybrid_predictor::{HybridWorldModel, HybridWorldPredictor, TinyAttentionPredictor};
