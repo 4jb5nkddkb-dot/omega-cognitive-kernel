@@ -48,7 +48,7 @@
 
 目标：接入真实本地开源小模型与云端大模型，在 Ubuntu 桌面 + 浏览器上跑出可复现的成本、延迟与成功率对照基准。
 
-- [ ] **Phase 1 — 本地轻量小模型适配与双槽位观测（分支：`feat/v3.4-local-fast-actor`）**
+- [x] **Phase 1 — 本地轻量小模型适配与双槽位观测（分支：`feat/v3.4-local-fast-actor`）**
   - 支持将本地 Ollama / llama.cpp（如 2B–7B 级 Tool-Use / 轻量 VLM）绑定为 `FastActor`，云端大模型绑定为 `SlowPlanner`
   - 在 `ScopedAdaptiveGuard` 下按任务域隔离路由参数（小模型置信度门槛、最大连续试错步数、升级冷却时间）
   - 扩展 Prometheus 与 `omega-kernel top` 指标：分拆展示 `fast_steps_total`、`slow_escalations_total`、`estimated_cost_usd`、`shan_again_hit_ratio`
