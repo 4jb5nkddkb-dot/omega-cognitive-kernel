@@ -6,6 +6,8 @@
 //! four-tier desktop risk matrix ([`ActionRiskTier`]), post-action state verification,
 //! and a fail-closed kill switch.
 
+use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
@@ -422,6 +424,131 @@ impl DualBrainRouter {
     }
 }
 
+/// Distilled, structured action macro ("Alaya seed") derived from a verified `ShanAgain` witness.
+///
+/// Stores only declarative [`ComputerAction`] steps (never arbitrary code) and strictly forbids
+/// [`ActionRiskTier::Destructive`] steps so destructive operations can never be auto-replayed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnchoredMacro {
+    /// Stable identifier for this distilled macro.
+    pub macro_id: String,
+    /// Domain of the [`ScreenAnchor`] where this macro triggers.
+    pub domain: String,
+    /// Exact [`ScreenAnchor::state_hash`] that activates this macro.
+    pub trigger_state_hash: String,
+    /// Goal string associated with this macro.
+    pub goal: String,
+    /// Ordered sequence of verified non-destructive [`ComputerAction`] steps.
+    pub steps: Vec<ComputerAction>,
+    /// Akashic [`WitnessReceipt::cycle_id`] that produced this seed.
+    pub witness_cycle_id: u32,
+    /// Number of times this macro has been replayed.
+    pub hit_count: u64,
+    /// Whether this seed has been revoked due to UI drift or verification failure.
+    pub revoked: bool,
+}
+
+/// Evolvable store of distilled [`AnchoredMacro`] seeds (Alaya layer: mutable and revocable).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlayaMacroStore {
+    macros: BTreeMap<(String, String, String), AnchoredMacro>,
+}
+
+impl AlayaMacroStore {
+    /// Creates an empty [`AlayaMacroStore`].
+    pub fn new() -> Self {
+        Self {
+            macros: BTreeMap::new(),
+        }
+    }
+
+    /// Distills a verified `NotShan -> ShanAgain` recovery sequence into an [`AnchoredMacro`].
+    ///
+    /// Fails closed if `receipt.phase != HealthRegime::ShanAgain`, `verified_steps` is empty,
+    /// or any step has [`ActionRiskTier::Destructive`].
+    pub fn distill_from_witness(
+        &mut self,
+        receipt: &WitnessReceipt,
+        domain: &str,
+        trigger_state_hash: &str,
+        goal: &str,
+        verified_steps: Vec<ComputerAction>,
+    ) -> Result<AnchoredMacro, &'static str> {
+        if receipt.phase != HealthRegime::ShanAgain {
+            return Err("cannot distill macro from non-ShanAgain witness receipt");
+        }
+        if verified_steps.is_empty() {
+            return Err("cannot distill empty action sequence");
+        }
+        if verified_steps
+            .iter()
+            .any(|a| a.risk_tier == ActionRiskTier::Destructive)
+        {
+            return Err("destructive actions are forbidden in distilled macros");
+        }
+
+        let key = (
+            domain.to_string(),
+            trigger_state_hash.to_string(),
+            goal.to_string(),
+        );
+        let macro_rec = AnchoredMacro {
+            macro_id: format!("alaya-c{}-{}", receipt.cycle_id, trigger_state_hash),
+            domain: domain.to_string(),
+            trigger_state_hash: trigger_state_hash.to_string(),
+            goal: goal.to_string(),
+            steps: verified_steps,
+            witness_cycle_id: receipt.cycle_id,
+            hit_count: 0,
+            revoked: false,
+        };
+        self.macros.insert(key, macro_rec.clone());
+        Ok(macro_rec)
+    }
+
+    /// Looks up a live (non-revoked) [`AnchoredMacro`] matching `anchor` and `goal`.
+    pub fn lookup(&self, anchor: &ScreenAnchor, goal: &str) -> Option<&AnchoredMacro> {
+        let key = (
+            anchor.domain.clone(),
+            anchor.state_hash.clone(),
+            goal.to_string(),
+        );
+        self.macros.get(&key).filter(|m| !m.revoked)
+    }
+
+    /// Increments the replay hit counter for the macro matching `(domain, trigger_state_hash, goal)`.
+    pub fn record_hit(&mut self, domain: &str, trigger_state_hash: &str, goal: &str) {
+        let key = (
+            domain.to_string(),
+            trigger_state_hash.to_string(),
+            goal.to_string(),
+        );
+        if let Some(m) = self.macros.get_mut(&key) {
+            m.hit_count = m.hit_count.saturating_add(1);
+        }
+    }
+
+    /// Revokes a stale macro after UI drift or post-action verification failure.
+    pub fn revoke(&mut self, domain: &str, trigger_state_hash: &str, goal: &str) -> bool {
+        let key = (
+            domain.to_string(),
+            trigger_state_hash.to_string(),
+            goal.to_string(),
+        );
+        if let Some(m) = self.macros.get_mut(&key) {
+            m.revoked = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns the number of active (non-revoked) macros currently stored.
+    pub fn active_len(&self) -> usize {
+        self.macros.values().filter(|m| !m.revoked).count()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -636,5 +763,37 @@ mod tests {
         let recovered = router.record_verification(&click, &clean);
         assert_eq!(recovered.regime, HealthRegime::Shan);
         assert!(router.witness_history().is_empty());
+    }
+
+    #[test]
+    fn alaya_macro_store_refuses_destructive_or_non_shan_again_distillation() {
+        let mut store = AlayaMacroStore::new();
+        let bad_receipt = WitnessReceipt {
+            cycle_id: 1,
+            anchor_hash: "h2".to_string(),
+            wall_hits: vec![],
+            attributions: vec![],
+            calibration_note: "not ready".to_string(),
+            phase: HealthRegime::NotShan,
+        };
+        assert!(store
+            .distill_from_witness(&bad_receipt, "app", "h1", "g", vec![safe_click("#a")])
+            .is_err());
+
+        let good_receipt = WitnessReceipt {
+            phase: HealthRegime::ShanAgain,
+            ..bad_receipt
+        };
+        let destructive = ComputerAction {
+            name: "rm".to_string(),
+            target: "/tmp/x".to_string(),
+            risk_tier: ActionRiskTier::Destructive,
+            expected_state_hash: None,
+            approval_token: Some("tok-1".to_string()),
+        };
+        assert!(store
+            .distill_from_witness(&good_receipt, "app", "h1", "g", vec![destructive])
+            .is_err());
+        assert_eq!(store.active_len(), 0);
     }
 }

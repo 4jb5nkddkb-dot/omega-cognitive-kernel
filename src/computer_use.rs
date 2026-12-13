@@ -14,8 +14,8 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::dual_brain::{
-    ActionRiskTier, ActionVerification, ActorTier, ComputerAction, DualBrainRouter, FastActor,
-    FastProposal, RouteDecision, ScreenAnchor, SlowPlan, SlowPlanner,
+    ActionRiskTier, ActionVerification, ActorTier, AlayaMacroStore, AnchoredMacro, ComputerAction,
+    DualBrainRouter, FastActor, FastProposal, RouteDecision, ScreenAnchor, SlowPlan, SlowPlanner,
 };
 use crate::l0::HealthRegime;
 use crate::runtime::{ChatMessage, ModelProvider, ModelRequest};
@@ -591,6 +591,10 @@ pub struct DualBrainRunner<F, S, T> {
     step_index: u64,
     shan_again_fast_steps: u64,
     cost_model: DualBrainCostModel,
+    macro_store: AlayaMacroStore,
+    macro_hits: u64,
+    active_macro_queue: Option<(String, String, String, Vec<ComputerAction>)>,
+    pending_recovery: Option<(String, String, String, Vec<ComputerAction>)>,
 }
 
 impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T> {
@@ -622,6 +626,10 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
             step_index: 0,
             shan_again_fast_steps: 0,
             cost_model: DualBrainCostModel::default(),
+            macro_store: AlayaMacroStore::new(),
+            macro_hits: 0,
+            active_macro_queue: None,
+            pending_recovery: None,
         })
     }
 
@@ -649,6 +657,22 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
     pub fn with_cost_model(mut self, cost_model: DualBrainCostModel) -> Self {
         self.cost_model = cost_model;
         self
+    }
+
+    /// Supplies an existing [`AlayaMacroStore`] (e.g. carried across runs or loaded from disk).
+    pub fn with_macro_store(mut self, store: AlayaMacroStore) -> Self {
+        self.macro_store = store;
+        self
+    }
+
+    /// Returns a shared reference to the distilled [`AlayaMacroStore`].
+    pub fn macro_store(&self) -> &AlayaMacroStore {
+        &self.macro_store
+    }
+
+    /// Returns total macro replay steps executed without calling [`SlowPlanner`].
+    pub fn macro_hits(&self) -> u64 {
+        self.macro_hits
     }
 
     /// Exports dual-brain operational counters, estimated USD cost, and `ShanAgain` hit ratio
@@ -734,6 +758,97 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
             };
         }
 
+        // Alaya macro fast-path: replay distilled non-destructive steps with zero SlowPlanner calls.
+        let mut macro_meta: Option<(String, String, String)> = None;
+        let macro_step = if let Some((dom, trig, g, mut steps)) = self.active_macro_queue.take() {
+            if !steps.is_empty() && g == goal {
+                let next_action = steps.remove(0);
+                if !steps.is_empty() {
+                    self.active_macro_queue = Some((dom.clone(), trig.clone(), g.clone(), steps));
+                }
+                macro_meta = Some((dom, trig, g));
+                Some(next_action)
+            } else {
+                None
+            }
+        } else if let Some(m) = self.macro_store.lookup(&before_anchor, goal).cloned() {
+            let AnchoredMacro {
+                domain,
+                trigger_state_hash,
+                goal: m_goal,
+                mut steps,
+                ..
+            } = m;
+            if !steps.is_empty() {
+                let first = steps.remove(0);
+                if !steps.is_empty() {
+                    self.active_macro_queue = Some((
+                        domain.clone(),
+                        trigger_state_hash.clone(),
+                        m_goal.clone(),
+                        steps,
+                    ));
+                }
+                macro_meta = Some((domain, trigger_state_hash, m_goal));
+                Some(first)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(action) = macro_step {
+            let (dom, trig, g) = macro_meta.expect("macro_meta");
+            self.macro_store.record_hit(&dom, &trig, &g);
+            self.macro_hits = self.macro_hits.saturating_add(1);
+            let mut witness_cycle_id = None;
+            let (ver_opt, after_hash, dec_label) = match self.target.execute(&action) {
+                Ok(ver) => {
+                    if !ver.matched_expected {
+                        // UI drifted: immediately revoke stale seed and clear queued macro steps!
+                        self.macro_store.revoke(&dom, &trig, &g);
+                        self.active_macro_queue = None;
+                    }
+                    let snap = self.router.record_verification(&action, &ver);
+                    if let Some(ref rec) = snap.witness_receipt {
+                        witness_cycle_id = Some(rec.cycle_id);
+                    }
+                    let ah = ver.after_hash.clone();
+                    (Some(ver), ah, "execute_alaya_macro".to_string())
+                }
+                Err(_) => {
+                    self.macro_store.revoke(&dom, &trig, &g);
+                    self.active_macro_queue = None;
+                    (None, before_anchor.state_hash.clone(), "error".to_string())
+                }
+            };
+            let trace = ComputerUseStepTrace {
+                step_index: self.step_index,
+                timestamp_utc: Utc::now().to_rfc3339(),
+                actor_tier: ActorTier::Fast,
+                regime: self.router.regime(),
+                decision: dec_label,
+                action_name: action.name.clone(),
+                action_target: action.target.clone(),
+                risk_tier: action.risk_tier,
+                before_hash: before_anchor.state_hash,
+                after_hash,
+                step_latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                token_cost: 0,
+                witness_cycle_id,
+            };
+            self.write_trace(&trace);
+            return StepOutcome {
+                decision: RouteDecision::ExecuteFast {
+                    action,
+                    regime: self.router.regime(),
+                },
+                verification: ver_opt,
+                trace,
+            };
+        }
+
         let proposal = self.fast.propose(&before_anchor, goal);
         let decision = self.router.route_fast_proposal(&before_anchor, proposal);
 
@@ -792,9 +907,27 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                         let mut witness_cycle_id = None;
                         let (ver_opt, after_hash, dec_label) = match self.target.execute(action) {
                             Ok(ver) => {
+                                if ver.matched_expected {
+                                    let entry = self.pending_recovery.get_or_insert_with(|| {
+                                        (
+                                            before_anchor.domain.clone(),
+                                            before_anchor.state_hash.clone(),
+                                            goal.to_string(),
+                                            Vec::new(),
+                                        )
+                                    });
+                                    entry.3.push(action.clone());
+                                }
                                 let snap = self.router.record_verification(action, &ver);
                                 if let Some(ref rec) = snap.witness_receipt {
                                     witness_cycle_id = Some(rec.cycle_id);
+                                    if let Some((dom, trig, g, steps)) =
+                                        self.pending_recovery.take()
+                                    {
+                                        let _ = self
+                                            .macro_store
+                                            .distill_from_witness(rec, &dom, &trig, &g, steps);
+                                    }
                                 }
                                 let ah = ver.after_hash.clone();
                                 (Some(ver), ah, "execute_slow".to_string())
@@ -1297,5 +1430,127 @@ mod tests {
         assert_eq!(out.trace.actor_tier, ActorTier::Slow);
         assert_eq!(out.trace.decision, "execute_slow");
         assert_eq!(runner.target().route(), "/ok");
+    }
+
+    #[test]
+    fn alaya_macro_distills_from_witness_and_replays_with_zero_slow_calls() {
+        let make_dom = || {
+            let mut dom = StructuredDomTarget::new("app.local", "/form");
+            dom.add_clickable("#submit", "/done");
+            dom.set_blocking_modal("#close-modal");
+            dom
+        };
+
+        let make_router = || {
+            DualBrainRouter::new(DualBrainConfig {
+                fast_confidence_threshold: 0.75,
+                require_state_change_for_mutating: true,
+                attribution: AttributionTrackerConfig {
+                    enter_not_shan_streak: 2,
+                    recover_shan_streak: 2,
+                    ..AttributionTrackerConfig::default()
+                },
+            })
+        };
+
+        // Run 1: FastActor hits modal -> NotShan -> SlowPlanner solves -> ShanAgain distills Alaya macro
+        let mut runner1 = DualBrainRunner::new(
+            make_router(),
+            NaiveFastActor {
+                target: "#submit".to_string(),
+                risk: ActionRiskTier::ClickSafe,
+            },
+            ModalSlowPlanner,
+            make_dom(),
+            FileKillSwitch::default(),
+            None,
+        )
+        .expect("runner1");
+
+        runner1.step("submit form");
+        runner1.step("submit form");
+        runner1.step("submit form");
+        let o4 = runner1.step("submit form");
+        assert_eq!(o4.trace.regime, HealthRegime::ShanAgain);
+        assert_eq!(runner1.macro_store().active_len(), 1);
+
+        // Carry distilled AlayaMacroStore into Run 2 with a fresh identical DOM
+        let distilled_store = runner1.macro_store().clone();
+        let mut runner2 = DualBrainRunner::new(
+            make_router(),
+            NaiveFastActor {
+                target: "#submit".to_string(),
+                risk: ActionRiskTier::ClickSafe,
+            },
+            ModalSlowPlanner,
+            make_dom(),
+            FileKillSwitch::default(),
+            None,
+        )
+        .expect("runner2")
+        .with_macro_store(distilled_store);
+
+        let r1 = runner2.step("submit form");
+        let r2 = runner2.step("submit form");
+        assert_eq!(r1.trace.decision, "execute_alaya_macro");
+        assert_eq!(r2.trace.decision, "execute_alaya_macro");
+        assert_eq!(runner2.target().route(), "/done");
+        assert_eq!(runner2.macro_hits(), 2);
+        // Zero SlowPlanner escalations on Run 2!
+        assert_eq!(runner2.router().stats().slow_escalations, 0);
+    }
+
+    #[test]
+    fn stale_alaya_macro_auto_revokes_on_ui_change_and_escalates() {
+        let mut dom1 = StructuredDomTarget::new("app.local", "/form");
+        dom1.add_clickable("#submit", "/done");
+        dom1.set_blocking_modal("#close-modal");
+        let trigger_hash = dom1.snapshot_anchor().state_hash;
+
+        // Pre-seed a macro trained for #close-modal
+        let mut store = AlayaMacroStore::new();
+        let receipt = crate::l0::WitnessReceipt {
+            cycle_id: 1,
+            anchor_hash: "done".to_string(),
+            wall_hits: vec!["post_action_state_mismatch".to_string()],
+            attributions: vec![],
+            calibration_note: "old modal".to_string(),
+            phase: HealthRegime::ShanAgain,
+        };
+        store
+            .distill_from_witness(
+                &receipt,
+                "app.local",
+                &trigger_hash,
+                "submit form",
+                vec![ComputerAction {
+                    name: "click".to_string(),
+                    target: "#outdated-selector".to_string(),
+                    risk_tier: ActionRiskTier::ClickSafe,
+                    expected_state_hash: None,
+                    approval_token: None,
+                }],
+            )
+            .expect("seed macro");
+        assert_eq!(store.active_len(), 1);
+
+        let mut runner = DualBrainRunner::new(
+            DualBrainRouter::default(),
+            NaiveFastActor {
+                target: "#submit".to_string(),
+                risk: ActionRiskTier::ClickSafe,
+            },
+            ModalSlowPlanner,
+            dom1,
+            FileKillSwitch::default(),
+            None,
+        )
+        .expect("runner")
+        .with_macro_store(store);
+
+        // Stale selector fails verification -> macro is immediately revoked!
+        let out = runner.step("submit form");
+        assert_eq!(out.trace.decision, "execute_alaya_macro");
+        assert_eq!(runner.macro_store().active_len(), 0);
     }
 }

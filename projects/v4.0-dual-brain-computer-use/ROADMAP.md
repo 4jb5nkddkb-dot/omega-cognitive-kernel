@@ -69,7 +69,7 @@
 
 目标：闭合“大模型救场 → 沉淀可复用动作种子 → 小模型下次零大模型调用直过”的完整自进化闭环，正式发布 `v4.0.0`。
 
-- [ ] **Phase 1 — `WitnessReceipt` 到可复用动作宏（Alaya Skill Distillation）（分支：`feat/v4.0-alaya-action-distill`）**
+- [x] **Phase 1 — `WitnessReceipt` 到可复用动作宏（Alaya Skill Distillation）（分支：`feat/v4.0-alaya-action-distill`）**
   - 每次 `NotShan → ShanAgain` 闭环完成后，提取经验证的 `(ScreenAnchor 特征, 成功动作序列, 边界约束)` 蒸馏为受限 `AnchoredMacro`（仅存结构化动作与校验条件，不存任意可执行代码）
   - 后续任务命中相同 `ScreenAnchor` 且处于 `ShanAgain` 态时，`FastActor` 直接按已验证宏执行；一旦后置校验偏离立即退回 `NotShan` 吊销陈旧种子
 
