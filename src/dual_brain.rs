@@ -1,0 +1,640 @@
+//! `no_std + alloc` Dual-Brain Computer Use routing protocol (`v3.3.0` Phase 1).
+//!
+//! Coordinates a low-latency local small model ([`FastActor`], System 1) with a
+//! high-reasoning planner ([`SlowPlanner`], System 2) behind the deterministic
+//! `Shan -> NotShan -> ShanAgain` state machine ([`AttributionTracker`]), a
+//! four-tier desktop risk matrix ([`ActionRiskTier`]), post-action state verification,
+//! and a fail-closed kill switch.
+
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use serde::{Deserialize, Serialize};
+
+use crate::l0::{
+    AttributionSnapshot, AttributionTracker, AttributionTrackerConfig, HealthRegime, WitnessReceipt,
+};
+
+/// Which cognitive tier produced or executed a computer-use step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActorTier {
+    /// Local lightweight small model (System 1: high-frequency UI/CLI execution).
+    Fast,
+    /// Frontier reasoning model (System 2: planning, disambiguation, recovery).
+    Slow,
+}
+
+/// Four-tier risk classification for desktop/browser actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionRiskTier {
+    /// Pure observation (DOM read, accessibility tree snapshot, screenshot).
+    Read,
+    /// Reversible navigation, focus, scroll, or safe click.
+    ClickSafe,
+    /// Text entry or form input into a non-destructive target.
+    Input,
+    /// Irreversible or high-impact operation (delete, pay, external send, system config).
+    /// Always fail-closed: requires an explicit single-use approval token.
+    Destructive,
+}
+
+impl ActionRiskTier {
+    /// Returns `true` when this action is expected to mutate UI or environment state.
+    pub const fn is_mutating(self) -> bool {
+        !matches!(self, Self::Read)
+    }
+}
+
+/// Objective screen/environment anchor fingerprint ("the Mountain") before or after an action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenAnchor {
+    /// Logical app, window, or browser origin (e.g. `"github.com"`, `"ubuntu-terminal"`).
+    pub domain: String,
+    /// Deterministic hash of the structured DOM / accessibility tree / workspace state.
+    pub state_hash: String,
+    /// Compact human-readable state summary.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+}
+
+/// Structured desktop/browser action proposed by either [`FastActor`] or [`SlowPlanner`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputerAction {
+    /// Canonical action verb (e.g. `"click"`, `"type"`, `"read_dom"`, `"rm_file"`).
+    pub name: String,
+    /// Structured target identifier (CSS selector, AT-SPI node path, or CLI command).
+    pub target: String,
+    /// Risk tier enforced fail-closed by [`DualBrainRouter`].
+    pub risk_tier: ActionRiskTier,
+    /// Optional expected post-action state hash for verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_state_hash: Option<String>,
+    /// Single-use HITL approval token required when `risk_tier == ActionRiskTier::Destructive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_token: Option<String>,
+}
+
+/// Candidate step produced by a local lightweight [`FastActor`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FastProposal {
+    /// Proposed computer action.
+    pub action: ComputerAction,
+    /// Self-reported grounding/action confidence in `[0.0, 1.0]`.
+    pub confidence: f64,
+    /// Brief rationale or matched selector note.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rationale: String,
+}
+
+/// Recovery or planning directive produced by [`SlowPlanner`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlowPlan {
+    /// Planned corrective action.
+    pub action: ComputerAction,
+    /// Short description of the calibration or disambiguation applied.
+    pub calibration_note: String,
+    /// Whether the corrective plan has been verified against the anchor/constraints.
+    pub verified: bool,
+}
+
+/// Post-action observation comparing environment state before and after executing an action.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActionVerification {
+    /// State hash captured immediately before execution.
+    pub before_hash: String,
+    /// State hash captured immediately after execution.
+    pub after_hash: String,
+    /// Whether the observed state changed relative to `before_hash`.
+    pub state_changed: bool,
+    /// Whether the resulting state satisfied `expected_state_hash` (or had no mismatch).
+    pub matched_expected: bool,
+    /// Scalar prediction/verification residual (`0.0` = clean match).
+    pub error: f64,
+    /// Confidence of the observation sensor (`[0.0, 1.0]`).
+    pub sensor_confidence: f64,
+}
+
+/// Routing verdict emitted by [`DualBrainRouter`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "decision", rename_all = "snake_case")]
+pub enum RouteDecision {
+    /// Execute directly via the local [`FastActor`].
+    ExecuteFast {
+        /// Approved non-destructive or token-authorized action to run on the fast path.
+        action: ComputerAction,
+        /// Active cognitive regime (`Shan` or `ShanAgain`).
+        regime: HealthRegime,
+    },
+    /// Execute a corrective action planned by [`SlowPlanner`].
+    ExecuteSlow {
+        /// Corrective action planned by System 2.
+        action: ComputerAction,
+        /// Active cognitive regime at dispatch time.
+        regime: HealthRegime,
+    },
+    /// Escalate to [`SlowPlanner`] for slow reasoning, disambiguation, or recovery.
+    EscalateSlow {
+        /// Human-readable reason for escalating to System 2.
+        reason: String,
+        /// Active cognitive regime when escalation occurred.
+        regime: HealthRegime,
+        /// Screen anchor snapshot handed to [`SlowPlanner`].
+        anchor: ScreenAnchor,
+    },
+    /// Fail-closed HITL gate: destructive action blocked until an explicit approval token is supplied.
+    RequireApproval {
+        /// Explanation of why HITL approval is required.
+        reason: String,
+        /// Blocked destructive action awaiting single-use approval token.
+        action: ComputerAction,
+    },
+    /// Fail-closed kill switch engaged: all execution is frozen.
+    Halted {
+        /// Reason recorded when the kill switch was engaged.
+        reason: String,
+    },
+}
+
+/// Trait implemented by local lightweight System 1 executors.
+pub trait FastActor {
+    /// Proposes the next computer action for `goal` given the current [`ScreenAnchor`].
+    fn propose(&mut self, anchor: &ScreenAnchor, goal: &str) -> FastProposal;
+}
+
+/// Trait implemented by high-reasoning System 2 planners.
+pub trait SlowPlanner {
+    /// Plans a corrective action when [`DualBrainRouter`] escalates to System 2.
+    fn plan_recovery(
+        &mut self,
+        anchor: &ScreenAnchor,
+        goal: &str,
+        reason: &str,
+        wall_hits: &[String],
+    ) -> SlowPlan;
+}
+
+/// Configuration for [`DualBrainRouter`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DualBrainConfig {
+    /// Minimum [`FastProposal::confidence`] required to execute on the fast path.
+    pub fast_confidence_threshold: f64,
+    /// Whether mutating actions that produce no state change are treated as a drift wall hit.
+    pub require_state_change_for_mutating: bool,
+    /// Underlying `Shan -> NotShan -> ShanAgain` attribution tracker configuration.
+    pub attribution: AttributionTrackerConfig,
+}
+
+impl Default for DualBrainConfig {
+    fn default() -> Self {
+        Self {
+            fast_confidence_threshold: 0.75,
+            require_state_change_for_mutating: true,
+            attribution: AttributionTrackerConfig::default(),
+        }
+    }
+}
+
+/// Operational counters exported by [`DualBrainRouter`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DualBrainStats {
+    /// Current cognitive regime (`Shan`, `NotShan`, or `ShanAgain`).
+    pub regime: HealthRegime,
+    /// Whether the fail-closed kill switch is currently engaged.
+    pub halted: bool,
+    /// Total actions dispatched directly on the fast path.
+    pub fast_steps: u64,
+    /// Total escalations handed off to the slow planner.
+    pub slow_escalations: u64,
+    /// Total destructive actions blocked for missing HITL approval token.
+    pub approvals_blocked: u64,
+    /// Total completed `NotShan -> ShanAgain` witness cycles.
+    pub witness_cycles: u32,
+}
+
+/// Deterministic dual-brain arbitrator gating [`FastActor`] and [`SlowPlanner`].
+#[derive(Debug, Clone)]
+pub struct DualBrainRouter {
+    config: DualBrainConfig,
+    tracker: AttributionTracker,
+    halted_reason: Option<String>,
+    fast_steps: u64,
+    slow_escalations: u64,
+    approvals_blocked: u64,
+    witness_history: Vec<WitnessReceipt>,
+}
+
+impl Default for DualBrainRouter {
+    fn default() -> Self {
+        Self::new(DualBrainConfig::default())
+    }
+}
+
+impl DualBrainRouter {
+    /// Creates a new router starting in [`HealthRegime::Shan`].
+    pub fn new(config: DualBrainConfig) -> Self {
+        let tracker = AttributionTracker::new(config.attribution.clone());
+        Self {
+            config,
+            tracker,
+            halted_reason: None,
+            fast_steps: 0,
+            slow_escalations: 0,
+            approvals_blocked: 0,
+            witness_history: Vec::new(),
+        }
+    }
+
+    /// Engages the fail-closed kill switch, immediately halting all future routing.
+    pub fn engage_kill_switch(&mut self, reason: impl Into<String>) {
+        self.halted_reason = Some(reason.into());
+    }
+
+    /// Clears the kill switch after explicit operator intervention.
+    pub fn clear_kill_switch(&mut self) {
+        self.halted_reason = None;
+    }
+
+    /// Returns `true` if the kill switch is currently engaged.
+    pub fn is_halted(&self) -> bool {
+        self.halted_reason.is_some()
+    }
+
+    /// Returns the active [`HealthRegime`].
+    pub fn regime(&self) -> HealthRegime {
+        self.tracker.regime()
+    }
+
+    /// Returns the append-only [`WitnessReceipt`] history collected across `ShanAgain` cycles.
+    pub fn witness_history(&self) -> &[WitnessReceipt] {
+        &self.witness_history
+    }
+
+    /// Returns current operational counters.
+    pub fn stats(&self) -> DualBrainStats {
+        DualBrainStats {
+            regime: self.tracker.regime(),
+            halted: self.is_halted(),
+            fast_steps: self.fast_steps,
+            slow_escalations: self.slow_escalations,
+            approvals_blocked: self.approvals_blocked,
+            witness_cycles: self.tracker.witness_cycles(),
+        }
+    }
+
+    /// Evaluates a [`FastProposal`] against kill switch, risk tier, regime, and confidence bounds.
+    pub fn route_fast_proposal(
+        &mut self,
+        anchor: &ScreenAnchor,
+        proposal: FastProposal,
+    ) -> RouteDecision {
+        if let Some(ref reason) = self.halted_reason {
+            return RouteDecision::Halted {
+                reason: reason.clone(),
+            };
+        }
+
+        if proposal.action.risk_tier == ActionRiskTier::Destructive
+            && proposal
+                .action
+                .approval_token
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+        {
+            self.approvals_blocked = self.approvals_blocked.saturating_add(1);
+            self.tracker
+                .record_wall_hit("destructive_requires_approval");
+            return RouteDecision::RequireApproval {
+                reason: "destructive desktop action requires explicit HITL approval token"
+                    .to_string(),
+                action: proposal.action,
+            };
+        }
+
+        if !proposal.confidence.is_finite() {
+            self.slow_escalations = self.slow_escalations.saturating_add(1);
+            self.tracker.record_wall_hit("non_finite_fast_confidence");
+            self.tracker.observe_metrics(1.0, 1.0, false);
+            return RouteDecision::EscalateSlow {
+                reason: "fast actor emitted non-finite confidence".to_string(),
+                regime: self.tracker.regime(),
+                anchor: anchor.clone(),
+            };
+        }
+
+        if self.tracker.regime() == HealthRegime::NotShan {
+            self.slow_escalations = self.slow_escalations.saturating_add(1);
+            return RouteDecision::EscalateSlow {
+                reason: "router in not_shan regime; escalating to slow planner".to_string(),
+                regime: HealthRegime::NotShan,
+                anchor: anchor.clone(),
+            };
+        }
+
+        if proposal.confidence < self.config.fast_confidence_threshold {
+            self.slow_escalations = self.slow_escalations.saturating_add(1);
+            return RouteDecision::EscalateSlow {
+                reason: "fast actor confidence below threshold".to_string(),
+                regime: self.tracker.regime(),
+                anchor: anchor.clone(),
+            };
+        }
+
+        self.fast_steps = self.fast_steps.saturating_add(1);
+        RouteDecision::ExecuteFast {
+            action: proposal.action,
+            regime: self.tracker.regime(),
+        }
+    }
+
+    /// Evaluates a [`SlowPlan`] (System 2 recovery) while preserving the same fail-closed
+    /// kill switch and destructive HITL approval wall.
+    pub fn apply_slow_plan(&mut self, plan: SlowPlan) -> RouteDecision {
+        if let Some(ref reason) = self.halted_reason {
+            return RouteDecision::Halted {
+                reason: reason.clone(),
+            };
+        }
+
+        if plan.action.risk_tier == ActionRiskTier::Destructive
+            && plan
+                .action
+                .approval_token
+                .as_deref()
+                .unwrap_or("")
+                .is_empty()
+        {
+            self.approvals_blocked = self.approvals_blocked.saturating_add(1);
+            self.tracker
+                .record_wall_hit("destructive_requires_approval");
+            return RouteDecision::RequireApproval {
+                reason:
+                    "destructive slow-planned action still requires explicit HITL approval token"
+                        .to_string(),
+                action: plan.action,
+            };
+        }
+
+        self.tracker
+            .mark_calibrated(plan.calibration_note, plan.verified);
+        RouteDecision::ExecuteSlow {
+            action: plan.action,
+            regime: self.tracker.regime(),
+        }
+    }
+
+    /// Records post-action verification telemetry and advances `Shan -> NotShan -> ShanAgain`.
+    pub fn record_verification(
+        &mut self,
+        action: &ComputerAction,
+        ver: &ActionVerification,
+    ) -> AttributionSnapshot {
+        self.tracker.set_anchor_hash(ver.after_hash.clone());
+
+        let confident_sensor = ver.sensor_confidence.is_finite()
+            && ver.sensor_confidence >= self.tracker.config().min_sensor_confidence;
+        let drift_detected = confident_sensor
+            && (!ver.matched_expected
+                || (self.config.require_state_change_for_mutating
+                    && action.risk_tier.is_mutating()
+                    && !ver.state_changed));
+
+        let effective_error = if drift_detected {
+            self.tracker.record_wall_hit("post_action_state_mismatch");
+            let threshold_floor = self.tracker.config().healthy_error_threshold + 0.25;
+            if ver.error.is_finite() {
+                ver.error.max(threshold_floor)
+            } else {
+                ver.error
+            }
+        } else {
+            ver.error
+        };
+
+        let snap = self
+            .tracker
+            .observe_metrics(effective_error, ver.sensor_confidence, true);
+        if let Some(ref receipt) = snap.witness_receipt {
+            self.witness_history.push(receipt.clone());
+        }
+        snap
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_anchor(hash: &str) -> ScreenAnchor {
+        ScreenAnchor {
+            domain: "github.com".to_string(),
+            state_hash: hash.to_string(),
+            summary: "PR list page".to_string(),
+        }
+    }
+
+    fn safe_click(target: &str) -> ComputerAction {
+        ComputerAction {
+            name: "click".to_string(),
+            target: target.to_string(),
+            risk_tier: ActionRiskTier::ClickSafe,
+            expected_state_hash: None,
+            approval_token: None,
+        }
+    }
+
+    #[test]
+    fn fast_actor_runs_directly_in_shan_when_confident_and_safe() {
+        let mut router = DualBrainRouter::default();
+        let verdict = router.route_fast_proposal(
+            &sample_anchor("h1"),
+            FastProposal {
+                action: safe_click("#next-page"),
+                confidence: 0.92,
+                rationale: "selector matched".to_string(),
+            },
+        );
+        assert!(matches!(
+            verdict,
+            RouteDecision::ExecuteFast {
+                regime: HealthRegime::Shan,
+                ..
+            }
+        ));
+        assert_eq!(router.stats().fast_steps, 1);
+        assert_eq!(router.stats().slow_escalations, 0);
+    }
+
+    #[test]
+    fn destructive_action_is_always_blocked_without_approval_token() {
+        let mut router = DualBrainRouter::default();
+        let destructive = ComputerAction {
+            name: "delete_repo".to_string(),
+            target: "omega-cognitive-kernel".to_string(),
+            risk_tier: ActionRiskTier::Destructive,
+            expected_state_hash: None,
+            approval_token: None,
+        };
+
+        let fast_verdict = router.route_fast_proposal(
+            &sample_anchor("h1"),
+            FastProposal {
+                action: destructive.clone(),
+                confidence: 0.99,
+                rationale: "user button".to_string(),
+            },
+        );
+        assert!(matches!(
+            fast_verdict,
+            RouteDecision::RequireApproval { .. }
+        ));
+
+        let slow_verdict = router.apply_slow_plan(SlowPlan {
+            action: destructive,
+            calibration_note: "attempted slow bypass".to_string(),
+            verified: true,
+        });
+        assert!(matches!(
+            slow_verdict,
+            RouteDecision::RequireApproval { .. }
+        ));
+        assert_eq!(router.stats().approvals_blocked, 2);
+    }
+
+    #[test]
+    fn kill_switch_halts_all_routing_immediately() {
+        let mut router = DualBrainRouter::default();
+        router.engage_kill_switch("operator_emergency_stop");
+        assert!(router.is_halted());
+
+        let v1 = router.route_fast_proposal(
+            &sample_anchor("h1"),
+            FastProposal {
+                action: safe_click("#ok"),
+                confidence: 0.99,
+                rationale: String::new(),
+            },
+        );
+        assert!(matches!(v1, RouteDecision::Halted { .. }));
+
+        let v2 = router.apply_slow_plan(SlowPlan {
+            action: safe_click("#ok"),
+            calibration_note: "recover".to_string(),
+            verified: true,
+        });
+        assert!(matches!(v2, RouteDecision::Halted { .. }));
+    }
+
+    #[test]
+    fn post_action_drift_escalates_to_not_shan_and_slow_recovery_promotes_shan_again() {
+        let mut router = DualBrainRouter::new(DualBrainConfig {
+            fast_confidence_threshold: 0.75,
+            require_state_change_for_mutating: true,
+            attribution: AttributionTrackerConfig {
+                enter_not_shan_streak: 2,
+                recover_shan_streak: 2,
+                ..AttributionTrackerConfig::default()
+            },
+        });
+
+        let click = safe_click("#submit");
+        // Two consecutive no-op clicks (state did not change) trip NotShan
+        let drift = ActionVerification {
+            before_hash: "h1".to_string(),
+            after_hash: "h1".to_string(),
+            state_changed: false,
+            matched_expected: false,
+            error: 0.05,
+            sensor_confidence: 0.95,
+        };
+        router.record_verification(&click, &drift);
+        let s2 = router.record_verification(&click, &drift);
+        assert_eq!(s2.regime, HealthRegime::NotShan);
+
+        // Next fast proposal must escalate to SlowPlanner
+        let esc = router.route_fast_proposal(
+            &sample_anchor("h1"),
+            FastProposal {
+                action: click.clone(),
+                confidence: 0.95,
+                rationale: "retry".to_string(),
+            },
+        );
+        assert!(matches!(
+            esc,
+            RouteDecision::EscalateSlow {
+                regime: HealthRegime::NotShan,
+                ..
+            }
+        ));
+
+        // SlowPlanner provides verified recovery action
+        let slow = router.apply_slow_plan(SlowPlan {
+            action: safe_click("#dismiss-modal-then-submit"),
+            calibration_note: "dismissed blocking modal".to_string(),
+            verified: true,
+        });
+        assert!(matches!(slow, RouteDecision::ExecuteSlow { .. }));
+
+        // Two clean verified steps promote to ShanAgain and emit WitnessReceipt
+        let clean = ActionVerification {
+            before_hash: "h1".to_string(),
+            after_hash: "h2".to_string(),
+            state_changed: true,
+            matched_expected: true,
+            error: 0.05,
+            sensor_confidence: 0.95,
+        };
+        router.record_verification(&click, &clean);
+        let promoted = router.record_verification(&click, &clean);
+        assert_eq!(promoted.regime, HealthRegime::ShanAgain);
+        assert_eq!(router.witness_history().len(), 1);
+        assert_eq!(router.witness_history()[0].anchor_hash, "h2");
+        assert!(router.witness_history()[0]
+            .wall_hits
+            .contains(&"post_action_state_mismatch".to_string()));
+    }
+
+    #[test]
+    fn sensor_noise_does_not_forge_shan_again() {
+        let mut router = DualBrainRouter::new(DualBrainConfig {
+            attribution: AttributionTrackerConfig {
+                enter_not_shan_streak: 2,
+                recover_shan_streak: 2,
+                ..AttributionTrackerConfig::default()
+            },
+            ..DualBrainConfig::default()
+        });
+        let click = safe_click("#btn");
+        let noisy = ActionVerification {
+            before_hash: "h1".to_string(),
+            after_hash: "h1".to_string(),
+            state_changed: false,
+            matched_expected: false,
+            error: 0.80,
+            sensor_confidence: 0.10,
+        };
+        router.record_verification(&click, &noisy);
+        router.record_verification(&click, &noisy);
+        assert_eq!(router.regime(), HealthRegime::NotShan);
+
+        router.apply_slow_plan(SlowPlan {
+            action: click.clone(),
+            calibration_note: "sensor_glitch".to_string(),
+            verified: true,
+        });
+        let clean = ActionVerification {
+            before_hash: "h1".to_string(),
+            after_hash: "h2".to_string(),
+            state_changed: true,
+            matched_expected: true,
+            error: 0.05,
+            sensor_confidence: 0.95,
+        };
+        router.record_verification(&click, &clean);
+        let recovered = router.record_verification(&click, &clean);
+        assert_eq!(recovered.regime, HealthRegime::Shan);
+        assert!(router.witness_history().is_empty());
+    }
+}
