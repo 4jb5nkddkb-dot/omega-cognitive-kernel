@@ -30,6 +30,16 @@ pub use desktop::{
     UbuntuDesktopBackend, UbuntuDesktopTarget, WindowRegion,
 };
 
+/// Live browser CDP/Playwright bridge, Ubuntu AT-SPI subprocess backend, and local Ollama preset (`v4.1.0` Phase 2).
+#[path = "computer_use_live.rs"]
+pub mod live;
+
+pub use live::{
+    validate_http_url_host, BrowserBridgeRequest, BrowserBridgeResponse, BrowserBridgeTarget,
+    BrowserBridgeTransport, OllamaFastActorConfig, SubprocessBrowserBridge,
+    UbuntuAtSpiSubprocessBackend, MAX_BRIDGE_LINE_BYTES,
+};
+
 /// Computes a deterministic 64-bit FNV-1a hex fingerprint for structured anchor states.
 pub fn fingerprint_hex(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
