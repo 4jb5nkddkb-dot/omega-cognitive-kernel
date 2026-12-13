@@ -6,6 +6,7 @@ use omega_cognitive_kernel::adaptive::{
 };
 use omega_cognitive_kernel::l0::{
     AttributionTracker as CoreAttributionTracker, AttributionTrackerConfig, HealthRegime,
+    WitnessReceipt,
 };
 use omega_cognitive_kernel::persist::{FileStateStore, MemoryStateStore, StateStore};
 use pyo3::exceptions::{PyKeyError, PyRuntimeError, PyValueError};
@@ -264,6 +265,13 @@ impl AdaptiveSession {
 }
 
 
+fn parse_witness_receipt(py: Python<'_>, receipt: &Bound<'_, PyAny>) -> PyResult<WitnessReceipt> {
+    let json_mod = py.import("json")?;
+    let dumped: String = json_mod.call_method1("dumps", (receipt,))?.extract()?;
+    serde_json::from_str(&dumped)
+        .map_err(|e| PyValueError::new_err(format!("invalid witness_receipt payload: {e}")))
+}
+
 fn json_value_to_py(py: Python<'_>, value: &serde_json::Value) -> PyResult<Py<PyAny>> {
     let raw = serde_json::to_string(value).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
     let json_mod = py.import("json")?;
@@ -411,7 +419,33 @@ impl AdaptiveGuard {
         json_value_to_py(py, &value)
     }
 
-    /// Produces a monotonic recovery recommendation (defaults to `baseline_params`).
+    /// Records a verified `shan_again` witness receipt and anchors proven parameters.
+    #[pyo3(signature = (receipt, anchored_params=None))]
+    pub fn record_witness(
+        &self,
+        py: Python<'_>,
+        receipt: &Bound<'_, PyAny>,
+        anchored_params: Option<BTreeMap<String, f64>>,
+    ) -> PyResult<()> {
+        let parsed = parse_witness_receipt(py, receipt)?;
+        lock_guard(&self.inner)?
+            .record_witness(parsed, anchored_params)
+            .map_err(map_session_err)
+    }
+
+    /// Returns the latest verified `shan_again` anchor parameters, or `None`.
+    pub fn witness_anchor_params(&self) -> PyResult<Option<BTreeMap<String, f64>>> {
+        Ok(lock_guard(&self.inner)?.witness_anchor_params().cloned())
+    }
+
+    /// Returns the append-only list of recorded witness receipt dicts.
+    pub fn witness_history(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let value = serde_json::to_value(lock_guard(&self.inner)?.witness_history())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Produces a monotonic recovery recommendation (prefers `witness_anchor_params`, else `baseline_params`).
     #[pyo3(signature = (recovery_params=None))]
     pub fn recommend_recovery(
         &self,
@@ -634,6 +668,38 @@ impl ScopedAdaptiveGuard {
             .map_err(|e| map_guard_feedback_err(&proposal_id, e))?;
         let value =
             serde_json::to_value(&receipt).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Records a verified `shan_again` witness receipt for `scope` and anchors proven parameters.
+    #[pyo3(signature = (scope, receipt, anchored_params=None))]
+    pub fn record_witness(
+        &self,
+        py: Python<'_>,
+        scope: &str,
+        receipt: &Bound<'_, PyAny>,
+        anchored_params: Option<BTreeMap<String, f64>>,
+    ) -> PyResult<()> {
+        let parsed = parse_witness_receipt(py, receipt)?;
+        let handle = self.get_scope_handle(scope)?;
+        let res = lock_guard(&handle)?
+            .record_witness(parsed, anchored_params)
+            .map_err(map_session_err);
+        res
+    }
+
+    /// Returns the latest verified `shan_again` anchor parameters for `scope`, or `None`.
+    pub fn witness_anchor_params(&self, scope: &str) -> PyResult<Option<BTreeMap<String, f64>>> {
+        let handle = self.get_scope_handle(scope)?;
+        let anchored = lock_guard(&handle)?.witness_anchor_params().cloned();
+        Ok(anchored)
+    }
+
+    /// Returns the append-only list of recorded witness receipt dicts for `scope`.
+    pub fn witness_history(&self, py: Python<'_>, scope: &str) -> PyResult<Py<PyAny>> {
+        let handle = self.get_scope_handle(scope)?;
+        let value = serde_json::to_value(lock_guard(&handle)?.witness_history())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         json_value_to_py(py, &value)
     }
 

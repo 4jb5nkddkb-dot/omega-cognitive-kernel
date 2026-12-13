@@ -15,6 +15,7 @@ use crate::adaptive::types::{
     FeedbackReceipt, FeedbackRequest, ParameterBound, PolicySnapshot, ProposalDecision,
     ProposalRequest, ProposalState, RecoveryRecommendation,
 };
+use crate::l0::{HealthRegime, WitnessReceipt};
 use crate::persist::StateStore;
 
 fn parse_guard_seq(id: &str) -> Option<u64> {
@@ -81,6 +82,12 @@ pub struct GuardStats {
     pub current_params: BTreeMap<String, f64>,
     /// Baseline parameters supplied when opening the guard.
     pub baseline_params: BTreeMap<String, f64>,
+    /// Total verified `ShanAgain` witness cycles recorded by this guard.
+    #[serde(default)]
+    pub witness_cycles: u32,
+    /// Latest verified post-calibration anchor parameters (used by `recommend_recovery` when present).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub witness_anchor_params: Option<BTreeMap<String, f64>>,
 }
 
 /// High-level, batteries-included guardrail wrapping [`DurableAdaptiveSession`].
@@ -98,6 +105,8 @@ pub struct AdaptiveGuard {
     proposals_emitted: u64,
     proposals_applied: u64,
     proposals_settled: u64,
+    witness_anchor_params: Option<BTreeMap<String, f64>>,
+    witness_history: Vec<WitnessReceipt>,
 }
 
 impl AdaptiveGuard {
@@ -197,6 +206,8 @@ impl AdaptiveGuard {
             proposals_emitted: 0,
             proposals_applied: 0,
             proposals_settled: 0,
+            witness_anchor_params: None,
+            witness_history: Vec::new(),
         }
     }
 
@@ -410,18 +421,72 @@ impl AdaptiveGuard {
         Ok(receipt)
     }
 
-    /// Produces a monotonic recovery recommendation (defaults to `baseline_params`).
+    /// Records a verified `ShanAgain` [`WitnessReceipt`] (append-only trail) and anchors the
+    /// proven post-calibration parameter set (`anchored_params`, defaulting to `current_params`)
+    /// so subsequent `recommend_recovery(None)` calls recover to the verified anchor instead of
+    /// reverting to cold `baseline_params`.
+    pub fn record_witness(
+        &mut self,
+        receipt: WitnessReceipt,
+        anchored_params: Option<BTreeMap<String, f64>>,
+    ) -> Result<(), AdaptiveSessionError> {
+        if receipt.phase != HealthRegime::ShanAgain {
+            return Err(AdaptiveSessionError::Protocol(
+                AdaptiveError::InvalidTransition,
+            ));
+        }
+        let anchor = anchored_params.unwrap_or_else(|| self.current_params.clone());
+        if anchor.values().any(|v| !v.is_finite()) {
+            return Err(AdaptiveSessionError::Protocol(
+                AdaptiveError::NonFiniteInput,
+            ));
+        }
+        self.witness_anchor_params = Some(anchor);
+        self.witness_history.push(receipt);
+        Ok(())
+    }
+
+    /// Returns the latest verified `ShanAgain` anchor parameters, if any.
+    pub fn witness_anchor_params(&self) -> Option<&BTreeMap<String, f64>> {
+        self.witness_anchor_params.as_ref()
+    }
+
+    /// Returns the append-only slice of recorded [`WitnessReceipt`]s.
+    pub fn witness_history(&self) -> &[WitnessReceipt] {
+        &self.witness_history
+    }
+
+    /// Produces a monotonic recovery recommendation (prefers verified `witness_anchor_params`
+    /// when `recovery_params` is `None`, falling back to `baseline_params`).
     pub fn recommend_recovery(
         &self,
         recovery_params: Option<BTreeMap<String, f64>>,
     ) -> Result<RecoveryRecommendation, AdaptiveSessionError> {
-        let target = recovery_params.unwrap_or_else(|| self.baseline_params.clone());
+        let target = recovery_params.unwrap_or_else(|| {
+            self.witness_anchor_params
+                .clone()
+                .unwrap_or_else(|| self.baseline_params.clone())
+        });
         self.session.recommend_recovery(target)
     }
 
     /// Exports Adaptive Kernel Protocol v1 operational metrics in Prometheus text format.
     pub fn to_prometheus_text(&self) -> String {
-        self.session.to_prometheus_text()
+        let mut out = self.session.to_prometheus_text();
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        let cycles = self.witness_history.len();
+        let anchored = u8::from(self.witness_anchor_params.is_some());
+        out.push_str(
+            "# HELP omega_adaptive_witness_cycles_total Total verified ShanAgain witness cycles anchored in this guard.\n# TYPE omega_adaptive_witness_cycles_total counter\n",
+        );
+        out.push_str(&format!("omega_adaptive_witness_cycles_total {cycles}\n"));
+        out.push_str(
+            "# HELP omega_adaptive_shan_again_anchored Whether this guard holds a verified ShanAgain anchor (1=yes, 0=no).\n# TYPE omega_adaptive_shan_again_anchored gauge\n",
+        );
+        out.push_str(&format!("omega_adaptive_shan_again_anchored {anchored}\n"));
+        out
     }
 
     /// Returns a summary snapshot of guard mode, counters, and current/baseline parameters.
@@ -440,6 +505,8 @@ impl AdaptiveGuard {
             reconciliation_required: persisted.reconciliation_required,
             current_params: self.current_params.clone(),
             baseline_params: self.baseline_params.clone(),
+            witness_cycles: u32::try_from(self.witness_history.len()).unwrap_or(u32::MAX),
+            witness_anchor_params: self.witness_anchor_params.clone(),
         }
     }
 
@@ -922,5 +989,90 @@ max = 5.0
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn witness_anchor_takes_precedence_over_cold_baseline_on_recovery() {
+        use crate::l0::{AttributionTracker, AttributionTrackerConfig};
+
+        let mut baseline = BTreeMap::new();
+        baseline.insert("max_concurrency".to_string(), 8.0);
+        let mut guard = AdaptiveGuard::active(
+            Box::new(crate::persist::MemoryStateStore::new()),
+            baseline,
+            None,
+        )
+        .expect("active guard");
+
+        let mut tighter = BTreeMap::new();
+        tighter.insert("max_concurrency".to_string(), 6.0);
+        let prop = guard
+            .propose_and_apply(Some(tighter), None, false)
+            .expect("apply 6.0");
+        guard
+            .record_outcome(
+                prop.proposal_id.as_deref().expect("proposal_id"),
+                0.85,
+                -0.30,
+                0.0,
+            )
+            .expect("outcome");
+
+        let mut tracker = AttributionTracker::new(AttributionTrackerConfig {
+            enter_not_shan_streak: 2,
+            recover_shan_streak: 2,
+            ..AttributionTrackerConfig::default()
+        });
+        tracker.record_wall_hit("http_429_burst");
+        tracker.observe_metrics(0.80, 0.95, true);
+        tracker.observe_metrics(0.80, 0.95, true);
+        tracker.mark_calibrated("clamped_to_6", true);
+        tracker.observe_metrics(0.10, 0.95, true);
+        let snap = tracker.observe_metrics(0.10, 0.95, true);
+        let receipt = snap.witness_receipt.expect("ShanAgain witness receipt");
+
+        guard.record_witness(receipt, None).expect("record witness");
+        assert_eq!(guard.witness_history().len(), 1);
+        assert_eq!(
+            guard
+                .witness_anchor_params()
+                .and_then(|m| m.get("max_concurrency")),
+            Some(&6.0)
+        );
+        assert_eq!(guard.stats().witness_cycles, 1);
+
+        let rec = guard.recommend_recovery(None).expect("recovery");
+        assert_eq!(rec.recovery_params.get("max_concurrency"), Some(&6.0));
+
+        let prom = guard.to_prometheus_text();
+        assert!(prom.contains("omega_adaptive_witness_cycles_total 1"));
+        assert!(prom.contains("omega_adaptive_shan_again_anchored 1"));
+    }
+
+    #[test]
+    fn record_witness_rejects_non_shan_again_receipt() {
+        let mut baseline = BTreeMap::new();
+        baseline.insert("max_concurrency".to_string(), 8.0);
+        let mut guard = AdaptiveGuard::active(
+            Box::new(crate::persist::MemoryStateStore::new()),
+            baseline,
+            None,
+        )
+        .expect("active guard");
+
+        let bad_receipt = WitnessReceipt {
+            cycle_id: 1,
+            anchor_hash: String::new(),
+            wall_hits: vec![],
+            attributions: vec![],
+            calibration_note: "forged".to_string(),
+            phase: HealthRegime::NotShan,
+        };
+        let err = guard.record_witness(bad_receipt, None).unwrap_err();
+        assert!(matches!(
+            err,
+            AdaptiveSessionError::Protocol(AdaptiveError::InvalidTransition)
+        ));
+        assert!(guard.witness_history().is_empty());
     }
 }

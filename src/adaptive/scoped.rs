@@ -8,6 +8,7 @@ use crate::adaptive::types::{
     AdaptiveMode, FeedbackReceipt, ParameterBound, RecoveryRecommendation,
 };
 use crate::ha::LeaseManager;
+use crate::l0::WitnessReceipt;
 #[cfg(feature = "sqlite")]
 use crate::persist::SqliteStateStore;
 use crate::persist::{FileStateStore, MemoryStateStore, StateStore};
@@ -501,6 +502,29 @@ impl ScopedAdaptiveGuard {
         self.prepare_leader_write()?;
         let guard = self.require_guard_mut(scope)?;
         guard.record_unknown(proposal_id)
+    }
+
+    /// Records a verified `ShanAgain` [`WitnessReceipt`] for `scope` and anchors its proven parameters.
+    pub fn record_witness(
+        &mut self,
+        scope: &str,
+        receipt: WitnessReceipt,
+        anchored_params: Option<BTreeMap<String, f64>>,
+    ) -> Result<(), AdaptiveSessionError> {
+        let guard = self.require_guard_mut(scope)?;
+        guard.record_witness(receipt, anchored_params)
+    }
+
+    /// Returns the latest verified `ShanAgain` anchor parameters for `scope`, if any.
+    pub fn witness_anchor_params(&self, scope: &str) -> Option<&BTreeMap<String, f64>> {
+        self.guards
+            .get(scope)
+            .and_then(|g| g.witness_anchor_params())
+    }
+
+    /// Returns the append-only [`WitnessReceipt`] history for `scope`, if registered.
+    pub fn witness_history(&self, scope: &str) -> Option<&[WitnessReceipt]> {
+        self.guards.get(scope).map(|g| g.witness_history())
     }
 
     /// Produces a monotonic recovery recommendation for `scope`.
@@ -1178,5 +1202,36 @@ mod tests {
         assert!(fenced_err.to_string().contains("not leader"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn scoped_guard_anchors_witness_and_exports_prometheus_labels() {
+        use crate::l0::HealthRegime;
+
+        let mut mgr = ScopedAdaptiveGuard::in_memory();
+        let mut baseline = BTreeMap::new();
+        baseline.insert("max_concurrency".to_string(), 8.0);
+        mgr.register("openai", baseline, AdaptiveMode::Active, None)
+            .expect("register");
+
+        let mut anchored = BTreeMap::new();
+        anchored.insert("max_concurrency".to_string(), 5.0);
+        let receipt = WitnessReceipt {
+            cycle_id: 1,
+            anchor_hash: "anchor_openai_v1".to_string(),
+            wall_hits: vec!["429_burst".to_string()],
+            attributions: vec![],
+            calibration_note: "verified_at_5".to_string(),
+            phase: HealthRegime::ShanAgain,
+        };
+        mgr.record_witness("openai", receipt, Some(anchored))
+            .expect("record witness");
+
+        let rec = mgr.recommend_recovery("openai", None).expect("recovery");
+        assert_eq!(rec.recovery_params.get("max_concurrency"), Some(&5.0));
+
+        let prom = mgr.to_prometheus_text();
+        assert!(prom.contains("omega_adaptive_witness_cycles_total{scope=\"openai\"} 1"));
+        assert!(prom.contains("omega_adaptive_shan_again_anchored{scope=\"openai\"} 1"));
     }
 }
