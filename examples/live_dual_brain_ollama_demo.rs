@@ -23,6 +23,8 @@ use omega_cognitive_kernel::dual_brain::{
 use omega_cognitive_kernel::runtime::OpenAiCompatibleProvider;
 
 const MAX_HOLD_SECS: u64 = 300;
+const DEFAULT_TIMEOUT_SECS: u64 = 120;
+const MAX_TIMEOUT_SECS: u64 = 600;
 
 struct OfflineDemoBridge {
     url: String,
@@ -180,6 +182,36 @@ fn parse_hold_secs(args: &[String]) -> Result<u64, String> {
     Ok(0)
 }
 
+fn parse_timeout_secs(args: &[String]) -> Result<u64, String> {
+    let mut i = 1;
+    while i < args.len() {
+        let raw = if args[i] == "--timeout-secs" {
+            let val = args
+                .get(i + 1)
+                .filter(|v| !v.starts_with("--") && !v.trim().is_empty())
+                .ok_or_else(|| {
+                    format!("--timeout-secs requires an integer in 1..={MAX_TIMEOUT_SECS}")
+                })?;
+            Some(val.as_str())
+        } else {
+            args[i].strip_prefix("--timeout-secs=")
+        };
+        if let Some(val) = raw {
+            let secs: u64 = val.trim().parse().map_err(|_| {
+                format!("--timeout-secs must be an integer in 1..={MAX_TIMEOUT_SECS}")
+            })?;
+            if secs == 0 || secs > MAX_TIMEOUT_SECS {
+                return Err(format!(
+                    "--timeout-secs must be in 1..={MAX_TIMEOUT_SECS} seconds"
+                ));
+            }
+            return Ok(secs);
+        }
+        i += 1;
+    }
+    Ok(DEFAULT_TIMEOUT_SECS)
+}
+
 fn print_verbose_outcome(out: &StepOutcome, active_macros: usize) {
     println!("[verbose] RouteDecision: {:?}", out.decision);
     println!("[verbose] Verification: {:?}", out.verification);
@@ -201,16 +233,17 @@ fn build_fast_actor(
     ollama_cfg: &OllamaFastActorConfig,
     use_ollama: bool,
     verbose: bool,
+    timeout_secs: u64,
 ) -> Result<LoggingFastActor, String> {
     let inner = if !use_ollama {
         ActiveFastActor::Demo(DemoFastActor)
     } else {
         #[cfg(feature = "ureq")]
         {
-            let provider = ollama_cfg.build_provider(30)?;
+            let provider = ollama_cfg.build_provider(timeout_secs)?;
             println!(
-                "Connected live Ollama FastActor: model={} endpoint={}",
-                ollama_cfg.model, ollama_cfg.endpoint
+                "Connected live Ollama FastActor: model={} endpoint={} timeout_secs={}",
+                ollama_cfg.model, ollama_cfg.endpoint, timeout_secs
             );
             ActiveFastActor::Ollama(ProviderFastActor::new(
                 provider,
@@ -219,7 +252,7 @@ fn build_fast_actor(
         }
         #[cfg(not(feature = "ureq"))]
         {
-            let _ = ollama_cfg;
+            let _ = (ollama_cfg, timeout_secs);
             return Err(
                 "--ollama-model requires the `ureq` feature (enabled by default)".to_string(),
             );
@@ -234,6 +267,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let verbose = args.iter().any(|a| a == "--verbose" || a == "-v");
     let ollama_model = parse_ollama_model(&args)?;
     let hold_secs = parse_hold_secs(&args)?;
+    let timeout_secs = parse_timeout_secs(&args)?;
 
     let model_tag = ollama_model.as_deref().unwrap_or("qwen2.5:3b");
     let ollama_cfg = OllamaFastActorConfig::local_default(model_tag);
@@ -243,7 +277,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ollama_cfg.model, ollama_cfg.endpoint
     );
 
-    let fast_actor = build_fast_actor(&ollama_cfg, ollama_model.is_some(), verbose)?;
+    let fast_actor = build_fast_actor(&ollama_cfg, ollama_model.is_some(), verbose, timeout_secs)?;
     let macro_path = std::env::temp_dir().join("omega_live_demo_alaya_macros.json");
 
     if live_cdp {
