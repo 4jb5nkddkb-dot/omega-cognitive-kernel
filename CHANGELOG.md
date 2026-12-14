@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [4.1.1] - 2026-12-13
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v4.1.1.md).
+
+### Fixed & Hardened
+- **Live Browser CDP/Playwright & Ollama Bridge Hardening (`#430`, `#431`):**
+  - Re-validate post-redirect landing URLs against `allowed_domains` in `BrowserBridgeTarget`, and close query/fragment/backslash (`?`, `#`, `\`) authority allowlist bypasses in `validate_http_url_host`.
+  - Add `BrowserBridgeTarget::init_snapshot`, wire real local Ollama `FastActor` (`OllamaFastActorConfig::build_provider` + `--ollama-model`), parse Markdown-fenced JSON from local models, isolate untrusted UI summaries, and support `OMEGA_CDP_HEADLESS=0` in `scripts/cdp-bridge-helper.py`.
+  - Enforce TTL-aware Alaya macro lookup/distillation and persist revocations across restarts in both Rust (`DualBrainRunner`) and Python (`DualBrainController`), harden `FileAlayaMacroStore` (4 MiB read cap, unique temp files, Unix `0o600`), reject whitespace-only HITL approval tokens, feed target execution errors into `DualBrainRouter`, and prevent subprocess OOM/stderr pipe deadlocks in `UbuntuAtSpiSubprocessBackend` and `AllowlistedCliTarget`.
+- **MCP Safety Proxy Security Hardening (`#433`):**
+  - Fix relative `..` path traversal and nested JSON path extraction in `ProxyPolicyEngine`, plus fail-closed NUL-byte rejection.
+  - Verify canonical policy SHA-256 integrity on every `PolicyStore::load_version` and use atomic `fsync` + `0o600` writes.
+  - Enforce `https://` for remote OIDC `userinfo_url` (1 MiB response cap), reject empty `hs256_secret`, enforce JWT `nbf`, and cap upstream MCP Stdio/HTTP responses at 16 MiB.
+
+### Governance
+- Added `POSITIONING.md` scope baseline (3 core pillars, 3 Non-Goals, 3-Question Admission Gate), `docs/BACKLOG_IDEAS.md` idea freezer, and updated `AGENTS.md` / PR template (`#432`).
+
 ## [4.1.0] - 2026-12-13
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v4.1.0.md).
