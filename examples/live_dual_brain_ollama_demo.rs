@@ -5,8 +5,10 @@
 //!
 //! On an Ubuntu machine with Playwright (and optionally Ollama) installed:
 //!   `OMEGA_CDP_HEADLESS=0 cargo run --example live_dual_brain_ollama_demo --features computer-use -- --live-cdp --hold-secs 5 --verbose`
-//!   `OMEGA_CDP_HEADLESS=0 cargo run --example live_dual_brain_ollama_demo --features computer-use -- --live-cdp --ollama-model qwen2.5:1.5b --hold-secs 5 --verbose`
+//!   `OMEGA_CDP_HEADLESS=0 cargo run --example live_dual_brain_ollama_demo --features computer-use -- --live-cdp --ollama-model qwen2.5:1.5b --hold-secs 10 --verbose`
+//!   `OMEGA_CDP_HEADLESS=0 cargo run --example live_dual_brain_ollama_demo --features computer-use -- --live-cdp --ollama-model qwen2.5:1.5b --allow-domain wikipedia.org --goal "open https://en.wikipedia.org" --steps 2 --macro-file ./alaya_macros.json --screenshot-dir ./shots --hold-secs 10 --verbose`
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 #[cfg(feature = "ureq")]
@@ -25,6 +27,7 @@ use omega_cognitive_kernel::runtime::OpenAiCompatibleProvider;
 const MAX_HOLD_SECS: u64 = 300;
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_TIMEOUT_SECS: u64 = 600;
+const MAX_STEPS: usize = 20;
 
 struct OfflineDemoBridge {
     url: String,
@@ -54,19 +57,22 @@ impl BrowserBridgeTransport for OfflineDemoBridge {
     }
 }
 
-struct DemoFastActor;
+struct DemoFastActor {
+    default_url: String,
+}
+
 impl FastActor for DemoFastActor {
     fn propose(&mut self, _anchor: &ScreenAnchor, _goal: &str) -> FastProposal {
         FastProposal {
             action: ComputerAction {
                 name: "navigate".to_string(),
-                target: "https://example.com".to_string(),
+                target: self.default_url.clone(),
                 risk_tier: ActionRiskTier::ClickSafe,
                 expected_state_hash: None,
                 approval_token: None,
             },
             confidence: 0.94,
-            rationale: "open allowlisted example.com".to_string(),
+            rationale: format!("open allowlisted {}", self.default_url),
         }
     }
 }
@@ -132,21 +138,20 @@ impl SlowPlanner for DemoSlowPlanner {
     }
 }
 
-fn parse_ollama_model(args: &[String]) -> Result<Option<String>, String> {
+fn parse_optional_string(args: &[String], flag: &str) -> Result<Option<String>, String> {
+    let prefix = format!("{flag}=");
     let mut i = 1;
     while i < args.len() {
-        if args[i] == "--ollama-model" {
-            let model = args
+        if args[i] == flag {
+            let val = args
                 .get(i + 1)
                 .filter(|v| !v.starts_with("--") && !v.trim().is_empty())
-                .ok_or_else(|| {
-                    "--ollama-model requires a model tag (e.g. qwen2.5:3b)".to_string()
-                })?;
-            return Ok(Some(model.clone()));
+                .ok_or_else(|| format!("{flag} requires a non-empty value"))?;
+            return Ok(Some(val.clone()));
         }
-        if let Some(val) = args[i].strip_prefix("--ollama-model=") {
+        if let Some(val) = args[i].strip_prefix(&prefix) {
             if val.trim().is_empty() {
-                return Err("--ollama-model requires a non-empty model tag".to_string());
+                return Err(format!("{flag} requires a non-empty value"));
             }
             return Ok(Some(val.to_string()));
         }
@@ -155,68 +160,70 @@ fn parse_ollama_model(args: &[String]) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-fn parse_hold_secs(args: &[String]) -> Result<u64, String> {
+fn parse_repeated_strings(args: &[String], flag: &str) -> Result<Vec<String>, String> {
+    let prefix = format!("{flag}=");
+    let mut out = Vec::new();
     let mut i = 1;
     while i < args.len() {
-        let raw = if args[i] == "--hold-secs" {
+        if args[i] == flag {
             let val = args
                 .get(i + 1)
                 .filter(|v| !v.starts_with("--") && !v.trim().is_empty())
-                .ok_or_else(|| format!("--hold-secs requires an integer in 0..={MAX_HOLD_SECS}"))?;
+                .ok_or_else(|| format!("{flag} requires a non-empty value"))?;
+            out.push(val.trim().to_string());
+            i += 2;
+            continue;
+        }
+        if let Some(val) = args[i].strip_prefix(&prefix) {
+            if val.trim().is_empty() {
+                return Err(format!("{flag} requires a non-empty value"));
+            }
+            out.push(val.trim().to_string());
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
+fn parse_bounded_u64(
+    args: &[String],
+    flag: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> Result<u64, String> {
+    let prefix = format!("{flag}=");
+    let mut i = 1;
+    while i < args.len() {
+        let raw = if args[i] == flag {
+            let val = args
+                .get(i + 1)
+                .filter(|v| !v.starts_with("--") && !v.trim().is_empty())
+                .ok_or_else(|| format!("{flag} requires an integer in {min}..={max}"))?;
             Some(val.as_str())
         } else {
-            args[i].strip_prefix("--hold-secs=")
+            args[i].strip_prefix(&prefix)
         };
         if let Some(val) = raw {
-            let secs: u64 = val
+            let parsed: u64 = val
                 .trim()
                 .parse()
-                .map_err(|_| format!("--hold-secs must be an integer in 0..={MAX_HOLD_SECS}"))?;
-            if secs > MAX_HOLD_SECS {
-                return Err(format!("--hold-secs must be <= {MAX_HOLD_SECS} seconds"));
+                .map_err(|_| format!("{flag} must be an integer in {min}..={max}"))?;
+            if parsed < min || parsed > max {
+                return Err(format!("{flag} must be in {min}..={max}"));
             }
-            return Ok(secs);
+            return Ok(parsed);
         }
         i += 1;
     }
-    Ok(0)
+    Ok(default)
 }
 
-fn parse_timeout_secs(args: &[String]) -> Result<u64, String> {
-    let mut i = 1;
-    while i < args.len() {
-        let raw = if args[i] == "--timeout-secs" {
-            let val = args
-                .get(i + 1)
-                .filter(|v| !v.starts_with("--") && !v.trim().is_empty())
-                .ok_or_else(|| {
-                    format!("--timeout-secs requires an integer in 1..={MAX_TIMEOUT_SECS}")
-                })?;
-            Some(val.as_str())
-        } else {
-            args[i].strip_prefix("--timeout-secs=")
-        };
-        if let Some(val) = raw {
-            let secs: u64 = val.trim().parse().map_err(|_| {
-                format!("--timeout-secs must be an integer in 1..={MAX_TIMEOUT_SECS}")
-            })?;
-            if secs == 0 || secs > MAX_TIMEOUT_SECS {
-                return Err(format!(
-                    "--timeout-secs must be in 1..={MAX_TIMEOUT_SECS} seconds"
-                ));
-            }
-            return Ok(secs);
-        }
-        i += 1;
-    }
-    Ok(DEFAULT_TIMEOUT_SECS)
-}
-
-fn print_verbose_outcome(out: &StepOutcome, active_macros: usize) {
+fn print_verbose_outcome(out: &StepOutcome, active_macros: usize, macro_hits: u64) {
     println!("[verbose] RouteDecision: {:?}", out.decision);
     println!("[verbose] Verification: {:?}", out.verification);
     println!(
-        "[verbose] Trace: actor_tier={:?} regime={:?} action={} target={:?} hash={} -> {} latency_ms={} token_cost={} active_macros={}",
+        "[verbose] Trace: actor_tier={:?} regime={:?} action={} target={:?} hash={} -> {} latency_ms={} token_cost={} active_macros={} macro_hits={}",
         out.trace.actor_tier,
         out.trace.regime,
         out.trace.action_name,
@@ -225,7 +232,8 @@ fn print_verbose_outcome(out: &StepOutcome, active_macros: usize) {
         out.trace.after_hash,
         out.trace.step_latency_ms,
         out.trace.token_cost,
-        active_macros
+        active_macros,
+        macro_hits
     );
 }
 
@@ -234,9 +242,10 @@ fn build_fast_actor(
     use_ollama: bool,
     verbose: bool,
     timeout_secs: u64,
+    default_url: String,
 ) -> Result<LoggingFastActor, String> {
     let inner = if !use_ollama {
-        ActiveFastActor::Demo(DemoFastActor)
+        ActiveFastActor::Demo(DemoFastActor { default_url })
     } else {
         #[cfg(feature = "ureq")]
         {
@@ -265,9 +274,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let live_cdp = args.iter().any(|a| a == "--live-cdp");
     let verbose = args.iter().any(|a| a == "--verbose" || a == "-v");
-    let ollama_model = parse_ollama_model(&args)?;
-    let hold_secs = parse_hold_secs(&args)?;
-    let timeout_secs = parse_timeout_secs(&args)?;
+    let ollama_model = parse_optional_string(&args, "--ollama-model")?;
+    let goal =
+        parse_optional_string(&args, "--goal")?.unwrap_or_else(|| "open example.com".to_string());
+    let custom_domains = parse_repeated_strings(&args, "--allow-domain")?;
+    let macro_file_arg = parse_optional_string(&args, "--macro-file")?;
+    let screenshot_dir = parse_optional_string(&args, "--screenshot-dir")?;
+    let hold_secs = parse_bounded_u64(&args, "--hold-secs", 0, 0, MAX_HOLD_SECS)?;
+    let timeout_secs = parse_bounded_u64(
+        &args,
+        "--timeout-secs",
+        DEFAULT_TIMEOUT_SECS,
+        1,
+        MAX_TIMEOUT_SECS,
+    )?;
+    let steps = parse_bounded_u64(&args, "--steps", 1, 1, MAX_STEPS as u64)? as usize;
 
     let model_tag = ollama_model.as_deref().unwrap_or("qwen2.5:3b");
     let ollama_cfg = OllamaFastActorConfig::local_default(model_tag);
@@ -277,14 +298,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ollama_cfg.model, ollama_cfg.endpoint
     );
 
-    let fast_actor = build_fast_actor(&ollama_cfg, ollama_model.is_some(), verbose, timeout_secs)?;
-    let macro_path = std::env::temp_dir().join("omega_live_demo_alaya_macros.json");
+    let default_url = custom_domains
+        .first()
+        .map(|d| format!("https://{d}"))
+        .unwrap_or_else(|| "https://example.com".to_string());
+    let fast_actor = build_fast_actor(
+        &ollama_cfg,
+        ollama_model.is_some(),
+        verbose,
+        timeout_secs,
+        default_url,
+    )?;
+
+    let (macro_path, cleanup_macro_file) = match macro_file_arg {
+        Some(path) => (PathBuf::from(path), false),
+        None => (
+            std::env::temp_dir().join("omega_live_demo_alaya_macros.json"),
+            true,
+        ),
+    };
+    if !cleanup_macro_file {
+        println!(
+            "Using persistent Alaya macro store: {}",
+            macro_path.display()
+        );
+    }
 
     if live_cdp {
-        println!("Spawning live Playwright CDP bridge: python3 scripts/cdp-bridge-helper.py");
-        let transport =
-            SubprocessBrowserBridge::spawn("python3", &["scripts/cdp-bridge-helper.py"])?;
-        let mut target = BrowserBridgeTarget::new(transport, vec!["example.com".to_string()]);
+        let mut bridge_args: Vec<String> = vec!["scripts/cdp-bridge-helper.py".to_string()];
+        if let Some(ref dir) = screenshot_dir {
+            bridge_args.push("--screenshot-dir".to_string());
+            bridge_args.push(dir.clone());
+        }
+        let bridge_arg_refs: Vec<&str> = bridge_args.iter().map(String::as_str).collect();
+        println!(
+            "Spawning live Playwright CDP bridge: python3 {}",
+            bridge_args.join(" ")
+        );
+        let transport = SubprocessBrowserBridge::spawn("python3", &bridge_arg_refs)?;
+        let allowlist = if custom_domains.is_empty() {
+            vec!["example.com".to_string()]
+        } else {
+            custom_domains
+        };
+        println!(
+            "Allowed domains: {:?} | Goal: {:?} | Steps: {}",
+            allowlist, goal, steps
+        );
+        let mut target = BrowserBridgeTarget::new(transport, allowlist);
         let init_anchor = target.init_snapshot()?;
         println!(
             "Initial live CDP anchor: domain={} hash={}",
@@ -299,25 +360,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
         )?
         .with_macro_store_path(&macro_path)?;
-        let out = runner.step("open example.com");
-        println!(
-            "Live CDP step complete: decision={} after_hash={}",
-            out.trace.decision, out.trace.after_hash
-        );
-        if verbose {
-            print_verbose_outcome(&out, runner.macro_store().active_len());
+        for step in 1..=steps {
+            let out = runner.step(&goal);
+            println!(
+                "Live CDP step {step}/{steps} complete: decision={} after_hash={} active_macros={} macro_hits={}",
+                out.trace.decision,
+                out.trace.after_hash,
+                runner.macro_store().active_len(),
+                runner.macro_hits()
+            );
+            if verbose {
+                print_verbose_outcome(&out, runner.macro_store().active_len(), runner.macro_hits());
+            }
         }
         if hold_secs > 0 {
             println!("Holding browser window open for {hold_secs}s...");
             std::thread::sleep(Duration::from_secs(hold_secs));
         }
     } else {
+        let mut allowlist = vec!["127.0.0.1".to_string()];
+        if custom_domains.is_empty() {
+            allowlist.push("example.com".to_string());
+        } else {
+            allowlist.extend(custom_domains);
+        }
         let mut target = BrowserBridgeTarget::new(
             OfflineDemoBridge {
                 url: "http://127.0.0.1:8080/".to_string(),
                 rev: 0,
             },
-            vec!["127.0.0.1".to_string(), "example.com".to_string()],
+            allowlist,
         );
         let init_anchor = target.init_snapshot()?;
         println!(
@@ -333,18 +405,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
         )?
         .with_macro_store_path(&macro_path)?;
-        let out = runner.step("open example.com");
-        println!(
-            "Dry-run bridge step complete: decision={} after_hash={} active_macros={}",
-            out.trace.decision,
-            out.trace.after_hash,
-            runner.macro_store().active_len()
-        );
-        if verbose {
-            print_verbose_outcome(&out, runner.macro_store().active_len());
+        for step in 1..=steps {
+            let out = runner.step(&goal);
+            println!(
+                "Dry-run bridge step {step}/{steps} complete: decision={} after_hash={} active_macros={} macro_hits={}",
+                out.trace.decision,
+                out.trace.after_hash,
+                runner.macro_store().active_len(),
+                runner.macro_hits()
+            );
+            if verbose {
+                print_verbose_outcome(&out, runner.macro_store().active_len(), runner.macro_hits());
+            }
         }
     }
 
-    let _ = std::fs::remove_file(&macro_path);
+    if cleanup_macro_file {
+        let _ = std::fs::remove_file(&macro_path);
+    }
     Ok(())
 }

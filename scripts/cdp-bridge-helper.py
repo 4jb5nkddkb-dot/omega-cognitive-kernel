@@ -3,7 +3,7 @@
 
 Usage (on Ubuntu / macOS / Windows with Playwright installed):
     pip install playwright && playwright install chromium
-    python3 scripts/cdp-bridge-helper.py
+    python3 scripts/cdp-bridge-helper.py [--screenshot-dir ./shots]
 
 Protocol: reads one JSON request per line from stdin (`snapshot_dom`, `navigate`,
 `click`, `type_text`) and writes one JSON `BrowserBridgeResponse` per line to stdout.
@@ -16,6 +16,39 @@ import json
 import os
 import sys
 from urllib.parse import urlparse
+
+
+def _parse_screenshot_dir(argv: list[str]) -> str | None:
+    i = 1
+    while i < len(argv):
+        if argv[i] == "--screenshot-dir" and i + 1 < len(argv):
+            val = argv[i + 1].strip()
+            if val:
+                return val
+            i += 2
+            continue
+        if argv[i].startswith("--screenshot-dir="):
+            val = argv[i].split("=", 1)[1].strip()
+            if val:
+                return val
+        i += 1
+    env_val = os.environ.get("OMEGA_CDP_SCREENSHOT_DIR", "").strip()
+    return env_val or None
+
+
+def _save_screenshot(page, screenshot_dir: str | None, step_idx: int, op: str) -> None:
+    if not screenshot_dir:
+        return
+    try:
+        os.makedirs(screenshot_dir, exist_ok=True)
+        safe_op = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in op)
+        out_path = os.path.join(screenshot_dir, f"step_{step_idx:03d}_{safe_op}.png")
+        page.screenshot(path=out_path)
+        sys.stderr.write(f"[cdp-bridge] saved screenshot: {out_path}\n")
+        sys.stderr.flush()
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write(f"[cdp-bridge] screenshot failed: {exc}\n")
+        sys.stderr.flush()
 
 
 def _dom_snapshot(page) -> dict:
@@ -51,6 +84,9 @@ def main() -> int:
         )
         return 1
 
+    screenshot_dir = _parse_screenshot_dir(sys.argv)
+    step_idx = 0
+
     with sync_playwright() as pw:
         headless = os.environ.get("OMEGA_CDP_HEADLESS", "1").strip().lower() not in (
             "0",
@@ -69,6 +105,8 @@ def main() -> int:
                     op = req.get("op")
                     if op == "snapshot_dom":
                         resp = _dom_snapshot(page)
+                        step_idx += 1
+                        _save_screenshot(page, screenshot_dir, step_idx, "snapshot_dom")
                     elif op == "navigate":
                         url = req.get("url")
                         parsed = urlparse(url) if isinstance(url, str) else None
@@ -82,12 +120,16 @@ def main() -> int:
                             )
                         page.goto(url, wait_until="domcontentloaded", timeout=15000)
                         resp = _dom_snapshot(page)
+                        step_idx += 1
+                        _save_screenshot(page, screenshot_dir, step_idx, "navigate")
                     elif op == "click":
                         selector = req.get("selector")
                         if not isinstance(selector, str) or not selector.strip():
                             raise ValueError("click requires a non-empty selector")
                         page.locator(selector).first.click(timeout=5000)
                         resp = _dom_snapshot(page)
+                        step_idx += 1
+                        _save_screenshot(page, screenshot_dir, step_idx, "click")
                     elif op == "type_text":
                         selector = req.get("selector")
                         text = req.get("text")
@@ -97,6 +139,8 @@ def main() -> int:
                             raise ValueError("type_text requires string text")
                         page.locator(selector).first.fill(text, timeout=5000)
                         resp = _dom_snapshot(page)
+                        step_idx += 1
+                        _save_screenshot(page, screenshot_dir, step_idx, "type_text")
                     else:
                         resp = {
                             "ok": False,
