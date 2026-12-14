@@ -2,7 +2,10 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 #[cfg(feature = "ureq")]
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+
+/// Maximum JSON-RPC response size accepted from an upstream MCP server (16 MiB).
+const MAX_MCP_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 #[cfg(feature = "ureq")]
 use std::time::Duration;
@@ -154,13 +157,23 @@ impl UpstreamTransport {
                 if is_notification {
                     return Ok(None);
                 }
-                let mut resp_line = String::new();
+                let mut raw_buf = Vec::new();
                 loop {
-                    resp_line.clear();
-                    let n = stdout.read_line(&mut resp_line)?;
+                    raw_buf.clear();
+                    let n = stdout
+                        .by_ref()
+                        .take((MAX_MCP_MESSAGE_BYTES as u64).saturating_add(1))
+                        .read_until(b'\n', &mut raw_buf)?;
                     if n == 0 {
                         bail!("upstream stdio MCP server closed stdout unexpectedly");
                     }
+                    if raw_buf.len() > MAX_MCP_MESSAGE_BYTES {
+                        bail!(
+                            "upstream stdio MCP response exceeded {MAX_MCP_MESSAGE_BYTES}-byte safety cap"
+                        );
+                    }
+                    let resp_line = String::from_utf8(std::mem::take(&mut raw_buf))
+                        .context("upstream stdio MCP server emitted non-UTF-8 output")?;
                     let trimmed = resp_line.trim();
                     if trimmed.is_empty() {
                         continue;
@@ -210,6 +223,8 @@ impl UpstreamTransport {
                     .to_ascii_lowercase();
                 let resp_text = resp
                     .body_mut()
+                    .with_config()
+                    .limit(MAX_MCP_MESSAGE_BYTES as u64)
                     .read_to_string()
                     .map_err(|e| anyhow!("failed to read upstream HTTP response body: {e}"))?;
 

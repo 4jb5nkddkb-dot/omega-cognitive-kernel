@@ -460,19 +460,38 @@ fn matches_any_pattern(name: &str, patterns: &[String]) -> bool {
 
 fn normalize_lexical_path(raw: &str) -> PathBuf {
     let mut out = PathBuf::new();
+    let mut is_abs = false;
     for comp in Path::new(raw).components() {
         match comp {
             Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
+            Component::Prefix(p) => {
+                is_abs = true;
+                out.push(p.as_os_str());
             }
-            other => out.push(other.as_os_str()),
+            Component::RootDir => {
+                is_abs = true;
+                out.push(comp.as_os_str());
+            }
+            Component::ParentDir => {
+                // Never silently drop leading `..` on relative paths (prevents `../../../workspace/x` bypass).
+                match out.components().next_back() {
+                    Some(Component::Normal(_)) => {
+                        out.pop();
+                    }
+                    Some(Component::RootDir) | Some(Component::Prefix(_)) if is_abs => {}
+                    _ => {
+                        out.push(Component::ParentDir.as_os_str());
+                    }
+                }
+            }
+            Component::Normal(seg) => out.push(seg),
         }
     }
     out
 }
 
-fn extract_path_candidates(arguments: Option<&Value>) -> Vec<String> {
+fn collect_path_candidates(val: &Value, depth: usize, out: &mut Vec<String>) {
+    const MAX_JSON_DEPTH: usize = 16;
     const PATH_KEYS: &[&str] = &[
         "path",
         "paths",
@@ -485,23 +504,46 @@ fn extract_path_candidates(arguments: Option<&Value>) -> Vec<String> {
         "root",
         "target",
     ];
-    let Some(obj) = arguments.and_then(Value::as_object) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for key in PATH_KEYS {
-        if let Some(val) = obj.get(*key) {
-            if let Some(s) = val.as_str() {
-                out.push(s.to_string());
-            } else if let Some(arr) = val.as_array() {
-                for item in arr {
-                    if let Some(s) = item.as_str() {
+    if depth > MAX_JSON_DEPTH {
+        return;
+    }
+    match val {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if PATH_KEYS.contains(&k.as_str()) {
+                    if let Some(s) = v.as_str() {
                         out.push(s.to_string());
+                    } else if let Some(arr) = v.as_array() {
+                        for item in arr {
+                            if let Some(s) = item.as_str() {
+                                out.push(s.to_string());
+                            } else {
+                                collect_path_candidates(item, depth + 1, out);
+                            }
+                        }
+                    } else {
+                        collect_path_candidates(v, depth + 1, out);
                     }
+                } else {
+                    collect_path_candidates(v, depth + 1, out);
                 }
             }
         }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_path_candidates(item, depth + 1, out);
+            }
+        }
+        _ => {}
     }
+}
+
+fn extract_path_candidates(arguments: Option<&Value>) -> Vec<String> {
+    let Some(val) = arguments else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    collect_path_candidates(val, 0, &mut out);
     out
 }
 
@@ -512,6 +554,9 @@ fn check_path_arguments(arguments: Option<&Value>, allowed_prefixes: &[String]) 
         .map(|p| normalize_lexical_path(p))
         .collect();
     for raw in candidates {
+        if raw.contains('\0') {
+            return Some("path argument contains forbidden NUL byte".to_string());
+        }
         let norm = normalize_lexical_path(&raw);
         let permitted = normalized_prefixes
             .iter()
