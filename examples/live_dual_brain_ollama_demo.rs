@@ -19,7 +19,9 @@ use omega_cognitive_kernel::computer_use::{
     SubprocessBrowserBridge,
 };
 #[cfg(feature = "ureq")]
-use omega_cognitive_kernel::computer_use::{ProviderFastActor, ProviderSlowPlanner};
+use omega_cognitive_kernel::computer_use::{
+    FallbackSlowPlanner, ProviderFastActor, ProviderSlowPlanner,
+};
 use omega_cognitive_kernel::dual_brain::{
     ActionRiskTier, ComputerAction, DualBrainRouter, FastActor, FastProposal, ScreenAnchor,
     SlowPlan, SlowPlanner,
@@ -32,6 +34,7 @@ const MAX_HOLD_SECS: u64 = 300;
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_TIMEOUT_SECS: u64 = 600;
 const MAX_STEPS: usize = 20;
+const MAX_HEDGE_SECS: u64 = 60;
 
 struct OfflineDemoBridge {
     url: String,
@@ -146,6 +149,13 @@ enum ActiveSlowPlanner {
     Demo(DemoSlowPlanner),
     #[cfg(feature = "ureq")]
     Provider(ProviderSlowPlanner<OpenAiCompatibleProvider>),
+    #[cfg(feature = "ureq")]
+    Failover(
+        FallbackSlowPlanner<
+            ProviderSlowPlanner<OpenAiCompatibleProvider>,
+            ProviderSlowPlanner<OpenAiCompatibleProvider>,
+        >,
+    ),
 }
 
 impl SlowPlanner for ActiveSlowPlanner {
@@ -160,6 +170,8 @@ impl SlowPlanner for ActiveSlowPlanner {
             Self::Demo(s) => s.plan_recovery(anchor, goal, reason, wall_hits),
             #[cfg(feature = "ureq")]
             Self::Provider(s) => s.plan_recovery(anchor, goal, reason, wall_hits),
+            #[cfg(feature = "ureq")]
+            Self::Failover(s) => s.plan_recovery(anchor, goal, reason, wall_hits),
         }
     }
 }
@@ -301,6 +313,39 @@ fn parse_bounded_u64(
         i += 1;
     }
     Ok(default)
+}
+
+fn parse_optional_bounded_u64(
+    args: &[String],
+    flag: &str,
+    min: u64,
+    max: u64,
+) -> Result<Option<u64>, String> {
+    let prefix = format!("{flag}=");
+    let mut i = 1;
+    while i < args.len() {
+        let raw = if args[i] == flag {
+            let val = args
+                .get(i + 1)
+                .filter(|v| !v.starts_with("--") && !v.trim().is_empty())
+                .ok_or_else(|| format!("{flag} requires an integer in {min}..={max}"))?;
+            Some(val.as_str())
+        } else {
+            args[i].strip_prefix(&prefix)
+        };
+        if let Some(val) = raw {
+            let parsed: u64 = val
+                .trim()
+                .parse()
+                .map_err(|_| format!("{flag} must be an integer in {min}..={max}"))?;
+            if parsed < min || parsed > max {
+                return Err(format!("{flag} must be in {min}..={max}"));
+            }
+            return Ok(Some(parsed));
+        }
+        i += 1;
+    }
+    Ok(None)
 }
 
 fn print_verbose_outcome(out: &StepOutcome, active_macros: usize, macro_hits: u64) {
@@ -518,13 +563,65 @@ fn build_fast_actor(
     Ok(LoggingFastActor { inner, verbose })
 }
 
+#[cfg(feature = "ureq")]
+fn build_single_slow_provider(
+    role_label: &str,
+    model: &str,
+    base_url: Option<&str>,
+    api_key_env: Option<&str>,
+    timeout_secs: u64,
+) -> Result<ProviderSlowPlanner<OpenAiCompatibleProvider>, String> {
+    let provider = if let Some(url) = base_url {
+        let api_key = match api_key_env {
+            Some(env_name) => {
+                let val = std::env::var(env_name)
+                    .map_err(|_| format!("{role_label} api-key-env {env_name} is not set"))?;
+                if val.trim().is_empty() {
+                    return Err(format!("{role_label} api-key-env {env_name} is empty"));
+                }
+                Some(val)
+            }
+            None => None,
+        };
+        let cfg = OpenAiCompatibleConfig {
+            base_url: url.trim_end_matches('/').to_string(),
+            model: model.to_string(),
+            api_key,
+            timeout_secs,
+        };
+        println!(
+            "Connected {role_label} SlowPlanner: model={} base_url={} timeout_secs={}",
+            cfg.model, cfg.base_url, timeout_secs
+        );
+        OpenAiCompatibleProvider::new(cfg)
+            .map_err(|e| format!("{role_label} provider init: {e}"))?
+    } else {
+        let cfg = OllamaFastActorConfig::local_default(model);
+        cfg.validate()?;
+        println!(
+            "Connected {role_label} local Ollama SlowPlanner: model={} endpoint={} timeout_secs={}",
+            cfg.model, cfg.endpoint, timeout_secs
+        );
+        cfg.build_provider(timeout_secs)?
+    };
+    Ok(ProviderSlowPlanner::new(provider, Some(model.to_string())))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_slow_planner(
     slow_model: Option<&str>,
     slow_base_url: Option<&str>,
     slow_api_key_env: Option<&str>,
+    backup_model: Option<&str>,
+    backup_base_url: Option<&str>,
+    backup_api_key_env: Option<&str>,
+    hedge_secs: Option<u64>,
     verbose: bool,
     timeout_secs: u64,
 ) -> Result<LoggingSlowPlanner, String> {
+    if backup_model.is_some() && slow_model.is_none() {
+        return Err("--backup-slow-model requires --slow-model to be set".to_string());
+    }
     let Some(model) = slow_model else {
         return Ok(LoggingSlowPlanner {
             inner: ActiveSlowPlanner::Demo(DemoSlowPlanner),
@@ -534,46 +631,37 @@ fn build_slow_planner(
 
     #[cfg(feature = "ureq")]
     {
-        let provider = if let Some(base_url) = slow_base_url {
-            let api_key = match slow_api_key_env {
-                Some(env_name) => {
-                    let val = std::env::var(env_name).map_err(|_| {
-                        format!("--slow-api-key-env {env_name} is not set in environment")
-                    })?;
-                    if val.trim().is_empty() {
-                        return Err(format!("--slow-api-key-env {env_name} is empty"));
-                    }
-                    Some(val)
-                }
-                None => None,
-            };
-            let cfg = OpenAiCompatibleConfig {
-                base_url: base_url.trim_end_matches('/').to_string(),
-                model: model.to_string(),
-                api_key,
+        let primary = build_single_slow_provider(
+            "primary",
+            model,
+            slow_base_url,
+            slow_api_key_env,
+            timeout_secs,
+        )?;
+        let inner = if let Some(b_model) = backup_model {
+            let backup = build_single_slow_provider(
+                "backup",
+                b_model,
+                backup_base_url,
+                backup_api_key_env,
                 timeout_secs,
-            };
-            println!(
-                "Connected live SlowPlanner: model={} base_url={} timeout_secs={}",
-                cfg.model, cfg.base_url, timeout_secs
-            );
-            OpenAiCompatibleProvider::new(cfg).map_err(|e| format!("slow provider init: {e}"))?
+            )?;
+            let mut failover = FallbackSlowPlanner::new(primary, backup);
+            if let Some(secs) = hedge_secs {
+                println!(
+                    "Enabled hedged SlowPlanner failover: backup launches after {secs}s if primary has not answered"
+                );
+                failover = failover.with_hedge_after(Duration::from_secs(secs));
+            } else {
+                println!(
+                    "Enabled sequential SlowPlanner failover: backup runs if primary fails or returns unverified JSON"
+                );
+            }
+            ActiveSlowPlanner::Failover(failover)
         } else {
-            let cfg = OllamaFastActorConfig::local_default(model);
-            cfg.validate()?;
-            println!(
-                "Connected live local Ollama SlowPlanner: model={} endpoint={} timeout_secs={}",
-                cfg.model, cfg.endpoint, timeout_secs
-            );
-            cfg.build_provider(timeout_secs)?
+            ActiveSlowPlanner::Provider(primary)
         };
-        Ok(LoggingSlowPlanner {
-            inner: ActiveSlowPlanner::Provider(ProviderSlowPlanner::new(
-                provider,
-                Some(model.to_string()),
-            )),
-            verbose,
-        })
+        Ok(LoggingSlowPlanner { inner, verbose })
     }
 
     #[cfg(not(feature = "ureq"))]
@@ -582,6 +670,10 @@ fn build_slow_planner(
             model,
             slow_base_url,
             slow_api_key_env,
+            backup_model,
+            backup_base_url,
+            backup_api_key_env,
+            hedge_secs,
             verbose,
             timeout_secs,
         );
@@ -707,6 +799,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let slow_model = parse_optional_string(&args, "--slow-model")?;
     let slow_base_url = parse_optional_string(&args, "--slow-base-url")?;
     let slow_api_key_env = parse_optional_string(&args, "--slow-api-key-env")?;
+    let backup_slow_model = parse_optional_string(&args, "--backup-slow-model")?;
+    let backup_slow_base_url = parse_optional_string(&args, "--backup-slow-base-url")?;
+    let backup_slow_api_key_env = parse_optional_string(&args, "--backup-slow-api-key-env")?;
+    let slow_hedge_secs =
+        parse_optional_bounded_u64(&args, "--slow-hedge-secs", 0, MAX_HEDGE_SECS)?;
     let goal =
         parse_optional_string(&args, "--goal")?.unwrap_or_else(|| "open example.com".to_string());
     let custom_domains = parse_repeated_strings(&args, "--allow-domain")?;
@@ -747,6 +844,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         slow_model.as_deref(),
         slow_base_url.as_deref(),
         slow_api_key_env.as_deref(),
+        backup_slow_model.as_deref(),
+        backup_slow_base_url.as_deref(),
+        backup_slow_api_key_env.as_deref(),
+        slow_hedge_secs,
         verbose,
         timeout_secs,
     )?;

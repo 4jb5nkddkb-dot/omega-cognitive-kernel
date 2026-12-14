@@ -7,8 +7,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -762,6 +763,202 @@ impl<P: ModelProvider> SlowPlanner for ProviderSlowPlanner<P> {
                 calibration_note: "malformed slow planner JSON".to_string(),
                 verified: false,
             },
+        }
+    }
+}
+
+/// Multi-provider [`SlowPlanner`] supporting sequential failover and optional hedged racing.
+///
+/// - **Sequential failover** (`hedge_after = None`): invokes `primary` first and only calls
+///   `backup` if `primary` returns `verified == false` (e.g. HTTP 429, timeout, or bad JSON).
+/// - **Hedged race** (`hedge_after = Some(delay)`): launches `primary` first and waits up to
+///   `delay`. If `primary` has not returned a verified plan by then, launches `backup`
+///   concurrently and returns whichever planner produces a `verified == true` plan first
+///   without blocking on the slower straggler.
+pub struct FallbackSlowPlanner<P: SlowPlanner + Send + 'static, B: SlowPlanner + Send + 'static> {
+    primary: Arc<Mutex<P>>,
+    backup: Arc<Mutex<B>>,
+    hedge_after: Option<Duration>,
+    primary_wins: Arc<AtomicU64>,
+    backup_wins: Arc<AtomicU64>,
+}
+
+impl<P: SlowPlanner + Send + 'static, B: SlowPlanner + Send + 'static> FallbackSlowPlanner<P, B> {
+    /// Creates a sequential failover planner (`primary` -> `backup` on unverified plan).
+    pub fn new(primary: P, backup: B) -> Self {
+        Self {
+            primary: Arc::new(Mutex::new(primary)),
+            backup: Arc::new(Mutex::new(backup)),
+            hedge_after: None,
+            primary_wins: Arc::new(AtomicU64::new(0)),
+            backup_wins: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Enables hedged racing: if `primary` does not finish within `delay`, `backup` is
+    /// launched concurrently and the first verified plan wins.
+    pub fn with_hedge_after(mut self, delay: Duration) -> Self {
+        self.hedge_after = Some(delay);
+        self
+    }
+
+    /// Returns how many times the primary planner produced the winning verified plan.
+    pub fn primary_wins(&self) -> u64 {
+        self.primary_wins.load(Ordering::SeqCst)
+    }
+
+    /// Returns how many times the backup planner produced the winning verified plan.
+    pub fn backup_wins(&self) -> u64 {
+        self.backup_wins.load(Ordering::SeqCst)
+    }
+
+    fn unverified_plan(note: impl Into<String>) -> SlowPlan {
+        SlowPlan {
+            action: ComputerAction {
+                name: "read_dom".to_string(),
+                target: String::new(),
+                risk_tier: ActionRiskTier::Read,
+                expected_state_hash: None,
+                approval_token: None,
+            },
+            calibration_note: note.into(),
+            verified: false,
+        }
+    }
+
+    fn call_backup(
+        &self,
+        anchor: &ScreenAnchor,
+        goal: &str,
+        reason: &str,
+        wall_hits: &[String],
+        primary_note: &str,
+    ) -> SlowPlan {
+        let mut plan = match self.backup.lock() {
+            Ok(mut guard) => guard.plan_recovery(anchor, goal, reason, wall_hits),
+            Err(_) => Self::unverified_plan("backup slow planner lock poisoned"),
+        };
+        if plan.verified {
+            self.backup_wins.fetch_add(1, Ordering::SeqCst);
+        }
+        plan.calibration_note = format!(
+            "[backup after primary: {primary_note}] {}",
+            plan.calibration_note
+        );
+        plan
+    }
+}
+
+impl<P: SlowPlanner + Send + 'static, B: SlowPlanner + Send + 'static> SlowPlanner
+    for FallbackSlowPlanner<P, B>
+{
+    fn plan_recovery(
+        &mut self,
+        anchor: &ScreenAnchor,
+        goal: &str,
+        reason: &str,
+        wall_hits: &[String],
+    ) -> SlowPlan {
+        let Some(delay) = self.hedge_after else {
+            let primary_note = match self.primary.try_lock() {
+                Ok(mut guard) => {
+                    let plan = guard.plan_recovery(anchor, goal, reason, wall_hits);
+                    if plan.verified {
+                        self.primary_wins.fetch_add(1, Ordering::SeqCst);
+                        return plan;
+                    }
+                    plan.calibration_note
+                }
+                Err(_) => "primary busy or unavailable".to_string(),
+            };
+            return self.call_backup(anchor, goal, reason, wall_hits, &primary_note);
+        };
+
+        let (tx, rx) = mpsc::channel::<(bool, SlowPlan)>();
+
+        let p_arc = Arc::clone(&self.primary);
+        let p_tx = tx.clone();
+        let p_anchor = anchor.clone();
+        let p_goal = goal.to_string();
+        let p_reason = reason.to_string();
+        let p_walls = wall_hits.to_vec();
+        std::thread::spawn(move || {
+            let plan = match p_arc.try_lock() {
+                Ok(mut guard) => guard.plan_recovery(&p_anchor, &p_goal, &p_reason, &p_walls),
+                Err(_) => Self::unverified_plan("primary busy"),
+            };
+            let _ = p_tx.send((true, plan));
+        });
+
+        match rx.recv_timeout(delay) {
+            Ok((true, plan)) if plan.verified => {
+                self.primary_wins.fetch_add(1, Ordering::SeqCst);
+                return plan;
+            }
+            Ok((true, primary_plan)) => {
+                return self.call_backup(
+                    anchor,
+                    goal,
+                    reason,
+                    wall_hits,
+                    &primary_plan.calibration_note,
+                );
+            }
+            Ok((false, mut backup_plan)) => {
+                if backup_plan.verified {
+                    self.backup_wins.fetch_add(1, Ordering::SeqCst);
+                }
+                backup_plan.calibration_note =
+                    format!("[hedged backup won] {}", backup_plan.calibration_note);
+                return backup_plan;
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return self.call_backup(anchor, goal, reason, wall_hits, "primary channel closed");
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+
+        let b_arc = Arc::clone(&self.backup);
+        let b_tx = tx;
+        let b_anchor = anchor.clone();
+        let b_goal = goal.to_string();
+        let b_reason = reason.to_string();
+        let b_walls = wall_hits.to_vec();
+        std::thread::spawn(move || {
+            let plan = match b_arc.try_lock() {
+                Ok(mut guard) => guard.plan_recovery(&b_anchor, &b_goal, &b_reason, &b_walls),
+                Err(_) => Self::unverified_plan("backup busy"),
+            };
+            let _ = b_tx.send((false, plan));
+        });
+
+        match rx.recv() {
+            Ok((is_primary, mut first)) if first.verified => {
+                if is_primary {
+                    self.primary_wins.fetch_add(1, Ordering::SeqCst);
+                } else {
+                    self.backup_wins.fetch_add(1, Ordering::SeqCst);
+                    first.calibration_note =
+                        format!("[hedged backup won] {}", first.calibration_note);
+                }
+                first
+            }
+            Ok((_, first_unverified)) => match rx.recv() {
+                Ok((is_primary, mut second)) => {
+                    if second.verified {
+                        if is_primary {
+                            self.primary_wins.fetch_add(1, Ordering::SeqCst);
+                        } else {
+                            self.backup_wins.fetch_add(1, Ordering::SeqCst);
+                            second.calibration_note =
+                                format!("[hedged backup won] {}", second.calibration_note);
+                        }
+                    }
+                    second
+                }
+                Err(_) => first_unverified,
+            },
+            Err(_) => Self::unverified_plan("both primary and backup slow planners disconnected"),
         }
     }
 }
@@ -2097,5 +2294,137 @@ mod tests {
         assert!(
             serde_json::from_str::<FastActorJsonPayload>(extract_json_object(invalid)).is_err()
         );
+    }
+
+    struct StubSlowPlanner {
+        target: &'static str,
+        verified: bool,
+        delay: Duration,
+        calls: Arc<AtomicU64>,
+    }
+
+    impl SlowPlanner for StubSlowPlanner {
+        fn plan_recovery(
+            &mut self,
+            _anchor: &ScreenAnchor,
+            _goal: &str,
+            _reason: &str,
+            _wall_hits: &[String],
+        ) -> SlowPlan {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if !self.delay.is_zero() {
+                std::thread::sleep(self.delay);
+            }
+            SlowPlan {
+                action: ComputerAction {
+                    name: "navigate".to_string(),
+                    target: self.target.to_string(),
+                    risk_tier: ActionRiskTier::ClickSafe,
+                    expected_state_hash: None,
+                    approval_token: None,
+                },
+                calibration_note: format!("stub:{}", self.target),
+                verified: self.verified,
+            }
+        }
+    }
+
+    #[test]
+    fn fallback_slow_planner_uses_primary_without_calling_backup_when_verified() {
+        let p_calls = Arc::new(AtomicU64::new(0));
+        let b_calls = Arc::new(AtomicU64::new(0));
+        let mut planner = FallbackSlowPlanner::new(
+            StubSlowPlanner {
+                target: "https://primary.example",
+                verified: true,
+                delay: Duration::ZERO,
+                calls: Arc::clone(&p_calls),
+            },
+            StubSlowPlanner {
+                target: "https://backup.example",
+                verified: true,
+                delay: Duration::ZERO,
+                calls: Arc::clone(&b_calls),
+            },
+        );
+        let anchor = ScreenAnchor {
+            domain: "example.com".to_string(),
+            state_hash: "abc".to_string(),
+            summary: "test".to_string(),
+        };
+        let plan = planner.plan_recovery(&anchor, "open", "timeout", &[]);
+        assert!(plan.verified);
+        assert_eq!(plan.action.target, "https://primary.example");
+        assert_eq!(p_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(b_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(planner.primary_wins(), 1);
+        assert_eq!(planner.backup_wins(), 0);
+    }
+
+    #[test]
+    fn fallback_slow_planner_fails_over_to_backup_when_primary_unverified() {
+        let p_calls = Arc::new(AtomicU64::new(0));
+        let b_calls = Arc::new(AtomicU64::new(0));
+        let mut planner = FallbackSlowPlanner::new(
+            StubSlowPlanner {
+                target: "https://primary.example",
+                verified: false,
+                delay: Duration::ZERO,
+                calls: Arc::clone(&p_calls),
+            },
+            StubSlowPlanner {
+                target: "https://backup.example",
+                verified: true,
+                delay: Duration::ZERO,
+                calls: Arc::clone(&b_calls),
+            },
+        );
+        let anchor = ScreenAnchor {
+            domain: "example.com".to_string(),
+            state_hash: "abc".to_string(),
+            summary: "test".to_string(),
+        };
+        let plan = planner.plan_recovery(&anchor, "open", "429", &[]);
+        assert!(plan.verified);
+        assert_eq!(plan.action.target, "https://backup.example");
+        assert!(plan.calibration_note.contains("backup after primary"));
+        assert_eq!(p_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(b_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(planner.primary_wins(), 0);
+        assert_eq!(planner.backup_wins(), 1);
+    }
+
+    #[test]
+    fn fallback_slow_planner_hedged_race_returns_fast_backup_without_blocking_on_slow_primary() {
+        let p_calls = Arc::new(AtomicU64::new(0));
+        let b_calls = Arc::new(AtomicU64::new(0));
+        let mut planner = FallbackSlowPlanner::new(
+            StubSlowPlanner {
+                target: "https://slow-primary.example",
+                verified: true,
+                delay: Duration::from_millis(450),
+                calls: Arc::clone(&p_calls),
+            },
+            StubSlowPlanner {
+                target: "https://fast-backup.example",
+                verified: true,
+                delay: Duration::ZERO,
+                calls: Arc::clone(&b_calls),
+            },
+        )
+        .with_hedge_after(Duration::from_millis(25));
+        let anchor = ScreenAnchor {
+            domain: "example.com".to_string(),
+            state_hash: "abc".to_string(),
+            summary: "test".to_string(),
+        };
+        let started = Instant::now();
+        let plan = planner.plan_recovery(&anchor, "open", "slow", &[]);
+        let elapsed = started.elapsed();
+        assert!(plan.verified);
+        assert_eq!(plan.action.target, "https://fast-backup.example");
+        assert!(plan.calibration_note.contains("hedged backup won"));
+        assert!(elapsed < Duration::from_millis(300), "elapsed={elapsed:?}");
+        assert_eq!(planner.backup_wins(), 1);
     }
 }
