@@ -1,5 +1,12 @@
 # Agent workflow
 
+## Positioning & scope gate
+
+Before proposing or implementing any new feature, check [`POSITIONING.md`](POSITIONING.md):
+
+1. Verify the change aligns with one of the three core pillars (Fail-Closed Safety Gates, Deterministic Anti-Drift & Dual-Brain Cost Control, or Tamper-Evident Audit & Embeddable Core) and violates none of the Non-Goals.
+2. Run the **3-Question Admission Gate** in `POSITIONING.md`. If fewer than 2 answers are "Yes", do not open a feature branch—record the idea in `docs/BACKLOG_IDEAS.md` and return to the active tracks.
+
 ## Pre-PR code review
 
 Before opening or updating a pull request (or reporting a code-modifying task complete), run a two-stage self-review following `skills/code-review/SKILL.md`:
