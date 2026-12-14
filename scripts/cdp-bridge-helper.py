@@ -54,23 +54,46 @@ def _save_screenshot(page, screenshot_dir: str | None, step_idx: int, op: str) -
 def _dom_snapshot(page) -> dict:
     url = page.url or "about:blank"
     domain = (urlparse(url).hostname or "local").lower()
-    title = page.title() or ""
-    # Extract compact interactive element digest (no full-page pixel dump).
-    summary = page.evaluate(
+    title = (page.title() or "").replace("\n", " ").strip()
+    # Extract compact interactive element digest for hashing + bounded UI preview for FastActor.
+    dom_info = page.evaluate(
         """() => {
-            const nodes = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role="button"]'))
-                .slice(0, 60)
-                .map(el => `${el.tagName.toLowerCase()}#${el.id || ''}:${(el.innerText || el.value || el.name || '').slice(0, 32)}`);
-            return nodes.join('|');
+            const els = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role="button"]'));
+            const hashNodes = els.slice(0, 60).map(el =>
+                `${el.tagName.toLowerCase()}#${el.id || ''}:${(el.innerText || el.value || el.name || '').slice(0, 32)}`
+            );
+            const uiItems = [];
+            for (const el of els) {
+                if (uiItems.length >= 15) break;
+                const style = window.getComputedStyle(el);
+                if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+                const tag = el.tagName.toLowerCase();
+                const id = el.id ? `#${el.id}` : '';
+                const nameAttr = (!el.id && el.getAttribute('name')) ? `[name="${el.getAttribute('name')}"]` : '';
+                const rawLabel = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.value || '').replace(/\\s+/g, ' ').trim().slice(0, 28);
+                const href = tag === 'a' ? (el.getAttribute('href') || '').trim().slice(0, 40) : '';
+                if (!id && !nameAttr && !rawLabel && !href) continue;
+                let item = `${tag}${id}${nameAttr}`;
+                if (rawLabel) item += `:${rawLabel}`;
+                if (href) item += `(${href})`;
+                uiItems.push(item);
+            }
+            return { hashSummary: hashNodes.join('|'), uiPreview: uiItems.join('; ') };
         }"""
     )
+    summary = dom_info.get("hashSummary", "") if isinstance(dom_info, dict) else ""
+    ui_preview = dom_info.get("uiPreview", "") if isinstance(dom_info, dict) else ""
     digest_src = f"{domain}|{url}|{title}|{summary}".encode("utf-8", errors="replace")
     dom_hash = hashlib.sha256(digest_src).hexdigest()[:16]
+    dom_summary = f"title={title[:48]} | url={url[:80]}"
+    if ui_preview:
+        dom_summary = f"{dom_summary} | ui={ui_preview}"
+    dom_summary = dom_summary[:600]
     return {
         "ok": True,
         "domain": domain,
         "url": url,
-        "dom_summary": f"title={title[:48]}",
+        "dom_summary": dom_summary,
         "dom_hash": dom_hash,
     }
 
