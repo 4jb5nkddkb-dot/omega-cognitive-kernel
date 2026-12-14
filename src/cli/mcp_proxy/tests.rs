@@ -156,3 +156,45 @@ fn adaptive_valve_tightens_recovers_and_resets_cleanly() {
     assert!(reset_msg.contains("10"));
     assert_eq!(engine.effective_max_calls_per_minute(), Some(10));
 }
+
+#[test]
+fn policy_engine_blocks_relative_parent_traversal_nested_paths_and_nul_bytes() {
+    let policy = McpProxyPolicy {
+        allowed_path_prefixes: vec!["workspace".to_string()],
+        ..McpProxyPolicy::default()
+    };
+    let mut engine = ProxyPolicyEngine::new(policy);
+    let now = Instant::now();
+
+    // Leading `..` must never be silently stripped into `workspace/secret`.
+    let rel_escape = engine.evaluate_tool_call(
+        "read_file",
+        Some(&json!({"path": "../../../workspace/secret"})),
+        now,
+    );
+    assert!(!rel_escape.allowed);
+
+    // Nested path fields inside arrays/objects must be inspected.
+    let nested_escape = engine.evaluate_tool_call(
+        "batch_edit",
+        Some(&json!({"edits": [{"path": "/etc/passwd"}]})),
+        now,
+    );
+    assert!(!nested_escape.allowed);
+
+    // NUL byte must fail closed.
+    let nul_escape = engine.evaluate_tool_call(
+        "read_file",
+        Some(&json!({"path": "workspace/ok\0.txt"})),
+        now,
+    );
+    assert!(!nul_escape.allowed);
+
+    // Valid relative path inside workspace passes.
+    let ok = engine.evaluate_tool_call(
+        "read_file",
+        Some(&json!({"edits": [{"path": "workspace/src/main.rs"}]})),
+        now,
+    );
+    assert!(ok.allowed);
+}

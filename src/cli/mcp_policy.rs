@@ -1,9 +1,10 @@
 use anyhow::{bail, Context, Result};
 use omega_cognitive_kernel::safety::crypto::sha256;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::mcp_proxy::McpProxyPolicy;
@@ -62,6 +63,37 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+static POLICY_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn atomic_write_json(path: &Path, bytes: &[u8]) -> Result<()> {
+    let seq = POLICY_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(format!(".tmp.{}.{seq}", std::process::id()));
+    let tmp_path = PathBuf::from(tmp_os);
+    {
+        let mut f = File::create(&tmp_path)
+            .with_context(|| format!("failed to create temp policy file {}", tmp_path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+        }
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| {
+            format!(
+                "failed to atomically rename {} -> {}",
+                tmp_path.display(),
+                path.display()
+            )
+        });
+    }
+    Ok(())
 }
 
 fn hex_sha256(bytes: &[u8]) -> String {
@@ -125,6 +157,15 @@ impl PolicyStore {
         })?;
         let rec: PolicyVersionRecord = serde_json::from_str(&raw)
             .with_context(|| format!("failed to parse policy version {}", vp.display()))?;
+        let canonical = serde_json::to_vec(&rec.policy)?;
+        let actual_sha = hex_sha256(&canonical);
+        if !actual_sha.eq_ignore_ascii_case(rec.sha256.trim()) {
+            bail!(
+                "policy '{name}' v{version} failed SHA-256 integrity check (expected {}, got {actual_sha})",
+                rec.sha256
+            );
+        }
+        rec.policy.validate()?;
         Ok(rec)
     }
 
@@ -203,11 +244,9 @@ impl PolicyStore {
             policy,
         };
 
-        // Write immutable version snapshot atomically via temp file.
+        // Write immutable version snapshot atomically via unique temp file + fsync.
         let vp = self.version_path(&name, next_version);
-        let vp_tmp = vp.with_extension("json.tmp");
-        fs::write(&vp_tmp, serde_json::to_string_pretty(&record)?)?;
-        fs::rename(&vp_tmp, &vp)?;
+        atomic_write_json(&vp, serde_json::to_string_pretty(&record)?.as_bytes())?;
 
         // Update head pointer atomically.
         let new_head = PolicyHead {
@@ -216,9 +255,7 @@ impl PolicyStore {
             updated_at_ms: ts,
         };
         let hp = self.head_path(&name);
-        let hp_tmp = hp.with_extension("json.tmp");
-        fs::write(&hp_tmp, serde_json::to_string_pretty(&new_head)?)?;
-        fs::rename(&hp_tmp, &hp)?;
+        atomic_write_json(&hp, serde_json::to_string_pretty(&new_head)?.as_bytes())?;
 
         // Append chronological audit event.
         let event = PolicyAuditEvent {
@@ -521,6 +558,37 @@ mod tests {
             .export_policy("toml-guard", None, "toml")
             .expect("export toml");
         assert!(exported.contains("max_calls_per_minute = 15"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn policy_store_rejects_tampered_policy_version_fail_closed() {
+        let dir = temp_store_dir("omega-policy-tamper");
+        let store = PolicyStore::new(dir.join("policies"));
+        let p_file = dir.join("p1.json");
+        fs::write(
+            &p_file,
+            r#"{"default_action":"deny","deny_tools":["delete_*"]}"#,
+        )
+        .expect("write policy");
+        let rec = store
+            .import_file("tamper-guard", &p_file, "alice", None)
+            .expect("import");
+        assert_eq!(rec.version, 1);
+
+        let vp = dir
+            .join("policies")
+            .join("tamper-guard")
+            .join("versions")
+            .join("v0001.json");
+        let raw = fs::read_to_string(&vp).expect("read version");
+        let tampered = raw.replace(r#""deny""#, r#""allow""#);
+        fs::write(&vp, tampered).expect("write tampered");
+
+        let err = store
+            .load_current("tamper-guard")
+            .expect_err("tampered policy must fail SHA-256 check");
+        assert!(err.to_string().contains("SHA-256 integrity check"));
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -191,7 +191,8 @@ fn verify_hs256_jwt(token: &str, oidc: &OidcConfig, now_secs: u64) -> Result<Cal
     let secret = oidc
         .hs256_secret
         .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("OIDC hs256_secret is not configured"))?;
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("OIDC hs256_secret is not configured or empty"))?;
     let mut parts = token.split('.');
     let header_b64 = parts
         .next()
@@ -239,6 +240,11 @@ fn verify_hs256_jwt(token: &str, oidc: &OidcConfig, now_secs: u64) -> Result<Cal
             bail!("JWT audience mismatch");
         }
     }
+    if let Some(nbf) = claims.get("nbf").and_then(Value::as_u64) {
+        if now_secs < nbf {
+            bail!("JWT is not yet valid (nbf)");
+        }
+    }
     if let Some(exp) = claims.get("exp").and_then(Value::as_u64) {
         if now_secs >= exp {
             bail!("JWT expired");
@@ -268,8 +274,38 @@ fn verify_hs256_jwt(token: &str, oidc: &OidcConfig, now_secs: u64) -> Result<Cal
     })
 }
 
+fn validate_oidc_userinfo_url(url: &str) -> Result<()> {
+    let trimmed = url.trim();
+    if trimmed.starts_with("https://") {
+        return Ok(());
+    }
+    if let Some(rest) = trimmed.strip_prefix("http://") {
+        let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+        let host = if authority.starts_with('[') {
+            authority
+                .split(']')
+                .next()
+                .map(|h| format!("{h}]"))
+                .unwrap_or_default()
+        } else {
+            authority.split(':').next().unwrap_or("").to_string()
+        };
+        if matches!(
+            host.to_ascii_lowercase().as_str(),
+            "127.0.0.1" | "localhost" | "[::1]"
+        ) {
+            return Ok(());
+        }
+    }
+    bail!(
+        "refusing non-HTTPS remote OIDC userinfo_url {url:?}; only https:// (or loopback http://) is permitted"
+    )
+}
+
 #[cfg(feature = "ureq")]
 fn verify_oidc_userinfo(token: &str, url: &str) -> Result<CallerIdentity> {
+    const MAX_USERINFO_BYTES: u64 = 1024 * 1024;
+    validate_oidc_userinfo_url(url)?;
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(5)))
         .http_status_as_error(false)
@@ -283,6 +319,8 @@ fn verify_oidc_userinfo(token: &str, url: &str) -> Result<CallerIdentity> {
     let status = resp.status().as_u16();
     let body = resp
         .body_mut()
+        .with_config()
+        .limit(MAX_USERINFO_BYTES)
         .read_to_string()
         .map_err(|e| anyhow::anyhow!("failed to read OIDC userinfo body: {e}"))?;
     if !(200..300).contains(&status) {
@@ -489,5 +527,28 @@ mod tests {
         assert!(
             authenticate_credential(&cfg, &PresentedCredential::Bearer(wrong_sig), 1500).is_err()
         );
+
+        let future_nbf = sign_hs256_jwt_for_test(
+            &json!({
+                "iss": "https://auth.omega.local",
+                "aud": "omega-mcp-guard",
+                "sub": "user-alice",
+                "nbf": 1800,
+                "exp": 2000
+            }),
+            secret,
+        );
+        assert!(
+            authenticate_credential(&cfg, &PresentedCredential::Bearer(future_nbf), 1500).is_err()
+        );
+    }
+
+    #[test]
+    fn oidc_userinfo_url_enforces_https_except_loopback() {
+        assert!(validate_oidc_userinfo_url("https://idp.example.com/userinfo").is_ok());
+        assert!(validate_oidc_userinfo_url("http://127.0.0.1:8080/userinfo").is_ok());
+        assert!(validate_oidc_userinfo_url("http://localhost:8080/userinfo").is_ok());
+        assert!(validate_oidc_userinfo_url("http://idp.example.com/userinfo").is_err());
+        assert!(validate_oidc_userinfo_url("file:///etc/passwd").is_err());
     }
 }
