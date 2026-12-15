@@ -220,6 +220,16 @@ struct AuditStepRecord {
     active_macros: usize,
     macro_hits: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    state_changed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matched_expected: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verification_error: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    witness_cycle_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     screenshot: Option<String>,
 }
 
@@ -720,6 +730,16 @@ fn execute_goal_steps<T: StructuredTarget>(
             print_verbose_outcome(&out, active_macros, macro_hits);
         }
 
+        let decision_note = match &out.decision {
+            omega_cognitive_kernel::dual_brain::RouteDecision::EscalateSlow { reason, .. }
+            | omega_cognitive_kernel::dual_brain::RouteDecision::RequireApproval {
+                reason, ..
+            }
+            | omega_cognitive_kernel::dual_brain::RouteDecision::Halted { reason } => {
+                Some(reason.clone())
+            }
+            _ => None,
+        };
         let rec = AuditStepRecord {
             step: *global_step,
             goal: goal.to_string(),
@@ -734,6 +754,11 @@ fn execute_goal_steps<T: StructuredTarget>(
             token_cost: out.trace.token_cost,
             active_macros,
             macro_hits,
+            state_changed: out.verification.as_ref().map(|v| v.state_changed),
+            matched_expected: out.verification.as_ref().map(|v| v.matched_expected),
+            verification_error: out.verification.as_ref().map(|v| v.error),
+            witness_cycle_id: out.trace.witness_cycle_id,
+            note: decision_note,
             screenshot: captured_shot,
         };
         if let Some(ref audit_path) = cfg.audit_log {
