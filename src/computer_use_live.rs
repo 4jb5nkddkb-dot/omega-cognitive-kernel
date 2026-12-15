@@ -359,6 +359,9 @@ impl<T: BrowserBridgeTransport> StructuredTarget for BrowserBridgeTarget<T> {
         self.action_count = self.action_count.saturating_add(1);
         let resp = self.transport.send(&req)?;
         if !resp.ok {
+            // Best-effort sync of cached anchor so a background navigation/timeout does not
+            // leave snapshot_anchor() stale on the next step.
+            let _ = self.fetch_anchor();
             return Ok(ActionVerification {
                 before_hash: before.clone(),
                 after_hash: before,
