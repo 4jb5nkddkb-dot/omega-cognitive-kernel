@@ -80,6 +80,49 @@ def _validate_bounded_int(val: object, field: str, lo: int, hi: int, default: in
     return num
 
 
+def _latest_rust_source_mtime() -> float:
+    latest = 0.0
+    candidates = [
+        REPO_ROOT / "Cargo.toml",
+        REPO_ROOT / "Cargo.lock",
+        REPO_ROOT / "examples" / "live_dual_brain_ollama_demo.rs",
+    ]
+    src_dir = REPO_ROOT / "src"
+    if src_dir.is_dir():
+        candidates.extend(src_dir.rglob("*.rs"))
+    for p in candidates:
+        try:
+            mt = p.stat().st_mtime
+            if mt > latest:
+                latest = mt
+        except OSError:
+            continue
+    return latest
+
+
+def _resolve_demo_runner() -> tuple[list[str], str]:
+    target_dir = Path(os.environ.get("CARGO_TARGET_DIR") or (REPO_ROOT / "target"))
+    bin_name = "live_dual_brain_ollama_demo.exe" if os.name == "nt" else "live_dual_brain_ollama_demo"
+    latest_src = _latest_rust_source_mtime()
+    for profile in ("release", "debug"):
+        candidate = target_dir / profile / "examples" / bin_name
+        try:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                if candidate.stat().st_mtime >= latest_src:
+                    return [str(candidate)], f"prebuilt-{profile}"
+        except OSError:
+            continue
+    return [
+        "cargo",
+        "run",
+        "--example",
+        "live_dual_brain_ollama_demo",
+        "--features",
+        "computer-use",
+        "--",
+    ], "cargo-run"
+
+
 def _build_launch_spec(payload: dict) -> tuple[list[str], dict[str, str], str]:
     PANEL_DIR.mkdir(parents=True, exist_ok=True)
     SHOTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -122,15 +165,8 @@ def _build_launch_spec(payload: dict) -> tuple[list[str], dict[str, str], str]:
     if hedge_raw is not None and str(hedge_raw).strip() != "":
         hedge_secs = _validate_bounded_int(hedge_raw, "slow_hedge_secs", 0, 60, 5)
 
-    argv = [
-        "cargo",
-        "run",
-        "--example",
-        "live_dual_brain_ollama_demo",
-        "--features",
-        "computer-use",
-        "--",
-    ]
+    runner_argv, runner_mode = _resolve_demo_runner()
+    argv = list(runner_argv)
     if live_cdp:
         argv.append("--live-cdp")
     if verbose:
@@ -190,7 +226,7 @@ def _build_launch_spec(payload: dict) -> tuple[list[str], dict[str, str], str]:
     argv.extend(["--report", str(REPORT_FILE)])
     argv.extend(["--kill-switch", str(KILL_SWITCH_FILE)])
 
-    preview = " ".join(argv)
+    preview = f"[{runner_mode}] " + " ".join(argv)
     return argv, env, preview
 
 
@@ -337,6 +373,7 @@ a{color:var(--blue);text-decoration:none;}
       <h2>模型与任务配置</h2>
       <form autocomplete="off" onsubmit="return false;">
       <div class="presets">
+        <button type="button" class="btn-sm" onclick="applyPreset('lite')">低配轻量 (无Ollama+无头)</button>
         <button type="button" class="btn-sm" onclick="applyPreset('trio')">一键三脑 (千问+NVIDIA+Kimi)</button>
         <button type="button" class="btn-sm" onclick="applyPreset('nvidia')">主慢脑: NVIDIA NIM</button>
         <button type="button" class="btn-sm" onclick="applyPreset('kimi_cn')">备慢脑: Kimi 国内</button>
@@ -459,7 +496,18 @@ let lastShots = [];
 let selectedShot = '';
 
 function applyPreset(name) {
-  if (name === 'trio') {
+  if (name === 'lite') {
+    document.getElementById('ollama_model').value = '';
+    document.getElementById('slow_model').value = 'moonshotai/kimi-k3.1-pro';
+    document.getElementById('slow_base_url').value = 'https://integrate.api.nvidia.com/v1';
+    document.getElementById('slow_api_key_env').value = 'NVIDIA_API_KEY';
+    document.getElementById('backup_slow_model').value = 'kimi-k3';
+    document.getElementById('backup_slow_base_url').value = 'https://api.moonshot.cn/v1';
+    document.getElementById('backup_slow_api_key_env').value = 'KIMI_API_KEY';
+    document.getElementById('slow_hedge_secs').value = '5';
+    document.getElementById('live_cdp').checked = true;
+    document.getElementById('headless').checked = true;
+  } else if (name === 'trio') {
     document.getElementById('ollama_model').value = 'qwen2.5:1.5b';
     document.getElementById('slow_model').value = 'moonshotai/kimi-k3.1-pro';
     document.getElementById('slow_base_url').value = 'https://integrate.api.nvidia.com/v1';
