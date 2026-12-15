@@ -46,7 +46,7 @@ def validate(project: Path) -> str:
         return f"skill validation could not run: {exc}"
     if result.returncode:
         detail = (result.stderr or result.stdout).strip()[-4000:]
-        return f"skill validation failed; fix it before delivery:\\n{detail}"
+        return f"skill validation failed; fix it before delivery:\n{detail}"
     return ""
 
 

@@ -7,15 +7,36 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 NAMES = ("TaskComplete", "UserPromptSubmit")
 
 
+def resolve_exclude_file(project: Path) -> Path:
+    """Resolve git's info/exclude path, supporting both standard clones and worktrees."""
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--git-path", "info/exclude"],
+            cwd=project,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            resolved = Path(result.stdout.strip())
+            return resolved if resolved.is_absolute() else (project / resolved)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return project / ".git/info/exclude"
+
+
 def install(source: Path, destination: Path, update: bool = False) -> list[str]:
     messages: list[str] = []
     rules = destination.parent
-    ignore_file = rules.parent / ".git/info/exclude"
+    ignore_file = resolve_exclude_file(rules.parent)
     ignore_file.parent.mkdir(parents=True, exist_ok=True)
     existing = ignore_file.read_text(encoding="utf-8") if ignore_file.is_file() else ""
     if ".clinerules.local" not in existing.splitlines():
