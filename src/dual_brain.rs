@@ -77,6 +77,29 @@ pub struct ComputerAction {
     pub approval_token: Option<String>,
 }
 
+/// Detects channel-rewriting / sanitizer corruption or unresolved placeholder tokens
+/// inside an action's `name` or `target` (e.g. `[invalid URL]`, `[REDACTED]`, `[TBD]`).
+///
+/// Returns the matched lowercase marker so [`DualBrainRouter`] and execution targets
+/// can fail closed before running a corrupted command, file path, or URL.
+pub fn detect_action_corruption(action: &ComputerAction) -> Option<&'static str> {
+    const CORRUPTION_MARKERS: &[&str] = &[
+        "[invalid url]",
+        "[redacted]",
+        "[removed]",
+        "[insert ",
+        "[tbd]",
+        "<tbd>",
+        "<redacted>",
+    ];
+    let name_lower = action.name.to_ascii_lowercase();
+    let target_lower = action.target.to_ascii_lowercase();
+    CORRUPTION_MARKERS
+        .iter()
+        .copied()
+        .find(|marker| name_lower.contains(marker) || target_lower.contains(marker))
+}
+
 /// Candidate step produced by a local lightweight [`FastActor`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FastProposal {
@@ -296,6 +319,19 @@ impl DualBrainRouter {
             };
         }
 
+        if let Some(marker) = detect_action_corruption(&proposal.action) {
+            self.slow_escalations = self.slow_escalations.saturating_add(1);
+            self.tracker.record_wall_hit("corrupted_action_payload");
+            self.tracker.observe_metrics(1.0, 1.0, false);
+            return RouteDecision::EscalateSlow {
+                reason: format!(
+                    "fast action payload contains channel-corruption or placeholder marker '{marker}'"
+                ),
+                regime: self.tracker.regime(),
+                anchor: anchor.clone(),
+            };
+        }
+
         if proposal.action.risk_tier == ActionRiskTier::Destructive
             && proposal
                 .action
@@ -357,6 +393,18 @@ impl DualBrainRouter {
         if let Some(ref reason) = self.halted_reason {
             return RouteDecision::Halted {
                 reason: reason.clone(),
+            };
+        }
+
+        if let Some(marker) = detect_action_corruption(&plan.action) {
+            self.approvals_blocked = self.approvals_blocked.saturating_add(1);
+            self.tracker
+                .record_wall_hit("corrupted_slow_action_payload");
+            return RouteDecision::RequireApproval {
+                reason: format!(
+                    "slow-planned action contains channel-corruption or placeholder marker '{marker}'"
+                ),
+                action: plan.action,
             };
         }
 
@@ -995,5 +1043,51 @@ mod tests {
         let mut prunable = reloaded;
         assert_eq!(prunable.prune_expired(1_060), 1);
         assert_eq!(prunable.active_len(), 0);
+    }
+
+    #[test]
+    fn channel_corruption_guard_escalates_fast_and_blocks_slow() {
+        let mut router = DualBrainRouter::default();
+        let anchor = sample_anchor("h-corrupt");
+        let corrupted = ComputerAction {
+            name: "cli".to_string(),
+            target: "python3 scripts/[invalid URL]".to_string(),
+            risk_tier: ActionRiskTier::ClickSafe,
+            expected_state_hash: None,
+            approval_token: None,
+        };
+        assert_eq!(detect_action_corruption(&corrupted), Some("[invalid url]"));
+
+        let fast_decision = router.route_fast_proposal(
+            &anchor,
+            FastProposal {
+                action: corrupted.clone(),
+                confidence: 0.99,
+                rationale: "run panel".to_string(),
+            },
+        );
+        assert!(matches!(
+            fast_decision,
+            RouteDecision::EscalateSlow { ref reason, .. } if reason.contains("[invalid url]")
+        ));
+
+        let slow_decision = router.apply_slow_plan(SlowPlan {
+            action: corrupted,
+            calibration_note: "still corrupted".to_string(),
+            verified: true,
+        });
+        assert!(matches!(
+            slow_decision,
+            RouteDecision::RequireApproval { ref reason, .. } if reason.contains("[invalid url]")
+        ));
+
+        let clean = ComputerAction {
+            name: "cli".to_string(),
+            target: "python3 scripts/omega-control-panel.py".to_string(),
+            risk_tier: ActionRiskTier::ClickSafe,
+            expected_state_hash: None,
+            approval_token: None,
+        };
+        assert_eq!(detect_action_corruption(&clean), None);
     }
 }

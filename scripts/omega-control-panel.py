@@ -60,6 +60,25 @@ class PanelState:
 STATE = PanelState()
 
 
+CORRUPTION_MARKERS = (
+    "[invalid url]",
+    "[redacted]",
+    "[removed]",
+    "[insert ",
+    "[tbd]",
+    "<tbd>",
+    "<redacted>",
+)
+
+
+def _reject_corrupted_input(val: str, field: str) -> str:
+    lower = val.lower()
+    for marker in CORRUPTION_MARKERS:
+        if marker in lower:
+            raise ValueError(f"{field} contains channel-corruption or placeholder marker '{marker}'")
+    return val
+
+
 def _validate_http_url(url: str, field: str) -> str:
     cleaned = url.strip()
     parsed = urlparse(cleaned)
@@ -133,7 +152,7 @@ def _build_launch_spec(payload: dict) -> tuple[list[str], dict[str, str], str]:
     headless = bool(payload.get("headless", False))
     verbose = bool(payload.get("verbose", True))
 
-    goal = str(payload.get("goal", "")).strip() or "open example.com"
+    goal = _reject_corrupted_input(str(payload.get("goal", "")).strip() or "open example.com", "goal")
     if len(goal) > 500:
         raise ValueError("goal must be <= 500 characters")
 
@@ -149,14 +168,14 @@ def _build_launch_spec(payload: dict) -> tuple[list[str], dict[str, str], str]:
     timeout_secs = _validate_bounded_int(payload.get("timeout_secs"), "timeout_secs", 1, 600, 120)
     hold_secs = _validate_bounded_int(payload.get("hold_secs"), "hold_secs", 0, 300, 10)
 
-    fast_model = str(payload.get("ollama_model", "")).strip()
-    slow_model = str(payload.get("slow_model", "")).strip()
-    slow_base_url = str(payload.get("slow_base_url", "")).strip()
+    fast_model = _reject_corrupted_input(str(payload.get("ollama_model", "")).strip(), "ollama_model")
+    slow_model = _reject_corrupted_input(str(payload.get("slow_model", "")).strip(), "slow_model")
+    slow_base_url = _reject_corrupted_input(str(payload.get("slow_base_url", "")).strip(), "slow_base_url")
     slow_key_env = str(payload.get("slow_api_key_env", "")).strip()
     slow_key_secret = str(payload.get("slow_api_key_secret", "")).strip()
 
-    backup_model = str(payload.get("backup_slow_model", "")).strip()
-    backup_base_url = str(payload.get("backup_slow_base_url", "")).strip()
+    backup_model = _reject_corrupted_input(str(payload.get("backup_slow_model", "")).strip(), "backup_slow_model")
+    backup_base_url = _reject_corrupted_input(str(payload.get("backup_slow_base_url", "")).strip(), "backup_slow_base_url")
     backup_key_env = str(payload.get("backup_slow_api_key_env", "")).strip()
     backup_key_secret = str(payload.get("backup_slow_api_key_secret", "")).strip()
 
