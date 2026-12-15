@@ -698,6 +698,9 @@ fn execute_goal_steps<T: StructuredTarget>(
     global_step: &mut usize,
     records: &mut Vec<AuditStepRecord>,
 ) -> Result<(), String> {
+    let mut last_noop_sig: Option<(String, String, String, String)> = None;
+    let mut repeat_noop_count: usize = 0;
+
     for local_step in 1..=cfg.steps {
         *global_step += 1;
         let before_shots = cfg
@@ -764,7 +767,52 @@ fn execute_goal_steps<T: StructuredTarget>(
         if let Some(ref audit_path) = cfg.audit_log {
             append_audit_record(audit_path, &rec)?;
         }
+        let halted = matches!(
+            out.decision,
+            omega_cognitive_kernel::dual_brain::RouteDecision::Halted { .. }
+        );
+        let unchanged = rec.state_changed == Some(false)
+            || (!rec.before_hash.is_empty() && rec.before_hash == rec.after_hash);
+        if unchanged {
+            let sig = (
+                rec.action_name.clone(),
+                rec.action_target.clone(),
+                rec.before_hash.clone(),
+                rec.after_hash.clone(),
+            );
+            if last_noop_sig.as_ref() == Some(&sig) {
+                repeat_noop_count += 1;
+            } else {
+                last_noop_sig = Some(sig);
+                repeat_noop_count = 1;
+            }
+        } else {
+            last_noop_sig = None;
+            repeat_noop_count = 0;
+        }
+        let verified_read_done = rec.action_name == "read_dom"
+            && rec.matched_expected == Some(true)
+            && repeat_noop_count >= 2;
+        let repeated_noop_stuck = repeat_noop_count >= 3;
+        let stop_anchor = rec.after_hash.clone();
         records.push(rec);
+
+        if halted {
+            println!("[circuit-breaker] kill switch halted execution; stopping turn.");
+            break;
+        }
+        if verified_read_done {
+            println!(
+                "[circuit-breaker] goal verified via repeated read_dom on stable anchor ({stop_anchor}); stopping early."
+            );
+            break;
+        }
+        if repeated_noop_stuck {
+            println!(
+                "[circuit-breaker] 3 consecutive identical no-op steps on unchanged anchor ({stop_anchor}); stopping early to avoid burning API quota."
+            );
+            break;
+        }
     }
     Ok(())
 }
