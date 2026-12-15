@@ -36,6 +36,27 @@ def _parse_screenshot_dir(argv: list[str]) -> str | None:
     return env_val or None
 
 
+def _parse_nav_timeout_ms() -> int:
+    raw = os.environ.get("OMEGA_CDP_NAV_TIMEOUT_MS", "").strip()
+    if not raw:
+        return 30000
+    try:
+        val = int(raw)
+    except ValueError:
+        return 30000
+    return max(3000, min(120000, val))
+
+
+def _should_save_snapshot_screenshot(
+    op: str, dom_hash: str, last_shot_hash: str | None
+) -> bool:
+    if op != "snapshot_dom":
+        return True
+    if not last_shot_hash:
+        return True
+    return dom_hash != last_shot_hash
+
+
 def _save_screenshot(page, screenshot_dir: str | None, step_idx: int, op: str) -> None:
     if not screenshot_dir:
         return
@@ -43,7 +64,7 @@ def _save_screenshot(page, screenshot_dir: str | None, step_idx: int, op: str) -
         os.makedirs(screenshot_dir, exist_ok=True)
         safe_op = "".join(ch if ch.isalnum() or ch in ("_", "-") else "_" for ch in op)
         out_path = os.path.join(screenshot_dir, f"step_{step_idx:03d}_{safe_op}.png")
-        page.screenshot(path=out_path)
+        page.screenshot(path=out_path, timeout=10000)
         sys.stderr.write(f"[cdp-bridge] saved screenshot: {out_path}\n")
         sys.stderr.flush()
     except Exception as exc:  # noqa: BLE001
@@ -108,7 +129,9 @@ def main() -> int:
         return 1
 
     screenshot_dir = _parse_screenshot_dir(sys.argv)
+    nav_timeout_ms = _parse_nav_timeout_ms()
     step_idx = 0
+    last_shot_hash: str | None = None
 
     with sync_playwright() as pw:
         headless = os.environ.get("OMEGA_CDP_HEADLESS", "1").strip().lower() not in (
@@ -128,8 +151,11 @@ def main() -> int:
                     op = req.get("op")
                     if op == "snapshot_dom":
                         resp = _dom_snapshot(page)
-                        step_idx += 1
-                        _save_screenshot(page, screenshot_dir, step_idx, "snapshot_dom")
+                        dom_hash = str(resp.get("dom_hash", ""))
+                        if _should_save_snapshot_screenshot("snapshot_dom", dom_hash, last_shot_hash):
+                            step_idx += 1
+                            _save_screenshot(page, screenshot_dir, step_idx, "snapshot_dom")
+                            last_shot_hash = dom_hash
                     elif op == "navigate":
                         url = req.get("url")
                         parsed = urlparse(url) if isinstance(url, str) else None
@@ -141,10 +167,11 @@ def main() -> int:
                             raise ValueError(
                                 "navigate requires an http:// or https:// URL with a valid host"
                             )
-                        page.goto(url, wait_until="domcontentloaded", timeout=15000)
+                        page.goto(url, wait_until="domcontentloaded", timeout=nav_timeout_ms)
                         resp = _dom_snapshot(page)
                         step_idx += 1
                         _save_screenshot(page, screenshot_dir, step_idx, "navigate")
+                        last_shot_hash = str(resp.get("dom_hash", ""))
                     elif op == "click":
                         selector = req.get("selector")
                         if not isinstance(selector, str) or not selector.strip():
@@ -153,6 +180,7 @@ def main() -> int:
                         resp = _dom_snapshot(page)
                         step_idx += 1
                         _save_screenshot(page, screenshot_dir, step_idx, "click")
+                        last_shot_hash = str(resp.get("dom_hash", ""))
                     elif op == "type_text":
                         selector = req.get("selector")
                         text = req.get("text")
@@ -164,6 +192,7 @@ def main() -> int:
                         resp = _dom_snapshot(page)
                         step_idx += 1
                         _save_screenshot(page, screenshot_dir, step_idx, "type_text")
+                        last_shot_hash = str(resp.get("dom_hash", ""))
                     else:
                         resp = {
                             "ok": False,

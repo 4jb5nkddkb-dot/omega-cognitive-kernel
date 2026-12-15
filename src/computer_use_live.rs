@@ -360,12 +360,18 @@ impl<T: BrowserBridgeTransport> StructuredTarget for BrowserBridgeTarget<T> {
         let resp = self.transport.send(&req)?;
         if !resp.ok {
             // Best-effort sync of cached anchor so a background navigation/timeout does not
-            // leave snapshot_anchor() stale on the next step.
-            let _ = self.fetch_anchor();
+            // leave snapshot_anchor() stale on the next step, and record the true after_hash
+            // in the Akashic verification trail.
+            let actual_after = self
+                .fetch_anchor()
+                .ok()
+                .map(|a| a.state_hash)
+                .unwrap_or_else(|| before.clone());
+            let state_changed = actual_after != before;
             return Ok(ActionVerification {
-                before_hash: before.clone(),
-                after_hash: before,
-                state_changed: false,
+                before_hash: before,
+                after_hash: actual_after,
+                state_changed,
                 matched_expected: false,
                 error: 0.85,
                 sensor_confidence: 0.96,
@@ -382,7 +388,7 @@ impl<T: BrowserBridgeTransport> StructuredTarget for BrowserBridgeTarget<T> {
         self.last_anchor = Some(after_anchor);
 
         let state_changed = after != before;
-        let is_read = !action.risk_tier.is_mutating();
+        let is_read = action.name == "read_dom" || !action.risk_tier.is_mutating();
         let matched_expected = match &action.expected_state_hash {
             Some(exp) => &after == exp,
             None => is_read || state_changed,
@@ -811,5 +817,89 @@ mod tests {
             );
         }
         assert_eq!(target.action_count(), 0);
+    }
+
+    #[test]
+    fn browser_bridge_treats_read_dom_as_non_mutating_even_with_mutating_tier() {
+        let mut target =
+            BrowserBridgeTarget::new(MockBrowserTransport::new(), vec!["127.0.0.1".to_string()]);
+        let ver = target
+            .execute(&ComputerAction {
+                name: "read_dom".to_string(),
+                target: "body".to_string(),
+                risk_tier: ActionRiskTier::ClickSafe,
+                expected_state_hash: None,
+                approval_token: None,
+            })
+            .expect("read_dom succeeds");
+        assert!(!ver.state_changed);
+        assert!(
+            ver.matched_expected,
+            "read_dom must verify true even if a small model tags it with a mutating risk tier"
+        );
+        assert!(ver.error < 0.2);
+    }
+
+    struct TimeoutThenLoadedTransport {
+        snapshot_calls: usize,
+    }
+    impl BrowserBridgeTransport for TimeoutThenLoadedTransport {
+        fn send(&mut self, req: &BrowserBridgeRequest) -> Result<BrowserBridgeResponse, String> {
+            match req {
+                BrowserBridgeRequest::SnapshotDom => {
+                    self.snapshot_calls += 1;
+                    if self.snapshot_calls == 1 {
+                        Ok(BrowserBridgeResponse {
+                            ok: true,
+                            domain: "local".to_string(),
+                            url: "about:blank".to_string(),
+                            dom_summary: "blank".to_string(),
+                            dom_hash: "blank_hash".to_string(),
+                            error: None,
+                        })
+                    } else {
+                        Ok(BrowserBridgeResponse {
+                            ok: true,
+                            domain: "example.com".to_string(),
+                            url: "https://example.com".to_string(),
+                            dom_summary: "Example Domain".to_string(),
+                            dom_hash: "loaded_hash".to_string(),
+                            error: None,
+                        })
+                    }
+                }
+                BrowserBridgeRequest::Navigate { .. } => Ok(BrowserBridgeResponse {
+                    ok: false,
+                    domain: "example.com".to_string(),
+                    url: "https://example.com".to_string(),
+                    dom_summary: String::new(),
+                    dom_hash: String::new(),
+                    error: Some("navigation timeout".to_string()),
+                }),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn browser_bridge_records_synced_after_hash_when_navigation_times_out_after_loading() {
+        let mut target = BrowserBridgeTarget::new(
+            TimeoutThenLoadedTransport { snapshot_calls: 0 },
+            vec!["example.com".to_string()],
+        );
+        let ver = target
+            .execute(&ComputerAction {
+                name: "navigate".to_string(),
+                target: "https://example.com".to_string(),
+                risk_tier: ActionRiskTier::ClickSafe,
+                expected_state_hash: None,
+                approval_token: None,
+            })
+            .expect("returns ActionVerification on !resp.ok");
+        assert_eq!(ver.before_hash, "blank_hash");
+        assert_eq!(ver.after_hash, "loaded_hash");
+        assert!(ver.state_changed);
+        assert!(!ver.matched_expected);
+        assert_eq!(target.snapshot_anchor().state_hash, "loaded_hash");
     }
 }
