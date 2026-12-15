@@ -43,3 +43,6 @@ ac_active_telemetry.csv
 ac_active_*.csv
 omega-ac-state/
 omega-ac-active-state/
+
+# Local Omega Control Panel runtime artifacts
+.omega-panel/

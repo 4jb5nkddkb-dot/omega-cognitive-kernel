@@ -811,6 +811,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let screenshot_dir = parse_optional_string(&args, "--screenshot-dir")?;
     let audit_log = parse_optional_string(&args, "--audit-log")?.map(PathBuf::from);
     let report_path = parse_optional_string(&args, "--report")?.map(PathBuf::from);
+    let kill_switch_path = parse_optional_string(&args, "--kill-switch")?.map(PathBuf::from);
     let hold_secs = parse_bounded_u64(&args, "--hold-secs", 0, 0, MAX_HOLD_SECS)?;
     let timeout_secs = parse_bounded_u64(
         &args,
@@ -916,7 +917,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             fast_actor,
             slow_planner,
             target,
-            FileKillSwitch::default(),
+            FileKillSwitch::new(kill_switch_path.clone()),
             None,
         )?
         .with_macro_store_path(&macro_path)?;
@@ -949,7 +950,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             fast_actor,
             slow_planner,
             target,
-            FileKillSwitch::default(),
+            FileKillSwitch::new(kill_switch_path.clone()),
             None,
         )?
         .with_macro_store_path(&macro_path)?;
