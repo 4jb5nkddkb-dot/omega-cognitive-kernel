@@ -409,6 +409,7 @@ impl ModelProvider for OpenAiCompatibleProvider {
             ))
         })?;
 
+        crate::ensure_ureq_tls_provider();
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(
                 self.config.timeout_secs,

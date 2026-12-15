@@ -243,3 +243,16 @@ pub use reactor::{PriorityReactor, ReactorTask};
 pub use safety::{ActionBoundary, AuthorizationToken, TokenBook};
 #[cfg(feature = "std")]
 pub use safety::{StorageLock, Vault};
+
+/// Ensures a default `rustls` `CryptoProvider` is installed when `ureq` is built
+/// with `rustls-no-provider` (keeping `ring` for `wasm32-wasip1` portability
+/// without pulling in C `aws-lc-sys`). Respects any provider already installed
+/// by the host application.
+#[cfg(feature = "ureq")]
+#[doc(hidden)]
+pub fn ensure_ureq_tls_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+}

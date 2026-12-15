@@ -172,7 +172,10 @@ impl EtcdFixture {
             let key = PrivatePkcs8KeyDer::from_pem_slice(TEST_TLS_KEY_PEM).expect("key pem");
             Some(Arc::new(
                 rustls::ServerConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
+                    #[allow(deprecated)]
+                    {
+                        rustls::crypto::ring::default_provider()
+                    },
                 ))
                 .with_protocol_versions(rustls::ALL_VERSIONS)
                 .expect("tls versions")
