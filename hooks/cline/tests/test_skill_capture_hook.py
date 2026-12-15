@@ -11,6 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "hooks" / "cline" / "skill_capture_hook.py"
+TASK_COMPLETE = ROOT / "hooks" / "cline" / "TaskComplete"
 sys.dont_write_bytecode = True
 SPEC = importlib.util.spec_from_file_location("skill_capture_hook", SCRIPT)
 hook = importlib.util.module_from_spec(SPEC)
@@ -40,14 +41,37 @@ class AutoCommitTests(unittest.TestCase):
         auto_commit.configure(self.project, False, False)
         self.assertEqual(auto_commit.enabled(self.project), (False, False))
 
+    def test_enable_no_push_cli_flag(self):
+        result = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "hooks/cline/auto_commit.py"), "--project", str(self.project), "--enable", "--no-push"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(auto_commit.enabled(self.project), (True, False))
+
     def test_untracked_path_policy(self):
         self.assertTrue(auto_commit.allowed_path("src/new.rs"))
+        self.assertTrue(auto_commit.allowed_path("benches/new_bench.rs"))
+        self.assertTrue(auto_commit.allowed_path("reports/weekly.md"))
         self.assertTrue(auto_commit.allowed_path(".github/workflows/new.yml"))
         self.assertFalse(auto_commit.allowed_path(".clinerules.local"))
         self.assertFalse(auto_commit.allowed_path("secret.env"))
         self.assertFalse(auto_commit.allowed_path("src/../../outside"))
 
-    def test_git_fixture_commits_and_pushes_only_after_verification(self):
+    def test_changed_paths_parses_porcelain_z_renames(self):
+        subprocess.run(["git", "init", str(self.project)], check=True, capture_output=True)
+        auto_commit.run(self.project, ["git", "config", "user.email", "test@example.invalid"])
+        auto_commit.run(self.project, ["git", "config", "user.name", "Test"])
+        (self.project / "src").mkdir()
+        (self.project / "src/old.rs").write_text("pub fn x() {}\n", encoding="utf-8")
+        auto_commit.run(self.project, ["git", "add", "src/old.rs"])
+        auto_commit.run(self.project, ["git", "commit", "-m", "initial"])
+        auto_commit.run(self.project, ["git", "mv", "src/old.rs", "src/new.rs"])
+        self.assertEqual(auto_commit.changed_paths(self.project), ["src/new.rs"])
+
+    def test_git_fixture_commits_and_pushes_feature_branch_only_after_verification(self):
         remote = self.project / "remote.git"
         work = self.project / "work"
         subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True)
@@ -57,7 +81,7 @@ class AutoCommitTests(unittest.TestCase):
         (work / "tracked.txt").write_text("before\n", encoding="utf-8")
         auto_commit.run(work, ["git", "add", "tracked.txt"])
         auto_commit.run(work, ["git", "commit", "-m", "initial"])
-        auto_commit.run(work, ["git", "branch", "-M", "main"])
+        auto_commit.run(work, ["git", "checkout", "-b", "feat/verified-change"])
         auto_commit.run(work, ["git", "remote", "add", "origin", str(remote)])
         auto_commit.run(work, ["git", "config", "info.exclude", ".omega/"])
         auto_commit.configure(work, True, True)
@@ -83,8 +107,40 @@ class AutoCommitTests(unittest.TestCase):
         )
         self.assertEqual(
             auto_commit.run(work, ["git", "rev-parse", "HEAD"]).stdout,
-            auto_commit.run(work, ["git", "rev-parse", "origin/main"]).stdout,
+            auto_commit.run(work, ["git", "rev-parse", "origin/feat/verified-change"]).stdout,
         )
+
+    def test_refuses_push_to_protected_branch(self):
+        remote = self.project / "remote.git"
+        work = self.project / "work"
+        subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True)
+        subprocess.run(["git", "init", str(work)], check=True, capture_output=True)
+        auto_commit.run(work, ["git", "config", "user.email", "test@example.invalid"])
+        auto_commit.run(work, ["git", "config", "user.name", "Test"])
+        (work / "tracked.txt").write_text("before\n", encoding="utf-8")
+        auto_commit.run(work, ["git", "add", "tracked.txt"])
+        auto_commit.run(work, ["git", "commit", "-m", "initial"])
+        auto_commit.run(work, ["git", "branch", "-M", "main"])
+        auto_commit.run(work, ["git", "remote", "add", "origin", str(remote)])
+        auto_commit.configure(work, True, True)
+        (work / "tracked.txt").write_text("after\n", encoding="utf-8")
+
+        original_run = auto_commit.run
+
+        def fake_verify(project, command, check=True):
+            if command[0] in {"cargo", sys.executable}:
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return original_run(project, command, check)
+
+        auto_commit.run = fake_verify
+        try:
+            with self.assertRaisesRegex(RuntimeError, "refusing to push directly to protected branch 'main'"):
+                auto_commit.commit_and_push(work)
+        finally:
+            auto_commit.run = original_run
+        # Confirm origin/main was never created.
+        remote_refs = auto_commit.run(work, ["git", "ls-remote", "--heads", "origin"]).stdout.strip()
+        self.assertEqual(remote_refs, "")
 
     def test_verification_failure_does_not_commit(self):
         subprocess.run(["git", "init", str(self.project)], check=True, capture_output=True)
@@ -164,6 +220,25 @@ class HookTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertFalse(json.loads(result.stdout)["cancel"])
 
+    def test_task_complete_entry_emits_pure_json_even_with_extra_args(self):
+        # Set up a minimal project layout mirroring hooks/cline/ and .clinerules/hooks/
+        hooks_dir = self.project / "hooks" / "cline"
+        hooks_dir.mkdir(parents=True)
+        for name in ("TaskComplete", "skill_capture_hook.py", "auto_commit.py"):
+            (hooks_dir / name).write_bytes((ROOT / "hooks" / "cline" / name).read_bytes())
+        result = subprocess.run(
+            [sys.executable, "-B", str(hooks_dir / "TaskComplete"), "--unexpected-extra-arg"],
+            input=json.dumps({"taskId": "task-extra"}),
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        parsed = json.loads(result.stdout)
+        self.assertFalse(parsed["cancel"])
+        self.assertTrue((self.project / hook.PENDING).is_file())
+
     def test_installer_preserves_flat_rules_and_existing_hooks(self):
         rules = self.project / ".clinerules"
         rules.write_text("local instructions\n", encoding="utf-8")
@@ -180,6 +255,26 @@ class HookTests(unittest.TestCase):
         hook_path.write_text("custom hook\n", encoding="utf-8")
         installer.install(source, rules / "hooks")
         self.assertEqual(hook_path.read_text(encoding="utf-8"), "custom hook\n")
+
+    def test_installer_handles_git_worktree(self):
+        main_repo = self.project / "main_repo"
+        wt_repo = self.project / "wt_repo"
+        subprocess.run(["git", "init", str(main_repo)], check=True, capture_output=True)
+        auto_commit.run(main_repo, ["git", "config", "user.email", "test@example.invalid"])
+        auto_commit.run(main_repo, ["git", "config", "user.name", "Test"])
+        (main_repo / "README.md").write_text("hi\n", encoding="utf-8")
+        auto_commit.run(main_repo, ["git", "add", "README.md"])
+        auto_commit.run(main_repo, ["git", "commit", "-m", "initial"])
+        auto_commit.run(main_repo, ["git", "worktree", "add", "-b", "wt-branch", str(wt_repo)])
+        self.assertTrue((wt_repo / ".git").is_file())
+
+        source = wt_repo / "hooks/cline"
+        source.mkdir(parents=True)
+        for name in ("TaskComplete", "UserPromptSubmit"):
+            (source / name).write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        installer.install(source, wt_repo / ".clinerules/hooks")
+        exclude_file = installer.resolve_exclude_file(wt_repo)
+        self.assertIn(".clinerules.local", exclude_file.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

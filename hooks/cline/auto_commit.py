@@ -13,8 +13,10 @@ CONFIG = Path(".omega/auto-commit.json")
 ALLOWED_UNTRACKED = (
     "src/",
     "tests/",
+    "benches/",
     "scripts/",
     "docs/",
+    "reports/",
     "examples/",
     "bindings/",
     "skills/",
@@ -23,6 +25,7 @@ ALLOWED_UNTRACKED = (
     "portable/",
 )
 DENIED_NAMES = {".clinerules", ".clinerules.local"}
+PROTECTED_BRANCHES = {"main", "master"}
 
 
 def run(project: Path, command: list[str], check: bool = True) -> subprocess.CompletedProcess:
@@ -72,13 +75,18 @@ def allowed_path(path: str) -> bool:
 def changed_paths(project: Path) -> list[str]:
     result = run(project, ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"])
     entries = result.stdout.split("\0")
-    paths = []
-    for entry in entries:
+    paths: list[str] = []
+    idx = 0
+    while idx < len(entries):
+        entry = entries[idx]
+        idx += 1
         if len(entry) < 4:
             continue
+        status = entry[:2]
         path = entry[3:]
-        if " -> " in path:
-            path = path.split(" -> ", 1)[1]
+        if "R" in status or "C" in status:
+            # In -z mode, rename/copy emits `XY new_path\0old_path\0`; skip old_path.
+            idx += 1
         paths.append(path)
     return [path for path in paths if path != str(CONFIG)]
 
@@ -126,6 +134,11 @@ def commit_and_push(project: Path, subject: str | None = None) -> str:
         branch = run(project, ["git", "branch", "--show-current"]).stdout.strip()
         if not branch:
             raise RuntimeError("auto-commit: committed locally; cannot push a detached HEAD")
+        if branch in PROTECTED_BRANCHES:
+            raise RuntimeError(
+                f"auto-commit: committed locally; refusing to push directly to protected branch '{branch}' "
+                "(push from a feature branch and open a PR)"
+            )
         run(project, ["git", "push", "origin", f"HEAD:{branch}"])
         pushed = True
     return f"auto-commit: committed verified changes; pushed={str(pushed).lower()}"
@@ -137,6 +150,11 @@ def main() -> int:
     parser.add_argument("--enable", action="store_true")
     parser.add_argument("--disable", action="store_true")
     parser.add_argument(
+        "--no-push",
+        action="store_true",
+        help="With --enable, allow verified local commits without pushing to origin",
+    )
+    parser.add_argument(
         "--message",
         help="Concise Conventional Commit subject; never derived from the previous commit",
     )
@@ -144,8 +162,10 @@ def main() -> int:
     project = args.project.resolve()
     try:
         if args.enable or args.disable:
-            configure(project, args.enable, args.enable)
-            print(f"auto-commit enabled={args.enable}; push={args.enable}")
+            commit_enabled = bool(args.enable and not args.disable)
+            push_enabled = bool(commit_enabled and not args.no_push)
+            configure(project, commit_enabled, push_enabled)
+            print(f"auto-commit enabled={commit_enabled}; push={push_enabled}")
             return 0
         if not enabled(project)[0]:
             return 0
