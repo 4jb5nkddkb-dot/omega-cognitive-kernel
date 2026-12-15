@@ -15,9 +15,9 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::dual_brain::{
-    ActionRiskTier, ActionVerification, ActorTier, AlayaMacroSnapshot, AlayaMacroStore,
-    AnchoredMacro, ComputerAction, DualBrainRouter, FastActor, FastProposal, RouteDecision,
-    ScreenAnchor, SlowPlan, SlowPlanner,
+    detect_action_corruption, ActionRiskTier, ActionVerification, ActorTier, AlayaMacroSnapshot,
+    AlayaMacroStore, AnchoredMacro, ComputerAction, DualBrainRouter, FastActor, FastProposal,
+    RouteDecision, ScreenAnchor, SlowPlan, SlowPlanner,
 };
 use crate::l0::HealthRegime;
 use crate::runtime::{ChatMessage, ModelProvider, ModelRequest};
@@ -352,6 +352,7 @@ pub struct AllowlistedCliTarget {
     cwd: PathBuf,
     last_stdout_hash: String,
     max_output_bytes: usize,
+    verify_local_paths: bool,
 }
 
 impl AllowlistedCliTarget {
@@ -362,7 +363,16 @@ impl AllowlistedCliTarget {
             cwd,
             last_stdout_hash: fingerprint_hex(b"init"),
             max_output_bytes: 64 * 1024,
+            verify_local_paths: false,
         }
+    }
+
+    /// Enables pre-execution local path anchor checks: any non-flag argument that looks
+    /// like a local file path (contains `/` or starts with `./` or `../`, excluding URLs)
+    /// must exist relative to `cwd` before spawning the command.
+    pub fn with_verify_local_paths(mut self, enabled: bool) -> Self {
+        self.verify_local_paths = enabled;
+        self
     }
 }
 
@@ -377,6 +387,11 @@ impl StructuredTarget for AllowlistedCliTarget {
 
     fn execute(&mut self, action: &ComputerAction) -> Result<ActionVerification, String> {
         let before = self.last_stdout_hash.clone();
+        if let Some(marker) = detect_action_corruption(action) {
+            return Err(format!(
+                "refusing to execute corrupted CLI action containing '{marker}'"
+            ));
+        }
         let parts: Vec<&str> = action.target.split_whitespace().collect();
         let Some((program, args)) = parts.split_first() else {
             return Err("empty CLI target command".to_string());
@@ -389,6 +404,27 @@ impl StructuredTarget for AllowlistedCliTarget {
         const FORBIDDEN: &[char] = &[';', '|', '&', '$', '`', '>', '<', '\n', '\r'];
         if action.target.chars().any(|c| FORBIDDEN.contains(&c)) {
             return Err("shell metacharacters are forbidden in structured CLI target".to_string());
+        }
+        if self.verify_local_paths {
+            for arg in args {
+                if arg.starts_with('-') || arg.starts_with("http://") || arg.starts_with("https://")
+                {
+                    continue;
+                }
+                if arg.contains('/') || arg.starts_with("./") || arg.starts_with("../") {
+                    let candidate = Path::new(arg);
+                    let resolved = if candidate.is_absolute() {
+                        candidate.to_path_buf()
+                    } else {
+                        self.cwd.join(candidate)
+                    };
+                    if !resolved.exists() {
+                        return Err(format!(
+                            "local path argument '{arg}' does not exist under cwd"
+                        ));
+                    }
+                }
+            }
         }
 
         let mut child = Command::new(program)
@@ -1708,6 +1744,33 @@ mod tests {
             approval_token: None,
         };
         assert!(cli.execute(&metachar).is_err());
+
+        let corrupted = ComputerAction {
+            name: "cli".to_string(),
+            target: "echo scripts/[invalid URL]".to_string(),
+            risk_tier: ActionRiskTier::Read,
+            expected_state_hash: None,
+            approval_token: None,
+        };
+        let err = cli
+            .execute(&corrupted)
+            .expect_err("corrupted CLI payload must fail closed");
+        assert!(err.contains("[invalid url]"));
+
+        let mut strict_cli =
+            AllowlistedCliTarget::new(vec!["echo".to_string()], std::env::temp_dir())
+                .with_verify_local_paths(true);
+        let missing_path = ComputerAction {
+            name: "cli".to_string(),
+            target: "echo ./definitely_missing_omega_file_12345.py".to_string(),
+            risk_tier: ActionRiskTier::Read,
+            expected_state_hash: None,
+            approval_token: None,
+        };
+        let err = strict_cli
+            .execute(&missing_path)
+            .expect_err("missing local path must fail closed when verify_local_paths is enabled");
+        assert!(err.contains("does not exist"));
     }
 
     struct ScriptedProvider {
