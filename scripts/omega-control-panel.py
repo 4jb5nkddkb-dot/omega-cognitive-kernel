@@ -13,6 +13,7 @@ file-backed Kill Switch.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -24,7 +25,9 @@ from collections import deque
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import URLError
 from urllib.parse import urlparse
+from urllib.request import urlopen
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PANEL_DIR = REPO_ROOT / ".omega-panel"
@@ -300,6 +303,36 @@ def _list_screenshots() -> list[str]:
     return sorted(p.name for p in SHOTS_DIR.iterdir() if p.is_file() and SAFE_SHOT_RE.match(p.name))
 
 
+def _collect_health() -> dict:
+    _, runner_mode = _resolve_demo_runner()
+    playwright_ok = importlib.util.find_spec("playwright") is not None
+    ollama_reachable = False
+    ollama_models: list[str] = []
+    try:
+        with urlopen("http://127.0.0.1:11434/api/tags", timeout=1.0) as resp:  # noqa: S310
+            if resp.status == 200:
+                ollama_reachable = True
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                for item in data.get("models", []):
+                    name = item.get("name")
+                    if isinstance(name, str) and name:
+                        ollama_models.append(name)
+    except (URLError, OSError, ValueError):
+        ollama_reachable = False
+
+    return {
+        "runner_mode": runner_mode,
+        "playwright_installed": playwright_ok,
+        "ollama_reachable": ollama_reachable,
+        "ollama_models": ollama_models,
+        "env_detected": {
+            "NVIDIA_API_KEY": bool(os.environ.get("NVIDIA_API_KEY", "").strip()),
+            "KIMI_API_KEY": bool(os.environ.get("KIMI_API_KEY", "").strip()),
+            "OPENAI_API_KEY": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
+        },
+    }
+
+
 def _collect_state() -> dict:
     records = _read_audit_records()
     macros = _read_macros()
@@ -471,6 +504,14 @@ a{color:var(--blue);text-decoration:none;}
   </div>
 
   <div>
+    <div class="card">
+      <h2>
+        <span>环境自检 (Pre-flight)</span>
+        <button type="button" class="btn-sm" onclick="refreshHealth()">重新自检</button>
+      </h2>
+      <div id="health-badges" class="sub">正在检测本地环境...</div>
+    </div>
+
     <div class="kpis">
       <div class="kpi"><div class="k">运行状态</div><div class="v" id="kpi-status">空闲</div></div>
       <div class="kpi"><div class="k">当前态 (Regime)</div><div class="v" id="kpi-regime">-</div></div>
@@ -690,6 +731,16 @@ async function refresh() {
         r1.appendChild(makeBadge(r.actor_tier, tCls));
         r1.appendChild(makeBadge(r.regime, ''));
         r1.appendChild(makeBadge(r.decision, ''));
+        const changed = (typeof r.state_changed === 'boolean')
+          ? r.state_changed
+          : (Boolean(r.before_hash) && Boolean(r.after_hash) && r.before_hash !== r.after_hash);
+        r1.appendChild(makeBadge(changed ? '状态已变' : '锚点未变', changed ? 'b-green' : 'b-yellow'));
+        if (typeof r.matched_expected === 'boolean') {
+          r1.appendChild(makeBadge(r.matched_expected ? '核验通过' : '核验偏离', r.matched_expected ? 'b-green' : 'b-red'));
+        }
+        if (r.witness_cycle_id !== undefined && r.witness_cycle_id !== null) {
+          r1.appendChild(makeBadge('Witness #' + r.witness_cycle_id, 'b-blue'));
+        }
         r1.appendChild(makeBadge((r.latency_ms || 0) + ' ms', ''));
         div.appendChild(r1);
 
@@ -707,6 +758,15 @@ async function refresh() {
         r3.style.marginTop = '4px';
         r3.textContent = '目标: ' + r.goal;
         div.appendChild(r3);
+
+        if (r.note) {
+          const r4 = document.createElement('div');
+          r4.className = 'sub';
+          r4.style.marginTop = '3px';
+          r4.style.color = '#d29922';
+          r4.textContent = '备注: ' + r.note;
+          div.appendChild(r4);
+        }
         stepsBox.appendChild(div);
       }
     }
@@ -762,8 +822,35 @@ function enforceSecretMasking() {
     }
   }
 }
+async function refreshHealth() {
+  const box = document.getElementById('health-badges');
+  if (!box) return;
+  box.textContent = '检测中...';
+  try {
+    const res = await fetch('/api/health');
+    const h = await res.json();
+    box.textContent = '';
+    const rm = h.runner_mode || 'cargo-run';
+    box.appendChild(makeBadge('二进制: ' + rm, rm === 'prebuilt-release' ? 'b-green' : 'b-yellow'));
+    box.appendChild(makeBadge(
+      h.playwright_installed ? 'Playwright: 已就绪' : 'Playwright: 未安装',
+      h.playwright_installed ? 'b-green' : 'b-red'
+    ));
+    if (h.ollama_reachable) {
+      const ms = (h.ollama_models || []);
+      const label = ms.length ? ('Ollama: 在线 (' + ms.slice(0, 3).join(', ') + (ms.length > 3 ? '…' : '') + ')') : 'Ollama: 在线 (0 模型)';
+      box.appendChild(makeBadge(label, ms.length ? 'b-green' : 'b-yellow'));
+    } else {
+      box.appendChild(makeBadge('Ollama: 未运行 (纯云端模式无需开启)', ''));
+    }
+  } catch (e) {
+    box.textContent = '自检失败: ' + e.message;
+  }
+}
+
 window.addEventListener('pageshow', enforceSecretMasking);
 enforceSecretMasking();
+refreshHealth();
 refresh();
 setInterval(refresh, 1500);
 </script>
@@ -800,6 +887,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/state":
             self._send_json(HTTPStatus.OK, _collect_state())
+            return
+        if path == "/api/health":
+            self._send_json(HTTPStatus.OK, _collect_health())
             return
         if path == "/replay.html":
             if REPORT_FILE.exists():
