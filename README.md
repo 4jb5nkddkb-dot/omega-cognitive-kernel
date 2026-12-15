@@ -386,6 +386,7 @@ Current behavior is documented in the files below. `docs/releases/RELEASE_NOTES_
 | [`docs/persistence-privacy.md`](docs/persistence-privacy.md) | Persisted data scope, opt-in redaction, and file permissions |
 | [`docs/CLOSED_LOOP.md`](docs/CLOSED_LOOP.md) | Safety switches and trajectory behavior |
 | [`docs/DASHBOARD.md`](docs/DASHBOARD.md) | Operator dashboard workflows |
+| [`docs/CONTROL_PANEL_QUICKSTART.md`](docs/CONTROL_PANEL_QUICKSTART.md) | Local Dual-Brain Control Panel & Live CDP quickstart |
 | [`docs/PORTABILITY.md`](docs/PORTABILITY.md) | 中文可移植性摘要；权威矩阵见 `docs/HOST_PORTABILITY.md` |
 | [`docs/EXPERIMENTS.md`](docs/EXPERIMENTS.md) | 实验方法、预注册判据及结果（中文） |
 | [`docs/HOST_PORTABILITY.md`](docs/HOST_PORTABILITY.md) | Host/no_std/WASM and snapshot verification matrix |
