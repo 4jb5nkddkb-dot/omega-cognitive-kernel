@@ -335,6 +335,7 @@ a{color:var(--blue);text-decoration:none;}
   <div>
     <div class="card">
       <h2>模型与任务配置</h2>
+      <form autocomplete="off" onsubmit="return false;">
       <div class="presets">
         <button type="button" class="btn-sm" onclick="applyPreset('trio')">一键三脑 (千问+NVIDIA+Kimi)</button>
         <button type="button" class="btn-sm" onclick="applyPreset('nvidia')">主慢脑: NVIDIA NIM</button>
@@ -346,7 +347,7 @@ a{color:var(--blue);text-decoration:none;}
       <input id="ollama_model" type="text" value="qwen2.5:1.5b" placeholder="qwen2.5:1.5b">
 
       <label>主慢脑模型 (--slow-model)</label>
-      <input id="slow_model" type="text" value="deepseek-ai/deepseek-v4.1-flash" placeholder="如 deepseek-ai/deepseek-v4.1-flash">
+      <input id="slow_model" type="text" value="moonshotai/kimi-k3.1-pro" placeholder="如 moonshotai/kimi-k3.1-pro">
       <label>主慢脑 Base URL (--slow-base-url，留空连本地 Ollama)</label>
       <input id="slow_base_url" type="text" value="https://integrate.api.nvidia.com/v1" placeholder="https://integrate.api.nvidia.com/v1">
       <div class="row2">
@@ -356,7 +357,7 @@ a{color:var(--blue);text-decoration:none;}
         </div>
         <div>
           <label>或临时填入 Key (不落盘)</label>
-          <input id="slow_api_key_secret" type="password" placeholder="可选，覆盖环境变量">
+          <input id="slow_api_key_secret" name="omega_slow_secret" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off" data-lpignore="true" data-1p-ignore="true" placeholder="可选，覆盖环境变量">
         </div>
       </div>
 
@@ -371,7 +372,7 @@ a{color:var(--blue);text-decoration:none;}
         </div>
         <div>
           <label>或临时填入 Key (不落盘)</label>
-          <input id="backup_slow_api_key_secret" type="password" placeholder="可选，覆盖环境变量">
+          <input id="backup_slow_api_key_secret" name="omega_backup_slow_secret" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off" data-lpignore="true" data-1p-ignore="true" placeholder="可选，覆盖环境变量">
         </div>
       </div>
       <div class="env-hint" id="env-status"></div>
@@ -408,6 +409,7 @@ a{color:var(--blue);text-decoration:none;}
         <button type="button" class="btn-danger" onclick="tripKillSwitch()">物理急停 (Kill Switch)</button>
         <button type="button" onclick="resetKillSwitch()">解除急停</button>
       </div>
+      </form>
       <div class="err" id="form-err"></div>
     </div>
   </div>
@@ -459,7 +461,7 @@ let selectedShot = '';
 function applyPreset(name) {
   if (name === 'trio') {
     document.getElementById('ollama_model').value = 'qwen2.5:1.5b';
-    document.getElementById('slow_model').value = 'deepseek-ai/deepseek-v4.1-flash';
+    document.getElementById('slow_model').value = 'moonshotai/kimi-k3.1-pro';
     document.getElementById('slow_base_url').value = 'https://integrate.api.nvidia.com/v1';
     document.getElementById('slow_api_key_env').value = 'NVIDIA_API_KEY';
     document.getElementById('backup_slow_model').value = 'kimi-k3';
@@ -467,7 +469,7 @@ function applyPreset(name) {
     document.getElementById('backup_slow_api_key_env').value = 'KIMI_API_KEY';
     document.getElementById('slow_hedge_secs').value = '5';
   } else if (name === 'nvidia') {
-    document.getElementById('slow_model').value = 'deepseek-ai/deepseek-v4.1-flash';
+    document.getElementById('slow_model').value = 'moonshotai/kimi-k3.1-pro';
     document.getElementById('slow_base_url').value = 'https://integrate.api.nvidia.com/v1';
     document.getElementById('slow_api_key_env').value = 'NVIDIA_API_KEY';
   } else if (name === 'kimi_cn') {
@@ -684,6 +686,17 @@ async function refresh() {
   }
 }
 
+function enforceSecretMasking() {
+  for (const id of ['slow_api_key_secret', 'backup_slow_api_key_secret']) {
+    const el = document.getElementById(id);
+    if (el) {
+      el.type = 'password';
+      el.setAttribute('autocomplete', 'new-password');
+    }
+  }
+}
+window.addEventListener('pageshow', enforceSecretMasking);
+enforceSecretMasking();
 refresh();
 setInterval(refresh, 1500);
 </script>
@@ -707,6 +720,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
     def _send_bytes(self, code: int, content_type: str, data: bytes) -> None:
         self.send_response(code)
         self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
