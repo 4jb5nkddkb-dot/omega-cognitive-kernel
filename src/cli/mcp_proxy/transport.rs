@@ -130,6 +130,7 @@ impl UpstreamTransport {
         if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
             bail!("--upstream-url must start with http:// or https://");
         }
+        omega_cognitive_kernel::ensure_ureq_tls_provider();
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(30)))
             .http_status_as_error(false)

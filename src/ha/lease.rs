@@ -541,19 +541,21 @@ impl LeaseTransportConfig {
             .map_err(|_| {
                 LeaseError::InvalidConfig("invalid TLS client private key PEM".to_string())
             })?;
-        rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(rustls::ALL_VERSIONS)
-        .map_err(|_| LeaseError::InvalidConfig("unsupported TLS client identity".to_string()))?
-        .with_root_certificates(rustls::RootCertStore::empty())
-        .with_client_auth_cert(rustls_certificates, rustls_private_key)
-        .map_err(|_| {
-            LeaseError::InvalidConfig(
+        // Intentionally keep the ring crypto provider to stay portable on wasm32-wasip1
+        // without pulling in the C aws-lc-sys build.
+        #[allow(deprecated)]
+        let crypto_provider = Arc::new(rustls::crypto::ring::default_provider());
+        rustls::ClientConfig::builder_with_provider(crypto_provider)
+            .with_protocol_versions(rustls::ALL_VERSIONS)
+            .map_err(|_| LeaseError::InvalidConfig("unsupported TLS client identity".to_string()))?
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_client_auth_cert(rustls_certificates, rustls_private_key)
+            .map_err(|_| {
+                LeaseError::InvalidConfig(
                 "TLS client certificate and private key do not match or use unsupported algorithms"
                     .to_string(),
             )
-        })?;
+            })?;
         self.tls.client_cert = Some(ureq::tls::ClientCert::new_with_certs(
             &certificates,
             private_key,
@@ -669,6 +671,7 @@ impl LeaseTransport {
         if let Some(client_cert) = &config.tls.client_cert {
             tls_builder = tls_builder.client_cert(Some(client_cert.clone()));
         }
+        crate::ensure_ureq_tls_provider();
         let http_config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .https_only(is_https)
@@ -2803,15 +2806,15 @@ BQtotC0uZkfMfSxz3gloNw==
             CertificateDer::from_pem_slice(TEST_TLS_CERT_PEM).expect("test server certificate");
         let private_key =
             PrivatePkcs8KeyDer::from_pem_slice(TEST_TLS_KEY_PEM).expect("test server key");
+        #[allow(deprecated)]
+        let crypto_provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = Arc::new(
-            rustls::ServerConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
-            ))
-            .with_protocol_versions(rustls::ALL_VERSIONS)
-            .expect("TLS protocol versions")
-            .with_no_client_auth()
-            .with_single_cert(vec![certificate], PrivateKeyDer::Pkcs8(private_key))
-            .expect("server certificate and key"),
+            rustls::ServerConfig::builder_with_provider(crypto_provider)
+                .with_protocol_versions(rustls::ALL_VERSIONS)
+                .expect("TLS protocol versions")
+                .with_no_client_auth()
+                .with_single_cert(vec![certificate], PrivateKeyDer::Pkcs8(private_key))
+                .expect("server certificate and key"),
         );
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind TLS test server");
         listener

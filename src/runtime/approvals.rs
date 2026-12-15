@@ -120,6 +120,7 @@ impl HttpApprovalNotifier {
 #[cfg(feature = "ureq")]
 impl ApprovalNotifier for HttpApprovalNotifier {
     fn notify(&self, ticket: &ApprovalTicket) -> Result<()> {
+        crate::ensure_ureq_tls_provider();
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(self.timeout_secs)))
             .build()

@@ -615,6 +615,7 @@ where
             .checked_sub(started.elapsed())
             .filter(|remaining| !remaining.is_zero())
             .ok_or_else(|| OmegaError::ExecutionBlocked("HttpObserver total timeout".into()))?;
+        crate::ensure_ureq_tls_provider();
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)

@@ -306,6 +306,7 @@ fn validate_oidc_userinfo_url(url: &str) -> Result<()> {
 fn verify_oidc_userinfo(token: &str, url: &str) -> Result<CallerIdentity> {
     const MAX_USERINFO_BYTES: u64 = 1024 * 1024;
     validate_oidc_userinfo_url(url)?;
+    omega_cognitive_kernel::ensure_ureq_tls_provider();
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(5)))
         .http_status_as_error(false)

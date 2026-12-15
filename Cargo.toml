@@ -93,7 +93,10 @@ hashbrown = { version = "0.14", default-features = false, features = ["serde", "
 libm = "0.2"
 toml = { version = "1.2", optional = true }
 clap = { version = "4.6", optional = true, features = ["derive"] }
-ureq = { version = "3.5", default-features = true, optional = true }
+# Keep ureq on rustls-no-provider + ring (via the rustls dep below) instead of
+# ureq 3.6's default aws-lc-rs provider, which pulls in C aws-lc-sys and breaks
+# wasm32-wasip1 cross-compilation.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
 
 tokio = { version = "1", optional = true, features = ["fs", "io-util", "sync", "time", "rt-multi-thread", "macros"] }

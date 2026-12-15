@@ -222,6 +222,7 @@ impl HttpMcpTransport {
             "method": method,
             "params": params,
         });
+        crate::ensure_ureq_tls_provider();
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(self.timeout_secs)))
             .build()
