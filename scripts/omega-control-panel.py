@@ -333,6 +333,67 @@ def _collect_health() -> dict:
     }
 
 
+def _detect_stop_outcome(
+    logs: list[str], running: bool, kill_switch_active: bool, exit_code: int | None
+) -> dict | None:
+    if running:
+        return None
+    start_idx = 0
+    for idx in range(len(logs) - 1, -1, -1):
+        if logs[idx].startswith("[panel] launching:"):
+            start_idx = idx + 1
+            break
+    recent = logs[start_idx:]
+    for line in reversed(recent):
+        if "[circuit-breaker]" not in line:
+            continue
+        if "kill switch halted execution" in line:
+            return {"kind": "halted", "label": "物理急停中止", "detail": line}
+        if "goal verified via repeated read_dom" in line:
+            return {"kind": "verified_early_stop", "label": "提前收工：已核验", "detail": line}
+        if "consecutive identical no-op steps" in line:
+            return {"kind": "noop_circuit_breaker", "label": "熔断止损：连续空转", "detail": line}
+    if kill_switch_active:
+        return {
+            "kind": "halted",
+            "label": "物理急停已激活",
+            "detail": "Kill Switch 文件存在，请先解除急停再启动。",
+        }
+    if exit_code is not None:
+        if exit_code == 0:
+            return {
+                "kind": "completed",
+                "label": "运行完成",
+                "detail": "子进程正常退出 (exit code 0)。",
+            }
+        return {
+            "kind": "error",
+            "label": f"运行异常 (code {exit_code})",
+            "detail": f"子进程退出码 {exit_code}，请查看终端输出。",
+        }
+    return None
+
+
+def _clear_run_artifacts() -> dict:
+    removed_shots = 0
+    if AUDIT_LOG.exists():
+        AUDIT_LOG.unlink()
+    if REPORT_FILE.exists():
+        REPORT_FILE.unlink()
+    if SHOTS_DIR.exists():
+        for shot in SHOTS_DIR.iterdir():
+            if shot.is_file() and SAFE_SHOT_RE.match(shot.name):
+                shot.unlink()
+                removed_shots += 1
+    with STATE.lock:
+        STATE.logs.clear()
+        STATE.last_exit_code = None
+    STATE.append_log(
+        f"[panel] Cleared run artifacts (audit log, replay report, {removed_shots} screenshot(s))."
+    )
+    return {"ok": True, "removed_shots": removed_shots}
+
+
 def _collect_state() -> dict:
     records = _read_audit_records()
     macros = _read_macros()
@@ -342,10 +403,12 @@ def _collect_state() -> dict:
         logs = list(STATE.logs)
         exit_code = STATE.last_exit_code
         preview = STATE.last_command_preview
+    kill_active = KILL_SWITCH_FILE.exists()
     return {
         "running": running,
-        "kill_switch_active": KILL_SWITCH_FILE.exists(),
+        "kill_switch_active": kill_active,
         "last_exit_code": exit_code,
+        "stop_outcome": _detect_stop_outcome(logs, running, kill_active, exit_code),
         "command_preview": preview,
         "env_detected": {
             "NVIDIA_API_KEY": bool(os.environ.get("NVIDIA_API_KEY", "").strip()),
@@ -407,6 +470,11 @@ pre{background:#0d1117;border:1px solid var(--border);border-radius:6px;padding:
 .shot-box img{max-width:100%;border-radius:8px;border:1px solid var(--border);margin-top:8px;}
 .env-hint{font-size:11px;margin-top:4px;color:var(--muted);}
 .err{color:var(--red);font-size:12px;margin-top:8px;min-height:16px;}
+.banner{display:none;background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--blue);border-radius:8px;padding:10px 12px;margin-bottom:14px;}
+.banner.show{display:block;}
+.banner.ok{border-left-color:var(--green);}
+.banner.warn{border-left-color:var(--yellow);}
+.banner.err-b{border-left-color:var(--red);}
 a{color:var(--blue);text-decoration:none;}
 </style>
 </head>
@@ -507,10 +575,15 @@ a{color:var(--blue);text-decoration:none;}
     <div class="card">
       <h2>
         <span>环境自检 (Pre-flight)</span>
-        <button type="button" class="btn-sm" onclick="refreshHealth()">重新自检</button>
+        <span>
+          <button type="button" class="btn-sm" id="btn-clear-run" onclick="clearRun()">一键清场 (日志+截图)</button>
+          <button type="button" class="btn-sm" onclick="refreshHealth()">重新自检</button>
+        </span>
       </h2>
       <div id="health-badges" class="sub">正在检测本地环境...</div>
     </div>
+
+    <div id="stop-banner" class="banner"></div>
 
     <div class="kpis">
       <div class="kpi"><div class="k">运行状态</div><div class="v" id="kpi-status">空闲</div></div>
@@ -647,6 +720,18 @@ async function clearAudit() {
   await apiPost('/api/clear-audit');
   refresh();
 }
+async function clearRun() {
+  const errEl = document.getElementById('form-err');
+  errEl.textContent = '';
+  try {
+    await apiPost('/api/clear-run');
+    lastShots = [];
+    selectedShot = '';
+    refresh();
+  } catch (e) {
+    errEl.textContent = e.message;
+  }
+}
 
 function renderSelectedShot() {
   const sel = document.getElementById('shot-select');
@@ -700,6 +785,28 @@ async function refresh() {
       statusEl.style.color = '#e6edf3';
     }
     document.getElementById('btn-start').disabled = st.running || st.kill_switch_active;
+    const clearRunBtn = document.getElementById('btn-clear-run');
+    if (clearRunBtn) clearRunBtn.disabled = st.running;
+
+    const banner = document.getElementById('stop-banner');
+    if (banner) {
+      banner.textContent = '';
+      const out = st.stop_outcome;
+      if (out && out.label) {
+        const cls = (out.kind === 'verified_early_stop' || out.kind === 'completed')
+          ? 'ok'
+          : (out.kind === 'noop_circuit_breaker' ? 'warn' : 'err-b');
+        const bCls = cls === 'ok' ? 'b-green' : (cls === 'warn' ? 'b-yellow' : 'b-red');
+        banner.className = 'banner show ' + cls;
+        banner.appendChild(makeBadge(out.label, bCls));
+        const msg = document.createElement('span');
+        msg.className = 'sub';
+        msg.textContent = out.detail || '';
+        banner.appendChild(msg);
+      } else {
+        banner.className = 'banner';
+      }
+    }
 
     const recs = st.records || [];
     const last = recs.length ? recs[recs.length - 1] : null;
@@ -983,6 +1090,13 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 AUDIT_LOG.unlink()
             STATE.append_log("[panel] Cleared Akashic audit log.")
             self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        if path == "/api/clear-run":
+            if STATE.is_running():
+                self._send_json(HTTPStatus.CONFLICT, {"error": "cannot clear run artifacts while running"})
+                return
+            self._send_json(HTTPStatus.OK, _clear_run_artifacts())
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})

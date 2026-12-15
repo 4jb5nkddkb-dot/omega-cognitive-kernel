@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Unit and loopback HTTP tests for scripts/omega-control-panel.py (stdlib only)."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import stat
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PANEL_SCRIPT = REPO_ROOT / "scripts" / "omega-control-panel.py"
+
+
+def _load_panel_module():
+    spec = importlib.util.spec_from_file_location("omega_control_panel", PANEL_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+panel = _load_panel_module()
+
+
+class ControlPanelUnitTests(unittest.TestCase):
+    def test_html_secret_masking_hardening(self) -> None:
+        html = panel.HTML_PAGE
+        self.assertIn('<form autocomplete="off"', html)
+        self.assertIn('id="slow_api_key_secret"', html)
+        self.assertIn('id="backup_slow_api_key_secret"', html)
+        self.assertIn('autocomplete="new-password"', html)
+        self.assertIn("function enforceSecretMasking()", html)
+        self.assertIn("window.addEventListener('pageshow', enforceSecretMasking)", html)
+        self.assertIn('id="stop-banner"', html)
+        self.assertIn('id="btn-clear-run"', html)
+
+    def test_reject_corrupted_input(self) -> None:
+        for bad in (
+            "open [invalid URL]",
+            "use [REDACTED] key",
+            "goal [TBD] here",
+            "model <redacted>",
+            "fill [INSERT token]",
+        ):
+            with self.assertRaises(ValueError):
+                panel._reject_corrupted_input(bad, "goal")
+
+        self.assertEqual(
+            panel._reject_corrupted_input("open https://example.com", "goal"),
+            "open https://example.com",
+        )
+
+    def test_resolve_demo_runner_prefers_fresh_release_then_debug_then_cargo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            rel_dir = target / "release" / "examples"
+            dbg_dir = target / "debug" / "examples"
+            rel_dir.mkdir(parents=True)
+            dbg_dir.mkdir(parents=True)
+
+            bin_name = "live_dual_brain_ollama_demo.exe" if os.name == "nt" else "live_dual_brain_ollama_demo"
+            rel_bin = rel_dir / bin_name
+            dbg_bin = dbg_dir / bin_name
+
+            now = time.time()
+            with mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": str(target)}):
+                with mock.patch.object(panel, "_latest_rust_source_mtime", return_value=now - 10):
+                    # Missing binaries -> cargo-run fallback
+                    argv, mode = panel._resolve_demo_runner()
+                    self.assertEqual(mode, "cargo-run")
+                    self.assertEqual(argv[0], "cargo")
+
+                    # Fresh debug binary only -> prebuilt-debug
+                    dbg_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+                    dbg_bin.chmod(dbg_bin.stat().st_mode | stat.S_IXUSR)
+                    os.utime(dbg_bin, (now, now))
+                    argv, mode = panel._resolve_demo_runner()
+                    self.assertEqual(mode, "prebuilt-debug")
+                    self.assertEqual(argv, [str(dbg_bin)])
+
+                    # Fresh release binary -> preferred over debug
+                    rel_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+                    rel_bin.chmod(rel_bin.stat().st_mode | stat.S_IXUSR)
+                    os.utime(rel_bin, (now, now))
+                    argv, mode = panel._resolve_demo_runner()
+                    self.assertEqual(mode, "prebuilt-release")
+                    self.assertEqual(argv, [str(rel_bin)])
+
+                # Stale binaries (older than Rust source) -> cargo-run fallback
+                with mock.patch.object(panel, "_latest_rust_source_mtime", return_value=now + 60):
+                    argv, mode = panel._resolve_demo_runner()
+                    self.assertEqual(mode, "cargo-run")
+
+    def test_build_launch_spec_masks_secrets_and_enforces_kill_switch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            kill_file = pdir / "KILL_SWITCH"
+            with (
+                mock.patch.object(panel, "PANEL_DIR", pdir),
+                mock.patch.object(panel, "SHOTS_DIR", pdir / "shots"),
+                mock.patch.object(panel, "AUDIT_LOG", pdir / "audit.jsonl"),
+                mock.patch.object(panel, "MACRO_FILE", pdir / "macros.json"),
+                mock.patch.object(panel, "REPORT_FILE", pdir / "replay.html"),
+                mock.patch.object(panel, "KILL_SWITCH_FILE", kill_file),
+                mock.patch.object(panel, "_resolve_demo_runner", return_value=(["/fake/demo"], "prebuilt-release")),
+            ):
+                secret = "nvapi-super-secret-value"
+                argv, env, preview = panel._build_launch_spec(
+                    {
+                        "goal": "open https://example.com",
+                        "allow_domains": "example.com",
+                        "steps": 5,
+                        "slow_model": "moonshotai/kimi-k3.1-pro",
+                        "slow_base_url": "https://integrate.api.nvidia.com/v1",
+                        "slow_api_key_env": "NVIDIA_API_KEY",
+                        "slow_api_key_secret": secret,
+                        "headless": True,
+                    }
+                )
+                self.assertEqual(env["NVIDIA_API_KEY"], secret)
+                self.assertEqual(env["OMEGA_CDP_HEADLESS"], "1")
+                self.assertNotIn(secret, " ".join(argv))
+                self.assertNotIn(secret, preview)
+                self.assertTrue(preview.startswith("[prebuilt-release] "))
+
+                # Corrupted payload rejected
+                with self.assertRaises(ValueError):
+                    panel._build_launch_spec({"goal": "open [invalid URL]"})
+
+                # Kill Switch blocks launch
+                kill_file.write_text("tripped\n", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    panel._build_launch_spec({"goal": "open https://example.com"})
+
+    def test_detect_stop_outcome_classifications(self) -> None:
+        self.assertIsNone(panel._detect_stop_outcome([], True, False, None))
+
+        verified_logs = [
+            "[panel] launching: [prebuilt-release] /fake/demo",
+            "[circuit-breaker] goal verified via repeated read_dom on stable anchor (abc123); stopping early.",
+            "[panel] process exited with code 0",
+        ]
+        out = panel._detect_stop_outcome(verified_logs, False, False, 0)
+        assert out is not None
+        self.assertEqual(out["kind"], "verified_early_stop")
+
+        noop_logs = [
+            "[panel] launching: [prebuilt-release] /fake/demo",
+            "[circuit-breaker] 3 consecutive identical no-op steps on unchanged anchor (abc123); stopping early to avoid burning API quota.",
+            "[panel] process exited with code 0",
+        ]
+        out = panel._detect_stop_outcome(noop_logs, False, False, 0)
+        assert out is not None
+        self.assertEqual(out["kind"], "noop_circuit_breaker")
+
+        # Stale circuit-breaker line before a newer launch must be ignored
+        stale_then_clean = [
+            "[panel] launching: run1",
+            "[circuit-breaker] 3 consecutive identical no-op steps on unchanged anchor (old); stopping early.",
+            "[panel] launching: run2",
+            "[panel] process exited with code 0",
+        ]
+        out = panel._detect_stop_outcome(stale_then_clean, False, False, 0)
+        assert out is not None
+        self.assertEqual(out["kind"], "completed")
+
+        out_err = panel._detect_stop_outcome(["[panel] launching: run3"], False, False, 2)
+        assert out_err is not None
+        self.assertEqual(out_err["kind"], "error")
+
+        out_kill = panel._detect_stop_outcome([], False, True, None)
+        assert out_kill is not None
+        self.assertEqual(out_kill["kind"], "halted")
+
+
+class ControlPanelHttpTests(unittest.TestCase):
+    def test_http_endpoints_and_clear_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            shots = pdir / "shots"
+            shots.mkdir(parents=True)
+            audit = pdir / "audit.jsonl"
+            macros = pdir / "macros.json"
+            replay = pdir / "replay.html"
+            kill_file = pdir / "KILL_SWITCH"
+
+            audit.write_text(json.dumps({"step": 1, "regime": "Shan"}) + "\n", encoding="utf-8")
+            macros.write_text(json.dumps({"macros": [{"goal_key": "open example.com"}]}), encoding="utf-8")
+            replay.write_text("<html>replay</html>", encoding="utf-8")
+            (shots / "step_001.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+            fresh_state = panel.PanelState()
+            fresh_state.append_log("[panel] launching: run1")
+            fresh_state.append_log(
+                "[circuit-breaker] goal verified via repeated read_dom on stable anchor (a1); stopping early."
+            )
+            fresh_state.last_exit_code = 0
+
+            with (
+                mock.patch.object(panel, "PANEL_DIR", pdir),
+                mock.patch.object(panel, "SHOTS_DIR", shots),
+                mock.patch.object(panel, "AUDIT_LOG", audit),
+                mock.patch.object(panel, "MACRO_FILE", macros),
+                mock.patch.object(panel, "REPORT_FILE", replay),
+                mock.patch.object(panel, "KILL_SWITCH_FILE", kill_file),
+                mock.patch.object(panel, "STATE", fresh_state),
+                mock.patch.object(panel, "urlopen", side_effect=OSError("no local ollama in CI")),
+            ):
+                server = ThreadingHTTPServer(("127.0.0.1", 0), panel.ControlPanelHandler)
+                port = server.server_address[1]
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    base = f"http://127.0.0.1:{port}"
+
+                    # GET / includes Cache-Control: no-store
+                    with urlopen(f"{base}/", timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+                        body = resp.read().decode("utf-8")
+                        self.assertIn("Omega 双脑控制面", body)
+
+                    # GET /api/health
+                    with urlopen(f"{base}/api/health", timeout=5) as resp:
+                        health = json.loads(resp.read().decode("utf-8"))
+                        self.assertIn("runner_mode", health)
+                        self.assertIn("playwright_installed", health)
+                        self.assertFalse(health["ollama_reachable"])
+
+                    # GET /api/state exposes stop_outcome and records
+                    with urlopen(f"{base}/api/state", timeout=5) as resp:
+                        st = json.loads(resp.read().decode("utf-8"))
+                        self.assertEqual(len(st["records"]), 1)
+                        self.assertEqual(len(st["screenshots"]), 1)
+                        self.assertEqual(st["stop_outcome"]["kind"], "verified_early_stop")
+
+                    # Path traversal rejected on /shots/
+                    with self.assertRaises(HTTPError) as ctx:
+                        urlopen(f"{base}/shots/..%2Fsecrets.png", timeout=5)
+                    self.assertEqual(ctx.exception.code, 400)
+
+                    # POST /api/clear-run removes audit, replay, shots, keeps macros
+                    req = Request(
+                        f"{base}/api/clear-run",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urlopen(req, timeout=5) as resp:
+                        res = json.loads(resp.read().decode("utf-8"))
+                        self.assertTrue(res["ok"])
+                        self.assertEqual(res["removed_shots"], 1)
+                    self.assertFalse(audit.exists())
+                    self.assertFalse(replay.exists())
+                    self.assertEqual(list(shots.iterdir()), [])
+                    self.assertTrue(macros.exists())
+
+                    # POST /api/kill & /api/reset-kill
+                    for ep, expected in (("/api/kill", True), ("/api/reset-kill", False)):
+                        req = Request(
+                            f"{base}{ep}",
+                            data=b"{}",
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with urlopen(req, timeout=5) as resp:
+                            self.assertEqual(resp.status, 200)
+                        self.assertEqual(kill_file.exists(), expected)
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=2)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
