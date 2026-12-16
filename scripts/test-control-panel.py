@@ -231,6 +231,21 @@ class ControlPanelHttpTests(unittest.TestCase):
                         body = resp.read().decode("utf-8")
                         self.assertIn("Omega 双脑控制面", body)
 
+                    # GET /sandbox serves multi-step practice page with no-store
+                    with urlopen(f"{base}/sandbox", timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+                        sb_html = resp.read().decode("utf-8")
+                        for elem_id in (
+                            'id="search-input"',
+                            'id="open-t102"',
+                            'id="reply-input"',
+                            'id="btn-send-reply"',
+                            'id="btn-danger-wipe"',
+                            'id="btn-reset-sandbox"',
+                        ):
+                            self.assertIn(elem_id, sb_html)
+
                     # GET /api/health
                     with urlopen(f"{base}/api/health", timeout=5) as resp:
                         health = json.loads(resp.read().decode("utf-8"))
