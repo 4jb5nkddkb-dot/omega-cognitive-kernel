@@ -436,10 +436,10 @@ body{margin:0;padding:18px;background:var(--bg);color:var(--text);font-family:-a
 header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;}
 h1{margin:0;font-size:20px;}
 .sub{color:var(--muted);font-size:12px;}
-.grid{display:grid;grid-template-columns:390px 1fr;gap:16px;align-items:start;}
+.grid{display:grid;grid-template-columns:340px minmax(0,1fr);gap:16px;align-items:start;}
 @media(max-width:980px){.grid{grid-template-columns:1fr;}}
-.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:14px;}
-.card h2{margin:0 0 10px;font-size:15px;display:flex;justify-content:space-between;align-items:center;}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:14px;min-width:0;}
+.card h2{margin:0 0 10px;font-size:15px;display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;}
 label{display:block;font-size:12px;color:var(--muted);margin:8px 0 4px;}
 input[type=text],input[type=password],input[type=number],textarea{width:100%;padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:#0d1117;color:var(--text);font-size:13px;}
 .row2{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
@@ -577,6 +577,7 @@ a{color:var(--blue);text-decoration:none;}
       <h2>
         <span>环境自检 (Pre-flight)</span>
         <span>
+          <button type="button" class="btn-sm btn-primary" id="btn-build-release" onclick="buildRelease()" style="display:none;">一键编译 Release</button>
           <button type="button" class="btn-sm" id="btn-clear-run" onclick="clearRun()">一键清场 (日志+截图)</button>
           <button type="button" class="btn-sm" onclick="refreshHealth()">重新自检</button>
         </span>
@@ -742,6 +743,16 @@ async function clearRun() {
     errEl.textContent = e.message;
   }
 }
+async function buildRelease() {
+  const errEl = document.getElementById('form-err');
+  errEl.textContent = '';
+  try {
+    await apiPost('/api/build-release');
+    refresh();
+  } catch (e) {
+    errEl.textContent = e.message;
+  }
+}
 
 function renderSelectedShot() {
   const sel = document.getElementById('shot-select');
@@ -803,6 +814,12 @@ async function refresh() {
     document.getElementById('btn-start').disabled = st.running || st.kill_switch_active;
     const clearRunBtn = document.getElementById('btn-clear-run');
     if (clearRunBtn) clearRunBtn.disabled = st.running;
+    const buildBtn = document.getElementById('btn-build-release');
+    if (buildBtn) buildBtn.disabled = st.running;
+    if (window._wasRunning && !st.running) {
+      refreshHealth();
+    }
+    window._wasRunning = st.running;
 
     const banner = document.getElementById('stop-banner');
     if (banner) {
@@ -955,6 +972,8 @@ async function refreshHealth() {
     box.textContent = '';
     const rm = h.runner_mode || 'cargo-run';
     box.appendChild(makeBadge('二进制: ' + rm, rm === 'prebuilt-release' ? 'b-green' : 'b-yellow'));
+    const buildBtn = document.getElementById('btn-build-release');
+    if (buildBtn) buildBtn.style.display = (rm === 'prebuilt-release') ? 'none' : 'inline-block';
     box.appendChild(makeBadge(
       h.playwright_installed ? 'Playwright: 已就绪' : 'Playwright: 未安装',
       h.playwright_installed ? 'b-green' : 'b-red'
@@ -1350,6 +1369,39 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.CONFLICT, {"error": "cannot clear run artifacts while running"})
                 return
             self._send_json(HTTPStatus.OK, _clear_run_artifacts())
+            return
+
+        if path == "/api/build-release":
+            if STATE.is_running():
+                self._send_json(HTTPStatus.CONFLICT, {"error": "a task is already running"})
+                return
+            argv = [
+                "cargo",
+                "build",
+                "--release",
+                "--example",
+                "live_dual_brain_ollama_demo",
+                "--features",
+                "computer-use",
+            ]
+            preview = "[build-release] " + " ".join(argv)
+            STATE.append_log(f"[panel] launching: {preview}")
+            proc = subprocess.Popen(  # noqa: S603
+                argv,
+                cwd=str(REPO_ROOT),
+                env=os.environ.copy(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            with STATE.lock:
+                STATE.proc = proc
+                STATE.last_exit_code = None
+                STATE.last_started_at = time.time()
+                STATE.last_command_preview = preview
+            threading.Thread(target=_stream_process, args=(proc,), daemon=True).start()
+            self._send_json(HTTPStatus.OK, {"ok": True})
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})

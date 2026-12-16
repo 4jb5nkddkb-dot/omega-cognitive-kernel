@@ -44,6 +44,7 @@ class ControlPanelUnitTests(unittest.TestCase):
         self.assertIn("window.addEventListener('pageshow', enforceSecretMasking)", html)
         self.assertIn('id="stop-banner"', html)
         self.assertIn('id="btn-clear-run"', html)
+        self.assertIn('id="btn-build-release"', html)
 
     def test_reject_corrupted_input(self) -> None:
         for bad in (

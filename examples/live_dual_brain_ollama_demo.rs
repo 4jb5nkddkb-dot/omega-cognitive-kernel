@@ -735,16 +735,22 @@ fn execute_goal_steps<T: StructuredTarget>(
             print_verbose_outcome(&out, active_macros, macro_hits);
         }
 
-        let decision_note = match &out.decision {
-            omega_cognitive_kernel::dual_brain::RouteDecision::EscalateSlow { reason, .. }
-            | omega_cognitive_kernel::dual_brain::RouteDecision::RequireApproval {
-                reason, ..
-            }
-            | omega_cognitive_kernel::dual_brain::RouteDecision::Halted { reason } => {
-                Some(reason.clone())
-            }
-            _ => None,
-        };
+        let decision_note = runner
+            .last_execution_error()
+            .map(ToString::to_string)
+            .or_else(|| match &out.decision {
+                omega_cognitive_kernel::dual_brain::RouteDecision::EscalateSlow {
+                    reason, ..
+                }
+                | omega_cognitive_kernel::dual_brain::RouteDecision::RequireApproval {
+                    reason,
+                    ..
+                }
+                | omega_cognitive_kernel::dual_brain::RouteDecision::Halted { reason } => {
+                    Some(reason.clone())
+                }
+                _ => None,
+            });
         let rec = AuditStepRecord {
             step: *global_step,
             goal: goal.to_string(),
