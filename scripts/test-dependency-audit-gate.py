@@ -88,9 +88,14 @@ class DependencyAuditGateTests(unittest.TestCase):
         self.assertRegex(workflow, r"(?m)^\s*pull_request:\s*$")
         for lockfile in ("Cargo.lock", "bindings/python/Cargo.lock"):
             self.assertIn(f"cargo audit --file {lockfile}", workflow)
-        self.assertGreaterEqual(workflow.count("EmbarkStudios/cargo-deny-action@"), 2)
-        self.assertIn("arguments: --all-features --locked", workflow)
-        self.assertIn("command-arguments: -W unmaintained", workflow)
+        self.assertIn(
+            "cargo deny --manifest-path ./Cargo.toml --all-features --locked check -W unmaintained",
+            workflow,
+        )
+        self.assertIn(
+            "cargo deny --manifest-path ./bindings/python/Cargo.toml --all-features --locked check -W unmaintained",
+            workflow,
+        )
         self.assertNotRegex(workflow, r"(?m)^\s*continue-on-error:\s*true\s*$")
         self.assertNotIn("|| true", workflow)
 
