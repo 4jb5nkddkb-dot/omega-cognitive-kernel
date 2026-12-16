@@ -156,6 +156,16 @@ class ControlPanelUnitTests(unittest.TestCase):
         assert out is not None
         self.assertEqual(out["kind"], "verified_early_stop")
 
+        macro_done_logs = [
+            "[panel] launching: [prebuilt-release] /fake/demo",
+            "[circuit-breaker] alaya macro sequence completed and verified on anchor (78062db9a6beae9b); stopping early.",
+            "[panel] process exited with code 0",
+        ]
+        out = panel._detect_stop_outcome(macro_done_logs, False, False, 0)
+        assert out is not None
+        self.assertEqual(out["kind"], "verified_early_stop")
+        self.assertIn("阿赖耶宏复现完成", out["label"])
+
         noop_logs = [
             "[panel] launching: [prebuilt-release] /fake/demo",
             "[circuit-breaker] 3 consecutive identical no-op steps on unchanged anchor (abc123); stopping early to avoid burning API quota.",

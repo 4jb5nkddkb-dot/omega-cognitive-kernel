@@ -809,6 +809,9 @@ fn execute_goal_steps<T: StructuredTarget>(
             last_verified_read_anchor = None;
             consecutive_verified_reads = 0;
         }
+        let macro_sequence_done = rec.decision == "execute_alaya_macro"
+            && rec.matched_expected == Some(true)
+            && !runner.has_pending_macro_steps();
         let verified_read_done = consecutive_verified_reads >= 2;
         let repeated_noop_stuck = repeat_noop_count >= 3;
         let stop_anchor = rec.after_hash.clone();
@@ -816,6 +819,12 @@ fn execute_goal_steps<T: StructuredTarget>(
 
         if halted {
             println!("[circuit-breaker] kill switch halted execution; stopping turn.");
+            break;
+        }
+        if macro_sequence_done {
+            println!(
+                "[circuit-breaker] alaya macro sequence completed and verified on anchor ({stop_anchor}); stopping early."
+            );
             break;
         }
         if verified_read_done {
