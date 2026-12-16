@@ -1141,6 +1141,13 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
         self.macro_hits
     }
 
+    /// Returns `true` when an Alaya macro still has queued steps waiting to run
+    /// on subsequent `step()` calls.
+    #[must_use]
+    pub fn has_pending_macro_steps(&self) -> bool {
+        self.active_macro_queue.is_some()
+    }
+
     /// Returns the execution error string from the most recent step, if any.
     pub fn last_execution_error(&self) -> Option<&str> {
         self.last_execution_error.as_deref()
@@ -2109,8 +2116,11 @@ mod tests {
         .expect("runner2")
         .with_macro_store(distilled_store);
 
+        assert!(!runner2.has_pending_macro_steps());
         let r1 = runner2.step("submit form");
+        assert!(runner2.has_pending_macro_steps());
         let r2 = runner2.step("submit form");
+        assert!(!runner2.has_pending_macro_steps());
         assert_eq!(r1.trace.decision, "execute_alaya_macro");
         assert_eq!(r2.trace.decision, "execute_alaya_macro");
         assert_eq!(runner2.target().route(), "/done");

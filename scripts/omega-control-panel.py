@@ -349,6 +349,8 @@ def _detect_stop_outcome(
             continue
         if "kill switch halted execution" in line:
             return {"kind": "halted", "label": "物理急停中止", "detail": line}
+        if "alaya macro sequence completed and verified" in line:
+            return {"kind": "verified_early_stop", "label": "提前收工：阿赖耶宏复现完成", "detail": line}
         if "goal verified via repeated read_dom" in line:
             return {"kind": "verified_early_stop", "label": "提前收工：已核验", "detail": line}
         if "consecutive identical no-op steps" in line:
