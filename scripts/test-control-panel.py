@@ -283,5 +283,36 @@ class ControlPanelHttpTests(unittest.TestCase):
                     thread.join(timeout=2)
 
 
+class CdpBridgeHelperTests(unittest.TestCase):
+    def _load_bridge(self):
+        bridge_path = REPO_ROOT / "scripts" / "cdp-bridge-helper.py"
+        spec = importlib.util.spec_from_file_location("omega_cdp_bridge_helper", bridge_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_parse_nav_timeout_ms_bounds_and_default(self) -> None:
+        bridge = self._load_bridge()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OMEGA_CDP_NAV_TIMEOUT_MS", None)
+            self.assertEqual(bridge._parse_nav_timeout_ms(), 30000)
+        with mock.patch.dict(os.environ, {"OMEGA_CDP_NAV_TIMEOUT_MS": "45000"}):
+            self.assertEqual(bridge._parse_nav_timeout_ms(), 45000)
+        with mock.patch.dict(os.environ, {"OMEGA_CDP_NAV_TIMEOUT_MS": "500"}):
+            self.assertEqual(bridge._parse_nav_timeout_ms(), 3000)
+        with mock.patch.dict(os.environ, {"OMEGA_CDP_NAV_TIMEOUT_MS": "999999"}):
+            self.assertEqual(bridge._parse_nav_timeout_ms(), 120000)
+        with mock.patch.dict(os.environ, {"OMEGA_CDP_NAV_TIMEOUT_MS": "not-a-number"}):
+            self.assertEqual(bridge._parse_nav_timeout_ms(), 30000)
+
+    def test_snapshot_screenshot_deduplication(self) -> None:
+        bridge = self._load_bridge()
+        self.assertTrue(bridge._should_save_snapshot_screenshot("snapshot_dom", "h1", None))
+        self.assertFalse(bridge._should_save_snapshot_screenshot("snapshot_dom", "h1", "h1"))
+        self.assertTrue(bridge._should_save_snapshot_screenshot("snapshot_dom", "h2", "h1"))
+        self.assertTrue(bridge._should_save_snapshot_screenshot("navigate", "h1", "h1"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

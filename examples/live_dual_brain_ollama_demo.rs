@@ -700,6 +700,8 @@ fn execute_goal_steps<T: StructuredTarget>(
 ) -> Result<(), String> {
     let mut last_noop_sig: Option<(String, String, String, String)> = None;
     let mut repeat_noop_count: usize = 0;
+    let mut last_verified_read_anchor: Option<String> = None;
+    let mut consecutive_verified_reads: usize = 0;
 
     for local_step in 1..=cfg.steps {
         *global_step += 1;
@@ -790,9 +792,18 @@ fn execute_goal_steps<T: StructuredTarget>(
             last_noop_sig = None;
             repeat_noop_count = 0;
         }
-        let verified_read_done = rec.action_name == "read_dom"
-            && rec.matched_expected == Some(true)
-            && repeat_noop_count >= 2;
+        if rec.action_name == "read_dom" && rec.matched_expected == Some(true) && unchanged {
+            if last_verified_read_anchor.as_deref() == Some(rec.after_hash.as_str()) {
+                consecutive_verified_reads += 1;
+            } else {
+                last_verified_read_anchor = Some(rec.after_hash.clone());
+                consecutive_verified_reads = 1;
+            }
+        } else {
+            last_verified_read_anchor = None;
+            consecutive_verified_reads = 0;
+        }
+        let verified_read_done = consecutive_verified_reads >= 2;
         let repeated_noop_stuck = repeat_noop_count >= 3;
         let stop_anchor = rec.after_hash.clone();
         records.push(rec);
