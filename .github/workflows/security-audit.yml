@@ -37,16 +37,19 @@ jobs:
           cargo audit --file Cargo.lock
           cargo audit --file bindings/python/Cargo.lock
 
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked
+
       - name: Check root Rust dependency policies
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
-        with:
-          manifest-path: ./Cargo.toml
-          arguments: --all-features --locked
-          command-arguments: -W unmaintained
+        run: cargo deny --manifest-path ./Cargo.toml --all-features --locked check -W unmaintained
 
       - name: Check Python binding dependency policies
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
-        with:
-          manifest-path: ./bindings/python/Cargo.toml
-          arguments: --all-features --locked
-          command-arguments: -W unmaintained
+        run: cargo deny --manifest-path ./bindings/python/Cargo.toml --all-features --locked check -W unmaintained
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked
+
+      - name: Check root Rust dependency policies
+        run: cargo deny --manifest-path ./Cargo.toml --all-features --locked check -W unmaintained
+
+      - name: Check Python binding dependency policies
+        run: cargo deny --manifest-path ./bindings/python/Cargo.toml --all-features --locked check -W unmaintained
