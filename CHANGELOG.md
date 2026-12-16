@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [4.1.2] - 2026-12-16
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v4.1.2.md).
+
 ### Added
 - **Live Dual-Brain Computer-Use & Local Control Panel (`#435`, `#436`, `#445`, `#446`, `#447`, `#448`, `#452`, `#454`, `#456`):**
   - Added `FallbackSlowPlanner` with sequential failover and optional hedged racing (`--backup-slow-model`, `--slow-hedge-secs`), plus live `SlowPlanner` integration, interactive DOM summaries, custom goals, multi-step execution, domain allowlists, screenshot capture, Akashic HTML replay (`--report`), and file-backed `--kill-switch` in `examples/live_dual_brain_ollama_demo.rs`.
@@ -11,7 +15,9 @@
   - Added `detect_action_corruption` in `src/dual_brain.rs` (`no_std + alloc`) wired into `DualBrainRouter` (fast-path escalation to SlowPlanner, slow-path fail-closed `RequireApproval`), plus corruption rejection and opt-in `.with_verify_local_paths(bool)` in `AllowlistedCliTarget` and form input guards in `scripts/omega-control-panel.py`.
 
 ### Fixed & Hardened
-- **Live Browser Anchor Sync & No-Op Circuit Breaker (`#444`, `#455`):**
+- **Stateful Multi-Step Memory, Built-In `/sandbox` & One-Click Release Build (`#459`, `#460`, `#461`):**
+  - Added bounded `recent_steps` history (including `execute_alaya_macro` steps) in `DualBrainRunner`, automatic `type` `target` + `text`/`value` normalization, slow-path execution error reporting, built-in multi-step `/sandbox` practice web app, and one-click **一键编译 Release** + 1366px responsive layout in `scripts/omega-control-panel.py`.
+- **Live Browser Anchor Sync, `read_dom` Verification, CDP Timeouts & Circuit Breakers (`#444`, `#455`, `#458`, `#461`):**
   - Tightened `FastActor` / `SlowPlanner` JSON prompts to strip prose preambles before fences and guide already-satisfied goals to non-mutating `read_dom` verification instead of repeating `navigate`.
   - Synced `BrowserBridgeTarget` anchor best-effort after `!resp.ok` errors to prevent stale-hash false `NotShan` trips, and added early-stop circuit breakers in `examples/live_dual_brain_ollama_demo.rs` on Kill Switch `Halted`, 2 consecutive verified `read_dom` steps on a stable anchor, or 3 consecutive identical no-op steps.
 - **Control Panel Secret Masking & Provider Preset Refresh (`#451`):**
