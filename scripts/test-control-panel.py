@@ -321,6 +321,13 @@ class CdpBridgeHelperTests(unittest.TestCase):
             self.assertEqual(bridge._parse_nav_timeout_ms(), 120000)
         with mock.patch.dict(os.environ, {"OMEGA_CDP_NAV_TIMEOUT_MS": "not-a-number"}):
             self.assertEqual(bridge._parse_nav_timeout_ms(), 30000)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("OMEGA_CDP_ACTION_TIMEOUT_MS", None)
+            self.assertEqual(bridge._parse_action_timeout_ms(), 15000)
+        with mock.patch.dict(os.environ, {"OMEGA_CDP_ACTION_TIMEOUT_MS": "25000"}):
+            self.assertEqual(bridge._parse_action_timeout_ms(), 25000)
+        with mock.patch.dict(os.environ, {"OMEGA_CDP_ACTION_TIMEOUT_MS": "100"}):
+            self.assertEqual(bridge._parse_action_timeout_ms(), 3000)
 
     def test_snapshot_screenshot_deduplication(self) -> None:
         bridge = self._load_bridge()
