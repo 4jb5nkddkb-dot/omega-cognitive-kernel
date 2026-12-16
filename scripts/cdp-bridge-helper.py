@@ -47,6 +47,17 @@ def _parse_nav_timeout_ms() -> int:
     return max(3000, min(120000, val))
 
 
+def _parse_action_timeout_ms() -> int:
+    raw = os.environ.get("OMEGA_CDP_ACTION_TIMEOUT_MS", "").strip()
+    if not raw:
+        return 15000
+    try:
+        val = int(raw)
+    except ValueError:
+        return 15000
+    return max(3000, min(60000, val))
+
+
 def _should_save_snapshot_screenshot(
     op: str, dom_hash: str, last_shot_hash: str | None
 ) -> bool:
@@ -130,6 +141,7 @@ def main() -> int:
 
     screenshot_dir = _parse_screenshot_dir(sys.argv)
     nav_timeout_ms = _parse_nav_timeout_ms()
+    action_timeout_ms = _parse_action_timeout_ms()
     step_idx = 0
     last_shot_hash: str | None = None
 
@@ -176,7 +188,7 @@ def main() -> int:
                         selector = req.get("selector")
                         if not isinstance(selector, str) or not selector.strip():
                             raise ValueError("click requires a non-empty selector")
-                        page.locator(selector).first.click(timeout=5000)
+                        page.locator(selector).first.click(timeout=action_timeout_ms)
                         resp = _dom_snapshot(page)
                         step_idx += 1
                         _save_screenshot(page, screenshot_dir, step_idx, "click")
@@ -188,7 +200,7 @@ def main() -> int:
                             raise ValueError("type_text requires a non-empty selector")
                         if not isinstance(text, str):
                             raise ValueError("type_text requires string text")
-                        page.locator(selector).first.fill(text, timeout=5000)
+                        page.locator(selector).first.fill(text, timeout=action_timeout_ms)
                         resp = _dom_snapshot(page)
                         step_idx += 1
                         _save_screenshot(page, screenshot_dir, step_idx, "type_text")
@@ -203,6 +215,8 @@ def main() -> int:
                             "error": f"unsupported op: {op}",
                         }
                 except Exception as exc:  # noqa: BLE001
+                    sys.stderr.write(f"[cdp-bridge] op error: {exc}\n")
+                    sys.stderr.flush()
                     resp = {
                         "ok": False,
                         "domain": (urlparse(page.url or "").hostname or "bridge").lower(),

@@ -1291,6 +1291,15 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
             let mut witness_cycle_id = None;
             let (ver_opt, after_hash, dec_label) = match self.target.execute(&action) {
                 Ok(ver) => {
+                    let outcome_tag = if ver.matched_expected {
+                        "ok"
+                    } else {
+                        "mismatch"
+                    };
+                    self.push_recent_step(format!(
+                        "#{} {}({}) [macro] -> {}",
+                        self.step_index, action.name, action.target, outcome_tag
+                    ));
                     if !ver.matched_expected {
                         // UI drifted: immediately revoke stale seed and clear queued macro steps!
                         self.macro_store.revoke(&dom, &trig, &g);
@@ -1304,6 +1313,10 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                     (Some(ver), ah, "execute_alaya_macro".to_string())
                 }
                 Err(e) => {
+                    self.push_recent_step(format!(
+                        "#{} {}({}) [macro] -> error: {}",
+                        self.step_index, action.name, action.target, e
+                    ));
                     self.last_execution_error = Some(e);
                     self.macro_store.revoke(&dom, &trig, &g);
                     self.active_macro_queue = None;
