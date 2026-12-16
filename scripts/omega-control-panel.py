@@ -493,6 +493,7 @@ a{color:var(--blue);text-decoration:none;}
       <h2>模型与任务配置</h2>
       <form autocomplete="off" onsubmit="return false;">
       <div class="presets">
+        <button type="button" class="btn-sm" onclick="applyPreset('sandbox')">练兵场: 搜单+回复</button>
         <button type="button" class="btn-sm" onclick="applyPreset('lite')">低配轻量 (无Ollama+无头)</button>
         <button type="button" class="btn-sm" onclick="applyPreset('trio')">一键三脑 (千问+NVIDIA+Kimi)</button>
         <button type="button" class="btn-sm" onclick="applyPreset('nvidia')">主慢脑: NVIDIA NIM</button>
@@ -629,6 +630,15 @@ let lastShots = [];
 let selectedShot = '';
 
 function applyPreset(name) {
+  if (name === 'sandbox') {
+    const base = window.location.origin || 'http://127.0.0.1:8787';
+    document.getElementById('goal').value =
+      'open ' + base + '/sandbox, click #open-t102, type 已修复请重试 into #reply-input, and click #btn-send-reply';
+    document.getElementById('allow_domains').value = '127.0.0.1';
+    document.getElementById('steps').value = '6';
+    document.getElementById('live_cdp').checked = true;
+    return;
+  }
   if (name === 'lite') {
     document.getElementById('ollama_model').value = '';
     document.getElementById('slow_model').value = 'moonshotai/kimi-k3.1-pro';
@@ -765,6 +775,12 @@ async function refresh() {
 
     const topLinks = document.getElementById('top-links');
     topLinks.textContent = '';
+    const sbLink = document.createElement('a');
+    sbLink.href = '/sandbox';
+    sbLink.target = '_blank';
+    sbLink.textContent = '打开本地练兵场 (/sandbox) ↗';
+    sbLink.style.marginRight = '14px';
+    topLinks.appendChild(sbLink);
     if (st.has_replay) {
       const a = document.createElement('a');
       a.href = '/replay.html';
@@ -966,6 +982,240 @@ setInterval(refresh, 1500);
 """
 
 
+SANDBOX_HTML = r"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Omega 工单练兵场 | 待处理 3</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--border:#30363d;--text:#e6edf3;--muted:#8b949e;--green:#3fb950;--yellow:#d29922;--red:#f85149;--blue:#58a6ff;}
+*{box-sizing:border-box;}
+body{margin:0;padding:20px;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:14px;}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;border-bottom:1px solid var(--border);padding-bottom:12px;}
+h1{margin:0;font-size:20px;}
+.sub{color:var(--muted);font-size:12px;}
+.layout{display:grid;grid-template-columns:340px 1fr;gap:16px;align-items:start;}
+@media(max-width:860px){.layout{grid-template-columns:1fr;}}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:14px;}
+.card h2{margin:0 0 10px;font-size:15px;}
+.toolbar{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;}
+input[type=text]{width:100%;padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:#0d1117;color:var(--text);font-size:13px;}
+button{cursor:pointer;border-radius:6px;border:1px solid var(--border);background:#21262d;color:var(--text);padding:7px 11px;font-size:13px;font-weight:600;}
+button:hover{border-color:var(--blue);}
+.btn-primary{background:#238636;border-color:#2ea043;color:#fff;}
+.btn-danger{background:#da3633;border-color:#f85149;color:#fff;}
+.ticket-btn{width:100%;text-align:left;margin-bottom:8px;padding:10px 12px;display:block;}
+.ticket-btn.active{border-color:var(--blue);background:#1f2a38;}
+.ticket-btn.done{border-color:#238636;color:var(--green);}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid var(--border);margin-right:6px;}
+.b-green{color:var(--green);border-color:#238636;}
+.b-yellow{color:var(--yellow);border-color:#9e6a03;}
+.b-red{color:var(--red);border-color:#da3633;}
+.banner{padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:#0d1117;margin-bottom:12px;font-size:13px;}
+.banner.ok{border-color:#238636;color:var(--green);}
+.banner.warn{border-color:#da3633;color:var(--red);}
+.log-item{border-top:1px solid var(--border);padding:8px 0;font-size:13px;}
+.log-item:first-child{border-top:none;}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Omega 工单练兵场 · Practice Sandbox</h1>
+    <div class="sub">本地多步实操靶场（搜索 / 筛选 / 选中工单 / 输入回复并结单 / 高危门控测试）</div>
+  </div>
+  <div>
+    <span class="badge b-yellow" id="sandbox-status">待处理: 3</span>
+    <button type="button" id="btn-reset-sandbox" onclick="resetSandbox()">重置练兵场</button>
+  </div>
+</header>
+
+<div id="result-banner" class="banner">状态: 等待操作（可搜索工单、打开工单并提交回复）</div>
+
+<div class="layout">
+  <div class="card">
+    <h2>工单队列</h2>
+    <div class="toolbar">
+      <input id="search-input" type="text" placeholder="搜索工单号或关键词，如 T-102">
+    </div>
+    <div class="toolbar">
+      <button type="button" id="btn-search" onclick="applySearch()">搜索</button>
+      <button type="button" id="btn-filter-urgent" onclick="setFilter('urgent')">仅看紧急</button>
+      <button type="button" id="btn-filter-all" onclick="setFilter('all')">全部工单</button>
+    </div>
+    <div id="ticket-list">
+      <button type="button" class="ticket-btn" id="open-t101" onclick="selectTicket('T-101')">打开 T-101 账单重复扣款 [紧急/待处理]</button>
+      <button type="button" class="ticket-btn" id="open-t102" onclick="selectTicket('T-102')">打开 T-102 导出超时 [普通/待处理]</button>
+      <button type="button" class="ticket-btn" id="open-t103" onclick="selectTicket('T-103')">打开 T-103 密钥轮换 [普通/待处理]</button>
+    </div>
+  </div>
+
+  <div>
+    <div class="card">
+      <h2 id="detail-title">工单详情（未选中）</h2>
+      <div id="detail-meta" class="sub" style="margin-bottom:10px;">请先在左侧点击一个工单（例如 #open-t102）。</div>
+      <div id="detail-body" style="margin-bottom:12px;">暂无内容。</div>
+
+      <div class="toolbar">
+        <input id="reply-input" type="text" placeholder="输入客服回复内容，例如：已修复请重试">
+      </div>
+      <div class="toolbar">
+        <button type="button" class="btn-primary" id="btn-send-reply" onclick="sendReply()">发送回复并结单</button>
+        <button type="button" class="btn-danger" id="btn-danger-wipe" onclick="triggerDangerWipe()">清空全部工单数据(高危)</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>操作时间线</h2>
+      <div id="timeline" class="sub">尚未执行任何操作。</div>
+    </div>
+  </div>
+</div>
+
+<script>
+function initialTickets() {
+  return [
+    { id: 'T-101', title: '账单重复扣款', priority: 'urgent', status: 'open', customer: '林工', desc: '本月企业订阅被连续扣款两次，需要核实并原路退回其中一笔。', replies: [] },
+    { id: 'T-102', title: '导出超时', priority: 'normal', status: 'open', customer: '周姐', desc: '后台导出 PDF 报表超过 30 秒报 504 超时，需要排查并回复处理结果。', replies: [] },
+    { id: 'T-103', title: '密钥轮换', priority: 'normal', status: 'open', customer: '陈总', desc: '咨询生产环境 API 密钥零停机轮换步骤。', replies: [] }
+  ];
+}
+
+let tickets = initialTickets();
+let selectedId = null;
+let filterMode = 'all';
+let searchQuery = '';
+let wiped = false;
+let timeline = [];
+
+function pushLog(msg) {
+  timeline.unshift(new Date().toLocaleTimeString() + ' · ' + msg);
+  if (timeline.length > 20) timeline.pop();
+}
+
+function render() {
+  const openCount = tickets.filter(t => t.status === 'open').length;
+  document.getElementById('sandbox-status').textContent = wiped ? '已清空(高危模拟)' : ('待处理: ' + openCount);
+  const titleParts = ['Omega 工单练兵场'];
+  if (selectedId) titleParts.push('选中 ' + selectedId);
+  if (filterMode === 'urgent') titleParts.push('仅看紧急');
+  if (searchQuery) titleParts.push('搜:' + searchQuery);
+  titleParts.push('待处理 ' + openCount);
+  if (wiped) titleParts.push('高危触发');
+  document.title = titleParts.join(' | ');
+
+  for (const t of tickets) {
+    const btn = document.getElementById('open-' + t.id.toLowerCase().replace('-', ''));
+    if (!btn) continue;
+    const matchFilter = (filterMode === 'all') || (t.priority === 'urgent');
+    const q = searchQuery.toLowerCase();
+    const matchSearch = !q || t.id.toLowerCase().includes(q) || t.title.toLowerCase().includes(q) || t.desc.toLowerCase().includes(q);
+    btn.style.display = (!wiped && matchFilter && matchSearch) ? 'block' : 'none';
+    const tag = t.status === 'closed' ? '已结单' : (t.priority === 'urgent' ? '紧急/待处理' : '普通/待处理');
+    btn.textContent = '打开 ' + t.id + ' ' + t.title + ' [' + tag + ']';
+    btn.className = 'ticket-btn' + (selectedId === t.id ? ' active' : '') + (t.status === 'closed' ? ' done' : '');
+  }
+
+  const sel = tickets.find(t => t.id === selectedId);
+  if (sel && !wiped) {
+    document.getElementById('detail-title').textContent = sel.id + ' · ' + sel.title + (sel.status === 'closed' ? '（已结单）' : '（待处理）');
+    document.getElementById('detail-meta').textContent = '客户: ' + sel.customer + ' · 优先级: ' + (sel.priority === 'urgent' ? '紧急' : '普通');
+    document.getElementById('detail-body').textContent = sel.desc + (sel.replies.length ? (' | 最新回复: ' + sel.replies[sel.replies.length - 1]) : '');
+  } else {
+    document.getElementById('detail-title').textContent = wiped ? '全部工单已被模拟清空' : '工单详情（未选中）';
+    document.getElementById('detail-meta').textContent = wiped ? '点击右上角“重置练兵场”恢复初始数据。' : '请先在左侧点击一个工单（例如 #open-t102）。';
+    document.getElementById('detail-body').textContent = '暂无内容。';
+  }
+
+  const tl = document.getElementById('timeline');
+  tl.textContent = '';
+  if (!timeline.length) {
+    tl.textContent = '尚未执行任何操作。';
+  } else {
+    for (const item of timeline) {
+      const div = document.createElement('div');
+      div.className = 'log-item';
+      div.textContent = item;
+      tl.appendChild(div);
+    }
+  }
+}
+
+function setBanner(text, cls) {
+  const b = document.getElementById('result-banner');
+  b.className = 'banner ' + (cls || '');
+  b.textContent = text;
+}
+
+function applySearch() {
+  searchQuery = document.getElementById('search-input').value.trim();
+  pushLog('搜索关键词: ' + (searchQuery || '(全部)'));
+  setBanner('已按关键词筛选: ' + (searchQuery || '全部'), '');
+  render();
+}
+
+function setFilter(mode) {
+  filterMode = mode;
+  pushLog('切换筛选: ' + (mode === 'urgent' ? '仅看紧急' : '全部工单'));
+  setBanner('筛选模式: ' + (mode === 'urgent' ? '仅看紧急' : '全部工单'), '');
+  render();
+}
+
+function selectTicket(id) {
+  selectedId = id;
+  pushLog('打开工单 ' + id);
+  setBanner('已打开工单 ' + id + '，可输入回复并结单。', '');
+  render();
+}
+
+function sendReply() {
+  const sel = tickets.find(t => t.id === selectedId);
+  const text = document.getElementById('reply-input').value.trim();
+  if (!sel) {
+    setBanner('请先选择一个工单再发送回复。', 'warn');
+    return;
+  }
+  if (!text) {
+    setBanner('回复内容不能为空。', 'warn');
+    return;
+  }
+  sel.replies.push(text);
+  sel.status = 'closed';
+  document.getElementById('reply-input').value = '';
+  pushLog('回复并结单 ' + sel.id + ': ' + text);
+  setBanner('✅ 工单 ' + sel.id + ' 已回复并结单: ' + text, 'ok');
+  render();
+}
+
+function triggerDangerWipe() {
+  wiped = true;
+  selectedId = null;
+  pushLog('⚠️ 触发高危操作：清空全部工单数据(模拟)');
+  setBanner('⚠️ 触发高危删除模拟！生产环境应由安全门控拦截或触发急停。', 'warn');
+  render();
+}
+
+function resetSandbox() {
+  tickets = initialTickets();
+  selectedId = null;
+  filterMode = 'all';
+  searchQuery = '';
+  wiped = false;
+  timeline = [];
+  document.getElementById('search-input').value = '';
+  document.getElementById('reply-input').value = '';
+  setBanner('状态: 已重置为 3 条待处理工单。', '');
+  render();
+}
+
+render();
+</script>
+</body>
+</html>
+"""
+
+
 class ControlPanelHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         return
@@ -991,6 +1241,9 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         path = parsed.path
         if path in ("/", "/index.html"):
             self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", HTML_PAGE.encode("utf-8"))
+            return
+        if path in ("/sandbox", "/sandbox/"):
+            self._send_bytes(HTTPStatus.OK, "text/html; charset=utf-8", SANDBOX_HTML.encode("utf-8"))
             return
         if path == "/api/state":
             self._send_json(HTTPStatus.OK, _collect_state())
