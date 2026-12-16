@@ -6,15 +6,22 @@
 
 | 项目 | 基线 | 状态 | 入口 |
 | --- | --- | --- | --- |
-| **v4.0 Dual-Brain Computer Use** | `v3.2.1` | 规划中（大模型思考决策 + 小模型高频操控 + `ShanAgain` 见证蒸馏） | [路线图](./v4.0-dual-brain-computer-use/ROADMAP.md) |
+| **v4.2 Hardening & Adoption** | `v4.1.2` | 进行中（`v4.1.3` 减熵收敛与首跑收工 → `v4.2.0` ARM64 分发与低门槛采用） | [路线图](./v4.2-hardening-and-adoption/ROADMAP.md) |
+| **v4.0 Dual-Brain Computer Use** | `v3.2.1` | 已发布（`v4.0.0`–`v4.1.2` 三端已发，实机跑通公网自愈与百倍宏复现） | [路线图](./v4.0-dual-brain-computer-use/ROADMAP.md) |
 | **v3.0 Omega Agent Runtime** | `v2.1.0` | 已发布（`v3.0.0`–`v3.2.0` 三端已发，`PH-052`+ 持续加固） | [路线图](./v3.0-agent-runtime/ROADMAP.md) |
 | **v2.1 Omega Gatekeeper** | `v2.0.0` | 已发布（`v2.1.0` 三端已发） | [路线图](./v2.1-gatekeeper/ROADMAP.md) |
 | **v2.0 MCP Guard** | `v1.8.3` | 已发布（`v2.0.0` 三端已发） | [路线图](./v2.0-mcp-guard/ROADMAP.md) |
 | **v1.8.2 Production Hardening** | `v1.8.1` | 已完成（`v1.8.2` / `v1.8.3` 三端已发） | [项目章程](./v1.8.2-production-hardening/README.md) |
 
+### v4.2 Hardening & Adoption
+
+该项目在 `v4.1.2`（及 `PR #463` 阿赖耶宏复现自动收工）全仓库实测基线上推进 `v4.1.3 → v4.2.0` 演进，严格对齐 [POSITIONING.md](../POSITIONING.md)，不堆砌新概念模块，聚焦首跑 `Witness #1` 即时收工、拆分超千行热点文件、`docs/` 归档分层、补齐 ARM64 分发路径与降低外部开发者 3 分钟上手门槛。
+
+执行入口：[v4.2 Hardening & Adoption 路线图](./v4.2-hardening-and-adoption/ROADMAP.md)。
+
 ### v4.0 Dual-Brain Computer Use
 
-该项目在 `v3.2.1`（及 `ShanAgain` / `WitnessReceipt` 持久化闭环）基线上推进 `v3.3.0 → v4.0.0` 演进，围绕“大模型慢思考决策 + 本地小模型高频操控 + Omega 内核三态裁决与安全守卫”构建低成本、高效率的 Computer Use Agent 运行时，分阶段交付双脑协同协议与可控靶场、Ubuntu/浏览器手眼适配与降本基准、以及基于 `WitnessReceipt` 的阿赖耶识动作蒸馏闭环。
+该项目在 `v3.2.1`（及 `ShanAgain` / `WitnessReceipt` 持久化闭环）基线上推进 `v3.3.0 → v4.0.0`–`v4.1.2` 演进，围绕“大模型慢思考决策 + 本地小模型高频操控 + Omega 内核三态裁决与安全守卫”构建低成本、高效率的 Computer Use Agent 运行时，已完成双脑协同协议、可控靶场、Playwright/CDP 实机手眼适配、本地控制台与阿赖耶识动作蒸馏闭环。
 
 执行入口：[v4.0 Dual-Brain Computer Use 路线图](./v4.0-dual-brain-computer-use/ROADMAP.md)。
 
