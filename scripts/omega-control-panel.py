@@ -351,6 +351,8 @@ def _detect_stop_outcome(
             return {"kind": "halted", "label": "物理急停中止", "detail": line}
         if "alaya macro sequence completed and verified" in line:
             return {"kind": "verified_early_stop", "label": "提前收工：阿赖耶宏复现完成", "detail": line}
+        if "witness cycle #" in line and "verified on anchor" in line:
+            return {"kind": "verified_early_stop", "label": "提前收工：见证闭环已达成", "detail": line}
         if "goal verified via repeated read_dom" in line:
             return {"kind": "verified_early_stop", "label": "提前收工：已核验", "detail": line}
         if "consecutive identical no-op steps" in line:
