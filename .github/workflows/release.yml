@@ -131,6 +131,104 @@ jobs:
           name: omega-linux
           path: omega-kernel-linux-x86_64.tar.gz
 
+  build-linux-arm64:
+    name: Build Linux ARM64
+    needs: [validate-version]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
+
+      - name: Verify release source commit
+        env:
+          EXPECTED_RELEASE_SHA: ${{ needs.validate-version.outputs.release_sha }}
+        run: |
+          actual_sha="$(git rev-parse HEAD)"
+          echo "Release artifact source SHA: $actual_sha"
+          test "$actual_sha" = "$EXPECTED_RELEASE_SHA"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+
+      - name: Build CLI binaries
+        run: |
+          cargo build --release --locked --bin omega-kernel
+          cargo build --release --locked --bin omega-audit-panel
+
+      - name: Package artifacts
+        env:
+          RELEASE_TAG: ${{ needs.validate-version.outputs.release_tag }}
+        run: |
+          mkdir -p dist
+          cp target/release/omega-kernel dist/omega-kernel-linux-aarch64
+          cp target/release/omega-audit-panel dist/omega-audit-panel-linux-aarch64
+          cp LICENSE README.md CHANGELOG.md ARCHITECTURE.md dist/ 2>/dev/null || true
+          TAG="$RELEASE_TAG"
+          NOTES="docs/releases/RELEASE_NOTES_${TAG}.md"
+          [ -f "$NOTES" ] && cp "$NOTES" dist/ || true
+          ls -la dist/
+          tar -czf omega-kernel-linux-aarch64.tar.gz -C dist .
+
+      - name: Upload Linux ARM64 artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: omega-linux-arm64
+          path: omega-kernel-linux-aarch64.tar.gz
+
+  build-macos-arm64:
+    name: Build macOS ARM64
+    needs: [validate-version]
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
+
+      - name: Verify release source commit
+        env:
+          EXPECTED_RELEASE_SHA: ${{ needs.validate-version.outputs.release_sha }}
+        run: |
+          actual_sha="$(git rev-parse HEAD)"
+          echo "Release artifact source SHA: $actual_sha"
+          test "$actual_sha" = "$EXPECTED_RELEASE_SHA"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+
+      - name: Build CLI binaries
+        run: |
+          cargo build --release --locked --bin omega-kernel
+          cargo build --release --locked --bin omega-audit-panel
+
+      - name: Package artifacts
+        env:
+          RELEASE_TAG: ${{ needs.validate-version.outputs.release_tag }}
+        run: |
+          mkdir -p dist
+          cp target/release/omega-kernel dist/omega-kernel-macos-arm64
+          cp target/release/omega-audit-panel dist/omega-audit-panel-macos-arm64
+          cp LICENSE README.md CHANGELOG.md ARCHITECTURE.md dist/ 2>/dev/null || true
+          TAG="$RELEASE_TAG"
+          NOTES="docs/releases/RELEASE_NOTES_${TAG}.md"
+          [ -f "$NOTES" ] && cp "$NOTES" dist/ || true
+          ls -la dist/
+          tar -czf omega-kernel-macos-arm64.tar.gz -C dist .
+
+      - name: Upload macOS ARM64 artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: omega-macos-arm64
+          path: omega-kernel-macos-arm64.tar.gz
+
   build-windows:
     name: Build Windows
     needs: [validate-version]
@@ -183,7 +281,7 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: [validate-version, build-linux, build-windows]
+    needs: [validate-version, build-linux, build-linux-arm64, build-macos-arm64, build-windows]
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.dry_run != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
@@ -216,6 +314,16 @@ jobs:
           mkdir -p out
           find artifacts -type f -exec cp {} out/ \;
           ls -la out/
+
+      - name: Generate SHA256SUMS and verify artifacts
+        run: |
+          set -euo pipefail
+          python3 scripts/verify-release-artifacts.py generate --dir out
+          python3 scripts/verify-release-artifacts.py verify \
+            --dir out \
+            --require-targets linux-x86_64,linux-aarch64,macos-arm64,windows-x86_64 \
+            --smoke-test
+          cat out/SHA256SUMS.txt
 
       - name: Verify release notes exist
         env:
