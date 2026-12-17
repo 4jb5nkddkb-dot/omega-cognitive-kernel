@@ -602,6 +602,23 @@ fn main() -> anyhow::Result<()> {
                 json: *json,
             })?;
         }
+        Commands::Panel {
+            port,
+            repo_root,
+            open,
+            sandbox,
+            check_only,
+            json,
+        } => {
+            cli::panel::run_panel(&cli::panel::PanelArgs {
+                port: *port,
+                repo_root: repo_root.clone(),
+                open: *open,
+                sandbox: *sandbox,
+                check_only: *check_only,
+                json: *json,
+            })?;
+        }
     }
     Ok(())
 }

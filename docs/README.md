@@ -4,6 +4,7 @@
 
 ## 1. 核心入口（Quickstart & Product）
 
+- [THREE_MINUTE_QUICKSTART.md](./THREE_MINUTE_QUICKSTART.md) — 3 分钟双轨外部体验路径（Track A MCP 代理 & Track B 一键控制台 `/sandbox`）
 - [quickstart.md](./quickstart.md) — 5 分钟快速上手与基本用法
 - [PRODUCT.md](./PRODUCT.md) — 产品定位、核心价值与交付形态
 - [INTEGRATING.md](./INTEGRATING.md) — Rust / Python / HTTP 集成指南
