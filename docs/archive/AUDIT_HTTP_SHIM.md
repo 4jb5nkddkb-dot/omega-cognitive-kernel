@@ -35,4 +35,4 @@ Port: `OMEGA_AUDIT_PORT` (default `8787`).
 
 Next product step (when you have a caller): real bind address + token, or wrap in Axum deliberately.
 
-See [AUDIT_PANEL.md](./AUDIT_PANEL.md), [TOOL_GATE.md](./TOOL_GATE.md).
+See [AUDIT_PANEL.md](./AUDIT_PANEL.md), [TOOL_GATE.md](../TOOL_GATE.md).

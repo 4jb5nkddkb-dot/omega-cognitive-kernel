@@ -174,7 +174,7 @@ See the [7-mode benchmark protocol and behavioral matrix](reports/loop-presets-b
 
 ### Adaptive Kernel Protocol v1 (`Stable v1`)
 
-For hosts requiring strict request idempotency, full-snapshot application receipts, outcome attribution, and monotonic recovery versions, use `DurableAdaptiveSession` (Rust, `src/adaptive/`) or `AdaptiveSession` (Python). Defaults remain `Keep` (non-mutating), `Shadow` proposals are non-executable, and `Active` requires explicit opt-in. See [`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md), [`docs/ADAPTIVE_V1_STABILIZATION_REVIEW.md`](docs/ADAPTIVE_V1_STABILIZATION_REVIEW.md), [`reports/adaptive-v1-eval-2026-11-30.md`](reports/adaptive-v1-eval-2026-11-30.md), and reference hosts [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) / [`examples/python/adaptive_v1_host.py`](examples/python/adaptive_v1_host.py).
+For hosts requiring strict request idempotency, full-snapshot application receipts, outcome attribution, and monotonic recovery versions, use `DurableAdaptiveSession` (Rust, `src/adaptive/`) or `AdaptiveSession` (Python). Defaults remain `Keep` (non-mutating), `Shadow` proposals are non-executable, and `Active` requires explicit opt-in. See [`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md), [`docs/archive/ADAPTIVE_V1_STABILIZATION_REVIEW.md`](docs/archive/ADAPTIVE_V1_STABILIZATION_REVIEW.md), [`reports/adaptive-v1-eval-2026-11-30.md`](reports/adaptive-v1-eval-2026-11-30.md), and reference hosts [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) / [`examples/python/adaptive_v1_host.py`](examples/python/adaptive_v1_host.py).
 
 ## Quick start
 

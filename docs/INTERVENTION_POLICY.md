@@ -66,4 +66,4 @@ Library helpers (already in `InterventionPolicy`):
 3. [ ] Audit events: `path_alternative_suggested` / `intervention_suppressed`
 4. [x] Surface policy block in `audit --summary`
 
-See also: [AUDIT_PANEL.md](./AUDIT_PANEL.md), [PRODUCT.md](./PRODUCT.md).
+See also: [AUDIT_PANEL.md](./archive/AUDIT_PANEL.md), [PRODUCT.md](./PRODUCT.md).

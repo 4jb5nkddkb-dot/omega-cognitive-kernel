@@ -18,7 +18,7 @@ KEEP_INBOX=1 cargo run --example inbox_vertical
 - Scripted text/event stream into an in-memory inbox
 - Custom `Observer` (queue depth / pressure) + `Executor` (policy gate, log-only)
 - Shows optional `RuleEffect` under load and prints **audit** + **actions.log**
-- Guide: [docs/INBOX_VERTICAL.md](../INBOX_VERTICAL.md)
+- Guide: [docs/archive/INBOX_VERTICAL.md](../archive/INBOX_VERTICAL.md)
 
 ### README
 

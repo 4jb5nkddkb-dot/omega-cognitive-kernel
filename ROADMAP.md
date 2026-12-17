@@ -336,7 +336,7 @@ Make the dependency graph easier to audit and maintain, strengthen supply-chain 
 
 ## Adaptive Kernel Protocol v1 — proposed adaptive contract
 
-**Status:** Stable v1 protocol (Phases 0–4 complete; crate stays in `0.x` line). See [the design](docs/ADAPTIVE_V1.md), [Phase 3 evaluation](reports/adaptive-v1-eval-2026-11-30.md), and [Phase 4 stabilization review](docs/ADAPTIVE_V1_STABILIZATION_REVIEW.md).
+**Status:** Stable v1 protocol (Phases 0–4 complete; crate stays in `0.x` line). See [the design](docs/ADAPTIVE_V1.md), [Phase 3 evaluation](reports/adaptive-v1-eval-2026-11-30.md), and [Phase 4 stabilization review](docs/archive/ADAPTIVE_V1_STABILIZATION_REVIEW.md).
 
 ### Goal
 

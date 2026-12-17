@@ -205,6 +205,18 @@ class ControlPanelUnitTests(unittest.TestCase):
         self.assertEqual(out_kill["kind"], "halted")
 
 
+    def test_external_ui_templates_exist_and_load(self) -> None:
+        self.assertTrue(panel.UI_DIR.is_dir())
+        index_file = panel.UI_DIR / "index.html"
+        sandbox_file = panel.UI_DIR / "sandbox.html"
+        self.assertTrue(index_file.is_file())
+        self.assertTrue(sandbox_file.is_file())
+        self.assertEqual(panel.HTML_PAGE, index_file.read_text(encoding="utf-8"))
+        self.assertEqual(panel.SANDBOX_HTML, sandbox_file.read_text(encoding="utf-8"))
+        self.assertIn("Omega 双脑控制台", panel.HTML_PAGE)
+        self.assertIn("Omega 工单练兵场", panel.SANDBOX_HTML)
+
+
 class ControlPanelHttpTests(unittest.TestCase):
     def test_http_endpoints_and_clear_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
