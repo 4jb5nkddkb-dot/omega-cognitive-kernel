@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-16
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v4.2.0.md).
+
+### Added & Improved
+- **Multi-Arch ARM64 Distribution & SHA-256 Verification (`#470`, `#471`):**
+  - Added native `build-linux-arm64` (`ubuntu-24.04-arm`) and `build-macos-arm64` (`macos-latest`) jobs plus pre-upload verification and deterministic `SHA256SUMS.txt` generation in `.github/workflows/release.yml`.
+  - Upgraded `scripts/install.sh` for `linux-x86_64`, `linux-aarch64`, and `macos-arm64` with fail-closed SHA-256 verification; added zero-dependency `scripts/verify-release-artifacts.py`, cross-platform tests, and `docs/ARM64_DISTRIBUTION.md`.
+- **One-Command Control Panel Entrypoint & 3-Minute Dual-Track Onboarding (`#472`):**
+  - Added `omega-kernel panel` CLI subcommand (`src/cli/panel.rs`) with `--port`, `--repo-root`, `--open`, `--sandbox`, and `--check-only [--json]`, plus short `scripts/omega-panel` launcher and `--open` / `--sandbox` flags in `scripts/omega-control-panel.py`.
+  - Added `docs/THREE_MINUTE_QUICKSTART.md` covering Track A (60s MCP security proxy) and Track B (3-minute `/sandbox` + Alaya macro replay).
+- **Edge Module & 17-Feature Matrix Governance Audit (`#473`):**
+  - Added `docs/MODULE_AND_FEATURE_AUDIT.md`, updated `docs/BACKLOG_IDEAS.md`, and marked the 5 unused edge modules (`body/`, `goals/`, `planning/`, `reactor/`, `introspect/`) as SemVer-compatible `Frozen` in `v4.x`.
+
 ## [4.1.3] - 2026-12-16
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v4.1.3.md).
