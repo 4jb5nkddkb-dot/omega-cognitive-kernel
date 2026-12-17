@@ -49,7 +49,7 @@
 
 目标：让外部开发者在 Linux x86_64、Oracle Cloud / Linux ARM64 与 Apple Silicon 上都能免折腾快速体验 Track A（MCP 代理）与 Track B（双脑控制台）。
 
-- [ ] **Phase 1 — 补齐 `linux-aarch64` / `macos-arm64` 构建与分发说明**
+- [x] **Phase 1 — 补齐 `linux-aarch64` / `macos-arm64` 构建与分发说明（`scripts/install.sh` 多架构 + `SHA256SUMS.txt` 校验工具 + 分发指南）**
   - 在 Release 构建链路或发布文档中补齐 ARM64 预编译方案，减少云主机与 Mac 用户现场编译等待时间
   - 校验二进制体积、SHA-256 校验和与跨平台启动烟雾测试
 

@@ -1,41 +1,52 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-line Linux x86_64 binary installer for Omega Cognitive Kernel.
+# One-line binary installer for Omega Cognitive Kernel
+# Supports: Linux x86_64, Linux aarch64/arm64 (e.g. Oracle Cloud ARM64), macOS arm64 (Apple Silicon).
+#
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kernel/main/scripts/install.sh | bash
 # Optional env vars:
-#   OMEGA_VERSION=v3.2.0       Install a specific release tag (default: latest)
+#   OMEGA_VERSION=v4.2.0       Install a specific release tag (default: latest)
 #   OMEGA_INSTALL_DIR=/path    Target bin directory (default: /usr/local/bin or ~/.local/bin)
 #   OMEGA_RELEASE_TARBALL=/p   Install from a local release .tar.gz instead of downloading
+#   OMEGA_EXPECTED_SHA256=hex  Require exact SHA-256 digest match (fail-closed)
+#   OMEGA_CHECKSUMS_FILE=/p    Verify against a local SHA256SUMS.txt file (fail-closed)
+#   OMEGA_REQUIRE_SHA256=1     Fail if SHA256SUMS.txt cannot be downloaded from the Release
 #   OMEGA_NO_SUDO=1            Do not invoke sudo even if /usr/local/bin is not writable
 
 OMEGA_REPO="${OMEGA_REPO:-4jb5nkddkb-dot/omega-cognitive-kernel}"
 OMEGA_VERSION="${OMEGA_VERSION:-latest}"
 OMEGA_RELEASE_TARBALL="${OMEGA_RELEASE_TARBALL:-}"
+OMEGA_EXPECTED_SHA256="${OMEGA_EXPECTED_SHA256:-}"
+OMEGA_CHECKSUMS_FILE="${OMEGA_CHECKSUMS_FILE:-}"
+OMEGA_REQUIRE_SHA256="${OMEGA_REQUIRE_SHA256:-0}"
 OMEGA_NO_SUDO="${OMEGA_NO_SUDO:-0}"
 
 OS_NAME="${OMEGA_TEST_OS:-$(uname -s)}"
 ARCH_NAME="${OMEGA_TEST_ARCH:-$(uname -m)}"
 
-if [[ "$OS_NAME" != "Linux" ]]; then
-  echo "error: prebuilt binaries via install.sh currently support Linux x86_64 (detected OS=$OS_NAME)." >&2
-  echo "hint: install from source with 'cargo install omega-cognitive-kernel --locked' or Python wheels with 'pip install omega-cognitive-kernel'." >&2
-  exit 1
-fi
-
-case "$ARCH_NAME" in
-  x86_64|amd64)
-    ASSET_NAME="omega-kernel-linux-x86_64.tar.gz"
-    KERNEL_BIN_NAME="omega-kernel-linux-x86_64"
-    AUDIT_BIN_NAME="omega-audit-panel-linux-x86_64"
+TARGET_ID=""
+case "${OS_NAME}:${ARCH_NAME}" in
+  Linux:x86_64|Linux:amd64)
+    TARGET_ID="linux-x86_64"
+    ;;
+  Linux:aarch64|Linux:arm64)
+    TARGET_ID="linux-aarch64"
+    ;;
+  Darwin:arm64|Darwin:aarch64)
+    TARGET_ID="macos-arm64"
     ;;
   *)
-    echo "error: prebuilt Linux binaries currently target x86_64 (detected arch=$ARCH_NAME)." >&2
-    echo "hint: build from source with 'cargo install omega-cognitive-kernel --locked'." >&2
+    echo "error: prebuilt binaries via install.sh currently support Linux (x86_64, aarch64) and macOS (arm64); detected OS=${OS_NAME}, arch=${ARCH_NAME}." >&2
+    echo "hint: install from source with 'cargo install omega-cognitive-kernel --locked' or Python wheels with 'pip install omega-cognitive-kernel'." >&2
     exit 1
     ;;
 esac
+
+ASSET_NAME="omega-kernel-${TARGET_ID}.tar.gz"
+KERNEL_BIN_NAME="omega-kernel-${TARGET_ID}"
+AUDIT_BIN_NAME="omega-audit-panel-${TARGET_ID}"
 
 USE_SUDO=0
 if [[ -n "${OMEGA_INSTALL_DIR:-}" ]]; then
@@ -55,7 +66,53 @@ cleanup() {
 }
 trap cleanup EXIT
 
+compute_sha256() {
+  local file_path="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$file_path" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$file_path" | awk '{print tolower($1)}'
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest().lower())' "$file_path"
+  else
+    echo "error: sha256sum, shasum, or python3 is required for SHA-256 verification." >&2
+    return 1
+  fi
+}
+
+lookup_checksum_in_file() {
+  local checksums_file="$1"
+  local asset="$2"
+  awk -v target="$asset" '
+    $0 ~ /^[[:space:]]*#/ || NF < 2 { next }
+    {
+      fname = $2
+      sub(/^\*/, "", fname)
+      if (fname == target) {
+        print tolower($1)
+        exit 0
+      }
+    }
+  ' "$checksums_file"
+}
+
+verify_sha256() {
+  local file_path="$1"
+  local expected_hex
+  expected_hex="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
+  local actual_hex
+  actual_hex="$(compute_sha256 "$file_path")"
+  if [[ "$actual_hex" != "$expected_hex" ]]; then
+    echo "error: SHA-256 mismatch for ${ASSET_NAME}!" >&2
+    echo "  expected: ${expected_hex}" >&2
+    echo "  actual:   ${actual_hex}" >&2
+    exit 1
+  fi
+  echo "Verified SHA-256 for ${ASSET_NAME}: ${actual_hex}"
+}
+
 TARBALL_PATH="$TMP_DIR/$ASSET_NAME"
+RELEASE_BASE_URL=""
 if [[ -n "$OMEGA_RELEASE_TARBALL" ]]; then
   if [[ ! -f "$OMEGA_RELEASE_TARBALL" ]]; then
     echo "error: OMEGA_RELEASE_TARBALL not found: $OMEGA_RELEASE_TARBALL" >&2
@@ -68,16 +125,46 @@ else
     exit 1
   fi
   if [[ "$OMEGA_VERSION" == "latest" ]]; then
-    DOWNLOAD_URL="https://github.com/${OMEGA_REPO}/releases/latest/download/${ASSET_NAME}"
+    RELEASE_BASE_URL="https://github.com/${OMEGA_REPO}/releases/latest/download"
   else
     TAG="$OMEGA_VERSION"
     if [[ "$TAG" != v* ]]; then
       TAG="v${TAG}"
     fi
-    DOWNLOAD_URL="https://github.com/${OMEGA_REPO}/releases/download/${TAG}/${ASSET_NAME}"
+    RELEASE_BASE_URL="https://github.com/${OMEGA_REPO}/releases/download/${TAG}"
   fi
+  DOWNLOAD_URL="${RELEASE_BASE_URL}/${ASSET_NAME}"
   echo "Downloading ${DOWNLOAD_URL} ..."
   curl -fsSL -H "User-Agent: omega-installer/1.0" "$DOWNLOAD_URL" -o "$TARBALL_PATH"
+fi
+
+if [[ -n "$OMEGA_EXPECTED_SHA256" ]]; then
+  verify_sha256 "$TARBALL_PATH" "$OMEGA_EXPECTED_SHA256"
+elif [[ -n "$OMEGA_CHECKSUMS_FILE" ]]; then
+  if [[ ! -f "$OMEGA_CHECKSUMS_FILE" ]]; then
+    echo "error: OMEGA_CHECKSUMS_FILE not found: $OMEGA_CHECKSUMS_FILE" >&2
+    exit 1
+  fi
+  EXPECTED_FROM_FILE="$(lookup_checksum_in_file "$OMEGA_CHECKSUMS_FILE" "$ASSET_NAME")"
+  if [[ -z "$EXPECTED_FROM_FILE" ]]; then
+    echo "error: checksum entry for '${ASSET_NAME}' not found in ${OMEGA_CHECKSUMS_FILE}." >&2
+    exit 1
+  fi
+  verify_sha256 "$TARBALL_PATH" "$EXPECTED_FROM_FILE"
+elif [[ -n "$RELEASE_BASE_URL" ]]; then
+  CHECKSUMS_TMP="$TMP_DIR/SHA256SUMS.txt"
+  if curl -fsSL -H "User-Agent: omega-installer/1.0" "${RELEASE_BASE_URL}/SHA256SUMS.txt" -o "$CHECKSUMS_TMP" 2>/dev/null; then
+    EXPECTED_FROM_RELEASE="$(lookup_checksum_in_file "$CHECKSUMS_TMP" "$ASSET_NAME")"
+    if [[ -n "$EXPECTED_FROM_RELEASE" ]]; then
+      verify_sha256 "$TARBALL_PATH" "$EXPECTED_FROM_RELEASE"
+    elif [[ "$OMEGA_REQUIRE_SHA256" == "1" ]]; then
+      echo "error: SHA256SUMS.txt downloaded but contained no entry for ${ASSET_NAME}." >&2
+      exit 1
+    fi
+  elif [[ "$OMEGA_REQUIRE_SHA256" == "1" ]]; then
+    echo "error: OMEGA_REQUIRE_SHA256=1 set, but SHA256SUMS.txt could not be downloaded from ${RELEASE_BASE_URL}." >&2
+    exit 1
+  fi
 fi
 
 EXTRACT_DIR="$TMP_DIR/extract"
@@ -106,7 +193,7 @@ if [[ -f "$EXTRACT_DIR/$AUDIT_BIN_NAME" ]]; then
   run_install "$EXTRACT_DIR/$AUDIT_BIN_NAME" "$INSTALL_DIR/omega-audit-panel"
 fi
 
-echo "Installed omega-kernel to $INSTALL_DIR/omega-kernel"
+echo "Installed omega-kernel (${TARGET_ID}) to $INSTALL_DIR/omega-kernel"
 "$INSTALL_DIR/omega-kernel" --version
 
 case ":${PATH:-}:" in
@@ -118,4 +205,8 @@ esac
 
 echo "Next steps:"
 echo "  1) Quick local dry-run: $INSTALL_DIR/omega-kernel daemon --state-dir .omega-runtime --once"
-echo "  2) Ubuntu systemd setup: $INSTALL_DIR/omega-kernel init --os-profile ubuntu --state-dir /var/lib/omega-runtime"
+if [[ "$OS_NAME" == "Linux" ]]; then
+  echo "  2) Ubuntu systemd setup: $INSTALL_DIR/omega-kernel init --os-profile ubuntu --state-dir /var/lib/omega-runtime"
+else
+  echo "  2) Verify MCP proxy help: $INSTALL_DIR/omega-kernel mcp-proxy --help"
+fi

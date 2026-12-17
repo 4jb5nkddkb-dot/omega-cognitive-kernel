@@ -45,6 +45,7 @@
 - [EMBEDDED_AND_WASM.md](./EMBEDDED_AND_WASM.md) — `no_std` 嵌入式与 `wasm32` 支持
 - [HOST_PORTABILITY.md](./HOST_PORTABILITY.md) — 宿主环境可移植性
 - [PORTABILITY.md](./PORTABILITY.md) — 跨平台兼容性说明
+- [ARM64_DISTRIBUTION.md](./ARM64_DISTRIBUTION.md) — Linux `aarch64` / macOS `arm64` 多架构分发与 SHA-256 校验指南
 - [CLOUDFLARE.md](./CLOUDFLARE.md) — Cloudflare 运行环境说明
 - [CRATES_IO.md](./CRATES_IO.md) — crates.io 发布说明
 
