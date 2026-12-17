@@ -25,16 +25,16 @@
   - 新增 `DualBrainRunner::has_pending_macro_steps()`
   - 最后一步 `execute_alaya_macro` 核验通过即触发提前收工熔断，控制台弹出绿色横幅 `提前收工：阿赖耶宏复现完成`
 
-- [ ] **Phase 1 — 首跑 `Witness #1` 核验通过即提前收工（分支：`feat/witness-early-stop`）**
+- [x] **Phase 1 — 首跑 `Witness #1` 核验通过即提前收工（PR #465，已合入 `77a0e20`）**
   - 在 `examples/live_dual_brain_ollama_demo.rs` 中检测 `witness_cycle_id.is_some()` 且 `matched_expected == Some(true)`，首跑完成 `Shan -> NotShan -> ShanAgain` 见证蒸馏后直接熔断收工，消除首跑尾巴冗余步数
   - 在本地控制台识别对应 `[circuit-breaker]` 日志，弹出绿色横幅 `提前收工：见证闭环已达成`
   - 补充 Rust / Python 单元测试并验证全量 CI
 
-- [ ] **Phase 2 — 拆分 `src/computer_use.rs`（2,651 行）为清晰子模块（分支：`refactor/split-computer-use`）**
+- [x] **Phase 2 — 拆分 `src/computer_use.rs`（2,651 行）为清晰子模块（PR #466，已合入 `3aa6d8d`）**
   - 将单文件平滑拆分为 `src/computer_use/` 目录（`mod.rs`、`runner.rs`、`macro_store.rs`、`providers.rs`、`target.rs`、`tests.rs`），保持所有 `pub` 导出路径 100% 向后兼容
   - 守住 `0 unsafe` / `0 prod unwrap` / `no_std` / MSRV `1.89` / `clippy -D warnings` 红线
 
-- [ ] **Phase 3 — 拆分本地控制台与 `docs/` 归档分层（分支：`refactor/control-panel-and-docs-archive`）**
+- [x] **Phase 3 — 拆分本地控制台与 `docs/` 归档分层（分支：`refactor/control-panel-and-docs-archive`）**
   - 将 `scripts/omega-control-panel.py` 中内联的 HTML 模板与 `/sandbox` 工单练兵场抽离为清晰结构，保留零外部依赖（stdlib only）与完整 HTTP/单元测试
   - 梳理 `docs/` 根目录文档：保留核心入口、运维与安全文档，将已完成的历史阶段设计归档至 `docs/archive/` 并保证 `Docs Links` CI 全绿
 

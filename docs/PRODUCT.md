@@ -85,4 +85,4 @@ These capabilities are deliberately **not** in the public core so they can later
 4. Real caller-driven service/auth only when a concrete deployment needs it.
 5. Keep the open-core boundary clear: new monetizable surface goes into the commercial layer, not the public core by default.
 
-See also [PRODUCTIZATION_NOTES.md](./PRODUCTIZATION_NOTES.md) for the 2026-11-14 screening details.
+See also [PRODUCTIZATION_NOTES.md](./archive/PRODUCTIZATION_NOTES.md) for the 2026-11-14 screening details.

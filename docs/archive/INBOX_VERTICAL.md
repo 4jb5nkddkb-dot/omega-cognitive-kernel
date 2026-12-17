@@ -52,4 +52,4 @@ Swap observer/executor → same kernel, different world.
 - "Filter / intercept" here means **policy preference under constraints** (explore / exploit / stabilize), auditable and reversible.
 - Demo executor is **log-only**; production gates would call real APIs behind the same trait.
 
-See also: [PRODUCT.md](./PRODUCT.md), [INTEGRATING.md](./INTEGRATING.md), `examples/drop_inbox_loop.rs` (directory-based variant).
+See also: [PRODUCT.md](../PRODUCT.md), [INTEGRATING.md](../INTEGRATING.md), `examples/drop_inbox_loop.rs` (directory-based variant).

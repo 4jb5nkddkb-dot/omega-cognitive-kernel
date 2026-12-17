@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Omega 双脑控制台</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--border:#30363d;--text:#e6edf3;--muted:#8b949e;--green:#3fb950;--yellow:#d29922;--red:#f85149;--blue:#58a6ff;}
+*{box-sizing:border-box;}
+body{margin:0;padding:18px;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:14px;}
+header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px;}
+h1{margin:0;font-size:20px;}
+.sub{color:var(--muted);font-size:12px;}
+.grid{display:grid;grid-template-columns:340px minmax(0,1fr);gap:16px;align-items:start;}
+@media(max-width:980px){.grid{grid-template-columns:1fr;}}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:14px;min-width:0;}
+.card h2{margin:0 0 10px;font-size:15px;display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center;}
+label{display:block;font-size:12px;color:var(--muted);margin:8px 0 4px;}
+input[type=text],input[type=password],input[type=number],textarea{width:100%;padding:8px 10px;border-radius:6px;border:1px solid var(--border);background:#0d1117;color:var(--text);font-size:13px;}
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+.row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;}
+.presets{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;}
+button{cursor:pointer;border-radius:6px;border:1px solid var(--border);background:#21262d;color:var(--text);padding:7px 11px;font-size:13px;font-weight:600;}
+button:hover{border-color:var(--blue);}
+.btn-primary{background:#238636;border-color:#2ea043;color:#fff;}
+.btn-danger{background:#da3633;border-color:#f85149;color:#fff;}
+.btn-sm{padding:4px 8px;font-size:12px;}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;}
+.checks{display:flex;flex-wrap:wrap;gap:14px;margin-top:10px;font-size:13px;}
+.checks label{display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--text);}
+.kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:14px;}
+@media(max-width:980px){.kpis{grid-template-columns:repeat(2,1fr);}}
+.kpi{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px 12px;}
+.kpi .k{font-size:11px;color:var(--muted);}
+.kpi .v{font-size:17px;font-weight:700;margin-top:4px;}
+.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:#21262d;border:1px solid var(--border);margin-right:6px;}
+.b-green{color:var(--green);border-color:#238636;}
+.b-yellow{color:var(--yellow);border-color:#9e6a03;}
+.b-red{color:var(--red);border-color:#da3633;}
+.b-blue{color:var(--blue);border-color:#1f6feb;}
+.step{border-top:1px solid var(--border);padding:10px 0;}
+.step:first-child{border-top:none;padding-top:0;}
+code{background:#0d1117;padding:2px 5px;border-radius:4px;font-size:12px;}
+pre{background:#0d1117;border:1px solid var(--border);border-radius:6px;padding:10px;max-height:240px;overflow:auto;font-size:12px;margin:0;white-space:pre-wrap;word-break:break-word;}
+.shot-box img{max-width:100%;border-radius:8px;border:1px solid var(--border);margin-top:8px;}
+.env-hint{font-size:11px;margin-top:4px;color:var(--muted);}
+.err{color:var(--red);font-size:12px;margin-top:8px;min-height:16px;}
+.banner{display:none;background:var(--panel);border:1px solid var(--border);border-left:4px solid var(--blue);border-radius:8px;padding:10px 12px;margin-bottom:14px;}
+.banner.show{display:block;}
+.banner.ok{border-left-color:var(--green);}
+.banner.warn{border-left-color:var(--yellow);}
+.banner.err-b{border-left-color:var(--red);}
+a{color:var(--blue);text-decoration:none;}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Omega 双脑控制面 · Local Control Panel</h1>
+    <div class="sub">仅监听 127.0.0.1 · 密钥只注入内存子进程不落盘 · 安全门控 / 慢脑主备 / 阿赖耶 / 阿卡西</div>
+  </div>
+  <div id="top-links"></div>
+</header>
+
+<div class="grid">
+  <div>
+    <div class="card">
+      <h2>模型与任务配置</h2>
+      <form autocomplete="off" onsubmit="return false;">
+      <div class="presets">
+        <button type="button" class="btn-sm" onclick="applyPreset('sandbox')">练兵场: 搜单+回复</button>
+        <button type="button" class="btn-sm" onclick="applyPreset('lite')">低配轻量 (无Ollama+无头)</button>
+        <button type="button" class="btn-sm" onclick="applyPreset('trio')">一键三脑 (千问+NVIDIA+Kimi)</button>
+        <button type="button" class="btn-sm" onclick="applyPreset('nvidia')">主慢脑: NVIDIA NIM</button>
+        <button type="button" class="btn-sm" onclick="applyPreset('kimi_cn')">备慢脑: Kimi 国内</button>
+        <button type="button" class="btn-sm" onclick="applyPreset('kimi_ai')">备慢脑: Kimi 国际</button>
+      </div>
+
+      <label>快脑 Ollama 模型 (--ollama-model，留空走离线演练)</label>
+      <input id="ollama_model" type="text" value="qwen2.5:1.5b" placeholder="qwen2.5:1.5b">
+
+      <label>主慢脑模型 (--slow-model)</label>
+      <input id="slow_model" type="text" value="moonshotai/kimi-k3.1-pro" placeholder="如 moonshotai/kimi-k3.1-pro">
+      <label>主慢脑 Base URL (--slow-base-url，留空连本地 Ollama)</label>
+      <input id="slow_base_url" type="text" value="https://integrate.api.nvidia.com/v1" placeholder="https://integrate.api.nvidia.com/v1">
+      <div class="row2">
+        <div>
+          <label>主慢脑 Key 环境变量名</label>
+          <input id="slow_api_key_env" type="text" value="NVIDIA_API_KEY">
+        </div>
+        <div>
+          <label>或临时填入 Key (不落盘)</label>
+          <input id="slow_api_key_secret" name="omega_slow_secret" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off" data-lpignore="true" data-1p-ignore="true" placeholder="可选，覆盖环境变量">
+        </div>
+      </div>
+
+      <label>备用慢脑模型 (--backup-slow-model，留空关闭主备)</label>
+      <input id="backup_slow_model" type="text" value="kimi-k3" placeholder="如 kimi-k3">
+      <label>备用慢脑 Base URL (--backup-slow-base-url)</label>
+      <input id="backup_slow_base_url" type="text" value="https://api.moonshot.cn/v1" placeholder="https://api.moonshot.cn/v1">
+      <div class="row2">
+        <div>
+          <label>备慢脑 Key 环境变量名</label>
+          <input id="backup_slow_api_key_env" type="text" value="KIMI_API_KEY">
+        </div>
+        <div>
+          <label>或临时填入 Key (不落盘)</label>
+          <input id="backup_slow_api_key_secret" name="omega_backup_slow_secret" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off" data-lpignore="true" data-1p-ignore="true" placeholder="可选，覆盖环境变量">
+        </div>
+      </div>
+      <div class="env-hint" id="env-status"></div>
+
+      <label>任务目标 (--goal)</label>
+      <input id="goal" type="text" value="open https://example.com" placeholder="open https://example.com">
+
+      <label>允许域名白名单 (--allow-domain，逗号分隔)</label>
+      <input id="allow_domains" type="text" value="example.com" placeholder="example.com,wikipedia.org">
+
+      <div class="row3">
+        <div>
+          <label>步数 (1-20)</label>
+          <input id="steps" type="number" min="1" max="20" value="1">
+        </div>
+        <div>
+          <label>对冲秒数 (0-60)</label>
+          <input id="slow_hedge_secs" type="number" min="0" max="60" value="5" placeholder="留空=纯主备">
+        </div>
+        <div>
+          <label>停留秒数</label>
+          <input id="hold_secs" type="number" min="0" max="300" value="10">
+        </div>
+      </div>
+
+      <div class="checks">
+        <label><input id="live_cdp" type="checkbox" checked> Live CDP 真实浏览器</label>
+        <label><input id="headless" type="checkbox"> 无头模式 (Headless)</label>
+        <label><input id="verbose" type="checkbox" checked> 详细日志 (-v)</label>
+      </div>
+
+      <div class="actions">
+        <button type="button" class="btn-primary" id="btn-start" onclick="startRun()">启动运行</button>
+        <button type="button" class="btn-danger" onclick="tripKillSwitch()">物理急停 (Kill Switch)</button>
+        <button type="button" onclick="resetKillSwitch()">解除急停</button>
+      </div>
+      </form>
+      <div class="err" id="form-err"></div>
+    </div>
+  </div>
+
+  <div>
+    <div class="card">
+      <h2>
+        <span>环境自检 (Pre-flight)</span>
+        <span>
+          <button type="button" class="btn-sm btn-primary" id="btn-build-release" onclick="buildRelease()" style="display:none;">一键编译 Release</button>
+          <button type="button" class="btn-sm" id="btn-clear-run" onclick="clearRun()">一键清场 (日志+截图)</button>
+          <button type="button" class="btn-sm" onclick="refreshHealth()">重新自检</button>
+        </span>
+      </h2>
+      <div id="health-badges" class="sub">正在检测本地环境...</div>
+    </div>
+
+    <div id="stop-banner" class="banner"></div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="k">运行状态</div><div class="v" id="kpi-status">空闲</div></div>
+      <div class="kpi"><div class="k">当前态 (Regime)</div><div class="v" id="kpi-regime">-</div></div>
+      <div class="kpi"><div class="k">Fast / Slow / Macro</div><div class="v" id="kpi-tiers">0 / 0 / 0</div></div>
+      <div class="kpi"><div class="k">累计耗时</div><div class="v" id="kpi-latency">0 ms</div></div>
+      <div class="kpi"><div class="k">阿赖耶宏记忆</div><div class="v" id="kpi-macros">0</div></div>
+    </div>
+
+    <div class="card shot-box">
+      <h2>
+        <span>实时画面 (shots/)</span>
+        <select id="shot-select" onchange="renderSelectedShot()" style="background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:3px 6px;font-size:12px;"></select>
+      </h2>
+      <div id="shot-container" class="sub">暂无截图，启动 Live CDP 运行后会自动出现。</div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>阿卡西步骤流 (audit.jsonl)</span>
+        <button type="button" class="btn-sm" onclick="clearAudit()">清空账本</button>
+      </h2>
+      <div id="steps-list" class="sub">暂无执行记录。</div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>阿赖耶宏记忆 (macros.json)</span>
+        <button type="button" class="btn-sm" onclick="clearMacros()">清空/撤销全部宏</button>
+      </h2>
+      <div id="macros-list" class="sub">暂无沉淀宏。</div>
+    </div>
+
+    <div class="card">
+      <h2>实时终端输出</h2>
+      <pre id="logs-box">等待启动...</pre>
+    </div>
+  </div>
+</div>
+
+<script>
+let lastShots = [];
+let selectedShot = '';
+
+function applyPreset(name) {
+  if (name === 'sandbox') {
+    const base = window.location.origin || 'http://127.0.0.1:8787';
+    document.getElementById('goal').value =
+      'open ' + base + '/sandbox, click #open-t102, type 已修复请重试 into #reply-input, and click #btn-send-reply';
+    document.getElementById('allow_domains').value = '127.0.0.1';
+    document.getElementById('steps').value = '6';
+    document.getElementById('live_cdp').checked = true;
+    return;
+  }
+  if (name === 'lite') {
+    document.getElementById('ollama_model').value = '';
+    document.getElementById('slow_model').value = 'moonshotai/kimi-k3.1-pro';
+    document.getElementById('slow_base_url').value = 'https://integrate.api.nvidia.com/v1';
+    document.getElementById('slow_api_key_env').value = 'NVIDIA_API_KEY';
+    document.getElementById('backup_slow_model').value = 'kimi-k3';
+    document.getElementById('backup_slow_base_url').value = 'https://api.moonshot.cn/v1';
+    document.getElementById('backup_slow_api_key_env').value = 'KIMI_API_KEY';
+    document.getElementById('slow_hedge_secs').value = '5';
+    document.getElementById('live_cdp').checked = true;
+    document.getElementById('headless').checked = true;
+  } else if (name === 'trio') {
+    document.getElementById('ollama_model').value = 'qwen2.5:1.5b';
+    document.getElementById('slow_model').value = 'moonshotai/kimi-k3.1-pro';
+    document.getElementById('slow_base_url').value = 'https://integrate.api.nvidia.com/v1';
+    document.getElementById('slow_api_key_env').value = 'NVIDIA_API_KEY';
+    document.getElementById('backup_slow_model').value = 'kimi-k3';
+    document.getElementById('backup_slow_base_url').value = 'https://api.moonshot.cn/v1';
+    document.getElementById('backup_slow_api_key_env').value = 'KIMI_API_KEY';
+    document.getElementById('slow_hedge_secs').value = '5';
+  } else if (name === 'nvidia') {
+    document.getElementById('slow_model').value = 'moonshotai/kimi-k3.1-pro';
+    document.getElementById('slow_base_url').value = 'https://integrate.api.nvidia.com/v1';
+    document.getElementById('slow_api_key_env').value = 'NVIDIA_API_KEY';
+  } else if (name === 'kimi_cn') {
+    document.getElementById('backup_slow_model').value = 'kimi-k3';
+    document.getElementById('backup_slow_base_url').value = 'https://api.moonshot.cn/v1';
+    document.getElementById('backup_slow_api_key_env').value = 'KIMI_API_KEY';
+  } else if (name === 'kimi_ai') {
+    document.getElementById('backup_slow_model').value = 'kimi-k3';
+    document.getElementById('backup_slow_base_url').value = 'https://api.moonshot.ai/v1';
+    document.getElementById('backup_slow_api_key_env').value = 'KIMI_API_KEY';
+  }
+}
+
+async function apiPost(path, body) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(body || {})
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+async function startRun() {
+  const errEl = document.getElementById('form-err');
+  errEl.textContent = '';
+  try {
+    await apiPost('/api/start', {
+      ollama_model: document.getElementById('ollama_model').value,
+      slow_model: document.getElementById('slow_model').value,
+      slow_base_url: document.getElementById('slow_base_url').value,
+      slow_api_key_env: document.getElementById('slow_api_key_env').value,
+      slow_api_key_secret: document.getElementById('slow_api_key_secret').value,
+      backup_slow_model: document.getElementById('backup_slow_model').value,
+      backup_slow_base_url: document.getElementById('backup_slow_base_url').value,
+      backup_slow_api_key_env: document.getElementById('backup_slow_api_key_env').value,
+      backup_slow_api_key_secret: document.getElementById('backup_slow_api_key_secret').value,
+      goal: document.getElementById('goal').value,
+      allow_domains: document.getElementById('allow_domains').value,
+      steps: document.getElementById('steps').value,
+      slow_hedge_secs: document.getElementById('slow_hedge_secs').value,
+      hold_secs: document.getElementById('hold_secs').value,
+      live_cdp: document.getElementById('live_cdp').checked,
+      headless: document.getElementById('headless').checked,
+      verbose: document.getElementById('verbose').checked
+    });
+    refresh();
+  } catch (e) {
+    errEl.textContent = e.message;
+  }
+}
+
+async function tripKillSwitch() {
+  await apiPost('/api/kill');
+  refresh();
+}
+async function resetKillSwitch() {
+  await apiPost('/api/reset-kill');
+  refresh();
+}
+async function clearMacros() {
+  await apiPost('/api/clear-macros');
+  refresh();
+}
+async function clearAudit() {
+  await apiPost('/api/clear-audit');
+  refresh();
+}
+async function clearRun() {
+  const errEl = document.getElementById('form-err');
+  errEl.textContent = '';
+  try {
+    await apiPost('/api/clear-run');
+    lastShots = [];
+    selectedShot = '';
+    refresh();
+  } catch (e) {
+    errEl.textContent = e.message;
+  }
+}
+async function buildRelease() {
+  const errEl = document.getElementById('form-err');
+  errEl.textContent = '';
+  try {
+    await apiPost('/api/build-release');
+    refresh();
+  } catch (e) {
+    errEl.textContent = e.message;
+  }
+}
+
+function renderSelectedShot() {
+  const sel = document.getElementById('shot-select');
+  selectedShot = sel.value;
+  const box = document.getElementById('shot-container');
+  box.textContent = '';
+  if (!selectedShot) {
+    box.textContent = '暂无截图，启动 Live CDP 运行后会自动出现。';
+    return;
+  }
+  const img = document.createElement('img');
+  img.src = '/shots/' + encodeURIComponent(selectedShot) + '?t=' + Date.now();
+  img.alt = selectedShot;
+  box.appendChild(img);
+}
+
+function makeBadge(text, cls) {
+  const s = document.createElement('span');
+  s.className = 'badge ' + (cls || '');
+  s.textContent = text;
+  return s;
+}
+
+async function refresh() {
+  try {
+    const res = await fetch('/api/state');
+    const st = await res.json();
+
+    const envParts = Object.entries(st.env_detected || {}).map(([k, ok]) => k + ': ' + (ok ? '已检测' : '未设置'));
+    document.getElementById('env-status').textContent = '当前终端环境变量 — ' + envParts.join(' · ');
+
+    const topLinks = document.getElementById('top-links');
+    topLinks.textContent = '';
+    const sbLink = document.createElement('a');
+    sbLink.href = '/sandbox';
+    sbLink.target = '_blank';
+    sbLink.textContent = '打开本地练兵场 (/sandbox) ↗';
+    sbLink.style.marginRight = '14px';
+    topLinks.appendChild(sbLink);
+    if (st.has_replay) {
+      const a = document.createElement('a');
+      a.href = '/replay.html';
+      a.target = '_blank';
+      a.textContent = '打开完整 replay.html ↗';
+      topLinks.appendChild(a);
+    }
+
+    const statusEl = document.getElementById('kpi-status');
+    if (st.kill_switch_active) {
+      statusEl.textContent = '已急停';
+      statusEl.style.color = '#f85149';
+    } else if (st.running) {
+      statusEl.textContent = '运行中...';
+      statusEl.style.color = '#3fb950';
+    } else {
+      statusEl.textContent = '空闲';
+      statusEl.style.color = '#e6edf3';
+    }
+    document.getElementById('btn-start').disabled = st.running || st.kill_switch_active;
+    const clearRunBtn = document.getElementById('btn-clear-run');
+    if (clearRunBtn) clearRunBtn.disabled = st.running;
+    const buildBtn = document.getElementById('btn-build-release');
+    if (buildBtn) buildBtn.disabled = st.running;
+    if (window._wasRunning && !st.running) {
+      refreshHealth();
+    }
+    window._wasRunning = st.running;
+
+    const banner = document.getElementById('stop-banner');
+    if (banner) {
+      banner.textContent = '';
+      const out = st.stop_outcome;
+      if (out && out.label) {
+        const cls = (out.kind === 'verified_early_stop' || out.kind === 'completed')
+          ? 'ok'
+          : (out.kind === 'noop_circuit_breaker' ? 'warn' : 'err-b');
+        const bCls = cls === 'ok' ? 'b-green' : (cls === 'warn' ? 'b-yellow' : 'b-red');
+        banner.className = 'banner show ' + cls;
+        banner.appendChild(makeBadge(out.label, bCls));
+        const msg = document.createElement('span');
+        msg.className = 'sub';
+        msg.textContent = out.detail || '';
+        banner.appendChild(msg);
+      } else {
+        banner.className = 'banner';
+      }
+    }
+
+    const recs = st.records || [];
+    const last = recs.length ? recs[recs.length - 1] : null;
+    document.getElementById('kpi-regime').textContent = last ? last.regime : '-';
+    let fastN = 0, slowN = 0, macroN = 0, totalMs = 0;
+    for (const r of recs) {
+      const t = String(r.actor_tier || '').toLowerCase();
+      if (t.includes('macro')) macroN++;
+      else if (t.includes('slow')) slowN++;
+      else fastN++;
+      totalMs += Number(r.latency_ms || 0);
+    }
+    document.getElementById('kpi-tiers').textContent = fastN + ' / ' + slowN + ' / ' + macroN;
+    document.getElementById('kpi-latency').textContent = totalMs + ' ms';
+    document.getElementById('kpi-macros').textContent = String((st.macros || []).length);
+
+    const stepsBox = document.getElementById('steps-list');
+    stepsBox.textContent = '';
+    if (!recs.length) {
+      stepsBox.textContent = '暂无执行记录。';
+    } else {
+      for (const r of recs.slice().reverse().slice(0, 20)) {
+        const div = document.createElement('div');
+        div.className = 'step';
+        const r1 = document.createElement('div');
+        const tLower = String(r.actor_tier || '').toLowerCase();
+        const tCls = tLower.includes('macro') ? 'b-blue' : (tLower.includes('slow') ? 'b-yellow' : 'b-green');
+        r1.appendChild(makeBadge('#' + r.step, ''));
+        r1.appendChild(makeBadge(r.actor_tier, tCls));
+        r1.appendChild(makeBadge(r.regime, ''));
+        r1.appendChild(makeBadge(r.decision, ''));
+        const changed = (typeof r.state_changed === 'boolean')
+          ? r.state_changed
+          : (Boolean(r.before_hash) && Boolean(r.after_hash) && r.before_hash !== r.after_hash);
+        r1.appendChild(makeBadge(changed ? '状态已变' : '锚点未变', changed ? 'b-green' : 'b-yellow'));
+        if (typeof r.matched_expected === 'boolean') {
+          r1.appendChild(makeBadge(r.matched_expected ? '核验通过' : '核验偏离', r.matched_expected ? 'b-green' : 'b-red'));
+        }
+        if (r.witness_cycle_id !== undefined && r.witness_cycle_id !== null) {
+          r1.appendChild(makeBadge('Witness #' + r.witness_cycle_id, 'b-blue'));
+        }
+        r1.appendChild(makeBadge((r.latency_ms || 0) + ' ms', ''));
+        div.appendChild(r1);
+
+        const r2 = document.createElement('div');
+        r2.style.marginTop = '6px';
+        const c1 = document.createElement('code');
+        c1.textContent = r.action_name + '(' + r.action_target + ')';
+        const c2 = document.createElement('code');
+        c2.textContent = r.before_hash + ' -> ' + r.after_hash;
+        r2.append('动作: ', c1, '  锚点: ', c2);
+        div.appendChild(r2);
+
+        const r3 = document.createElement('div');
+        r3.className = 'sub';
+        r3.style.marginTop = '4px';
+        r3.textContent = '目标: ' + r.goal;
+        div.appendChild(r3);
+
+        if (r.note) {
+          const r4 = document.createElement('div');
+          r4.className = 'sub';
+          r4.style.marginTop = '3px';
+          r4.style.color = '#d29922';
+          r4.textContent = '备注: ' + r.note;
+          div.appendChild(r4);
+        }
+        stepsBox.appendChild(div);
+      }
+    }
+
+    const macrosBox = document.getElementById('macros-list');
+    macrosBox.textContent = '';
+    const macros = st.macros || [];
+    if (!macros.length) {
+      macrosBox.textContent = '暂无沉淀宏。';
+    } else {
+      for (const m of macros) {
+        const div = document.createElement('div');
+        div.className = 'step';
+        div.textContent = (m.goal_key || m.id || 'macro') + ' · domain=' + (m.domain || '-') + ' · steps=' + ((m.steps || []).length);
+        macrosBox.appendChild(div);
+      }
+    }
+
+    const shots = st.screenshots || [];
+    if (shots.join('|') !== lastShots.join('|')) {
+      lastShots = shots;
+      const sel = document.getElementById('shot-select');
+      sel.textContent = '';
+      for (const name of shots) {
+        const opt = document.createElement('option');
+        opt.value = name;
+        opt.textContent = name;
+        sel.appendChild(opt);
+      }
+      if (shots.length) {
+        sel.value = shots[shots.length - 1];
+      }
+      renderSelectedShot();
+    }
+
+    const logsBox = document.getElementById('logs-box');
+    const txt = (st.logs || []).join('\n') || '等待启动...';
+    if (logsBox.textContent !== txt) {
+      logsBox.textContent = txt;
+      logsBox.scrollTop = logsBox.scrollHeight;
+    }
+  } catch (e) {
+    // ignore transient poll error
+  }
+}
+
+function enforceSecretMasking() {
+  for (const id of ['slow_api_key_secret', 'backup_slow_api_key_secret']) {
+    const el = document.getElementById(id);
+    if (el) {
+      el.type = 'password';
+      el.setAttribute('autocomplete', 'new-password');
+    }
+  }
+}
+async function refreshHealth() {
+  const box = document.getElementById('health-badges');
+  if (!box) return;
+  box.textContent = '检测中...';
+  try {
+    const res = await fetch('/api/health');
+    const h = await res.json();
+    box.textContent = '';
+    const rm = h.runner_mode || 'cargo-run';
+    box.appendChild(makeBadge('二进制: ' + rm, rm === 'prebuilt-release' ? 'b-green' : 'b-yellow'));
+    const buildBtn = document.getElementById('btn-build-release');
+    if (buildBtn) buildBtn.style.display = (rm === 'prebuilt-release') ? 'none' : 'inline-block';
+    box.appendChild(makeBadge(
+      h.playwright_installed ? 'Playwright: 已就绪' : 'Playwright: 未安装',
+      h.playwright_installed ? 'b-green' : 'b-red'
+    ));
+    if (h.ollama_reachable) {
+      const ms = (h.ollama_models || []);
+      const label = ms.length ? ('Ollama: 在线 (' + ms.slice(0, 3).join(', ') + (ms.length > 3 ? '…' : '') + ')') : 'Ollama: 在线 (0 模型)';
+      box.appendChild(makeBadge(label, ms.length ? 'b-green' : 'b-yellow'));
+    } else {
+      box.appendChild(makeBadge('Ollama: 未运行 (纯云端模式无需开启)', ''));
+    }
+  } catch (e) {
+    box.textContent = '自检失败: ' + e.message;
+  }
+}
+
+window.addEventListener('pageshow', enforceSecretMasking);
+enforceSecretMasking();
+refreshHealth();
+refresh();
+setInterval(refresh, 1500);
+</script>
+</body>
+</html>
