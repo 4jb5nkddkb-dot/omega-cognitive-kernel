@@ -49,11 +49,11 @@
 
 目标：让外部开发者在 Linux x86_64、Oracle Cloud / Linux ARM64 与 Apple Silicon 上都能免折腾快速体验 Track A（MCP 代理）与 Track B（双脑控制台）。
 
-- [x] **Phase 1 — 补齐 `linux-aarch64` / `macos-arm64` 构建与分发说明（`scripts/install.sh` 多架构 + `SHA256SUMS.txt` 校验工具 + 分发指南）**
+- [x] **Phase 1 — 补齐 `linux-aarch64` / `macos-arm64` 构建与分发说明（PR #470 + PR #471：`scripts/install.sh` 多架构 + `SHA256SUMS.txt` 校验 + 原生 ARM64 Release 工作流）**
   - 在 Release 构建链路或发布文档中补齐 ARM64 预编译方案，减少云主机与 Mac 用户现场编译等待时间
   - 校验二进制体积、SHA-256 校验和与跨平台启动烟雾测试
 
-- [ ] **Phase 2 — 一键控制台入口与 3 分钟外部体验路径**
+- [x] **Phase 2 — 一键控制台入口与 3 分钟外部体验路径（`omega-kernel panel` + `scripts/omega-panel` + `docs/THREE_MINUTE_QUICKSTART.md`）**
   - 提供更短的控制台启动入口（CLI 子命令或封装脚本），打通“安装 → 启动控制台 → 跑通 `/sandbox` → 体验阿赖耶宏复现”的 3 分钟路径
   - 配套补充实机录屏/静态图解与 MCP 代理快速接入样例
 

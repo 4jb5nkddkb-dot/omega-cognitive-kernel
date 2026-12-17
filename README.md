@@ -53,7 +53,7 @@ if snap["attribution"] == "model" and snap["regime"] == "not_shan":
 print(mgr.to_prometheus_text())  # exports omega_adaptive_param{scope="openai",...}
 ```
 
-### Linux `x86_64` Prebuilt Binary (No Rust Toolchain Required)
+### Prebuilt Binaries (`linux-x86_64` / `linux-aarch64` / `macos-arm64`, Auto SHA-256 Verified)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kernel/main/scripts/install.sh | bash
@@ -61,6 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kern
 
 ### More Ways to Run in 3 Minutes
 
+- **3-Minute Dual-Track Walkthrough (Track A MCP Proxy & Track B Control Panel):** [`docs/THREE_MINUTE_QUICKSTART.md`](docs/THREE_MINUTE_QUICKSTART.md) (`omega-kernel panel --open --sandbox` + `/sandbox` Alaya macro replay & ARM64 guide [`docs/ARM64_DISTRIBUTION.md`](docs/ARM64_DISTRIBUTION.md)).
 - **Claude Desktop / Cursor MCP Server (single binary):** [`docs/MCP_QUICKSTART.md`](docs/MCP_QUICKSTART.md) (JSON & SQLite WAL `--state-dir-backend sqlite`, 8 MCP tools).
 - **Live Prometheus + Grafana Dashboard (`docker compose up`):** [`examples/observability/README.md`](examples/observability/README.md).
 - **Async Multi-Upstream Gateway Middleware:** [`examples/python/async_gateway_middleware.py`](examples/python/async_gateway_middleware.py).

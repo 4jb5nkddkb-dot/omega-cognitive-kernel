@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import webbrowser
 from collections import deque
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -609,15 +610,42 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})
 
 
-def main() -> int:
+def build_panel_urls(port: int, *, sandbox: bool = False) -> dict[str, str]:
+    base = f"http://127.0.0.1:{port}"
+    return {
+        "panel_url": f"{base}/",
+        "sandbox_url": f"{base}/sandbox",
+        "launch_url": f"{base}/sandbox" if sandbox else f"{base}/",
+    }
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Omega Local Control Panel (127.0.0.1 only)")
     parser.add_argument("--port", type=int, default=8787, help="Local TCP port (default: 8787)")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--open",
+        action="store_true",
+        help="Automatically open the control panel in the default browser",
+    )
+    parser.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="Target the offline /sandbox arena when printing or opening the launch URL",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
     PANEL_DIR.mkdir(parents=True, exist_ok=True)
     SHOTS_DIR.mkdir(parents=True, exist_ok=True)
     server = ThreadingHTTPServer(("127.0.0.1", args.port), ControlPanelHandler)
-    print(f"Omega Control Panel listening on http://127.0.0.1:{args.port}")
+    urls = build_panel_urls(args.port, sandbox=args.sandbox)
+    print(f"Omega Control Panel listening on {urls['panel_url']}")
+    print(f"Offline Sandbox Arena:           {urls['sandbox_url']}")
     print("Press Ctrl+C to stop.")
+    if args.open and os.environ.get("OMEGA_NO_BROWSER", "").strip() != "1":
+        threading.Timer(0.35, lambda: webbrowser.open(urls["launch_url"])).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

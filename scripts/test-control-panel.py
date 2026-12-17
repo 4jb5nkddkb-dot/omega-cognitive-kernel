@@ -369,5 +369,19 @@ class CdpBridgeHelperTests(unittest.TestCase):
         self.assertTrue(bridge._should_save_snapshot_screenshot("navigate", "h1", "h1"))
 
 
+    def test_build_panel_urls_and_cli_flags(self) -> None:
+        default_urls = panel.build_panel_urls(8787, sandbox=False)
+        self.assertEqual(default_urls["panel_url"], "http://127.0.0.1:8787/")
+        self.assertEqual(default_urls["sandbox_url"], "http://127.0.0.1:8787/sandbox")
+        self.assertEqual(default_urls["launch_url"], "http://127.0.0.1:8787/")
+
+        sandbox_urls = panel.build_panel_urls(8899, sandbox=True)
+        self.assertEqual(sandbox_urls["launch_url"], "http://127.0.0.1:8899/sandbox")
+
+        parsed = panel.build_arg_parser().parse_args(["--port", "8899", "--open", "--sandbox"])
+        self.assertEqual(parsed.port, 8899)
+        self.assertTrue(parsed.open)
+        self.assertTrue(parsed.sandbox)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

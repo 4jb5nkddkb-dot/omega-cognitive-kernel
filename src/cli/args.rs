@@ -573,6 +573,27 @@ pub(crate) enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Launch the localhost-only Omega Dual-Brain Control Panel (`127.0.0.1` only).
+    Panel {
+        /// Local TCP port to bind on `127.0.0.1` (default: 8787).
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+        /// Optional path to the `omega-cognitive-kernel` repository root.
+        #[arg(long)]
+        repo_root: Option<PathBuf>,
+        /// Automatically open the control panel URL in the default browser.
+        #[arg(long)]
+        open: bool,
+        /// Target the offline `/sandbox` arena (opens `/sandbox` when combined with `--open`).
+        #[arg(long)]
+        sandbox: bool,
+        /// Verify Python & panel script readiness without starting the HTTP server.
+        #[arg(long)]
+        check_only: bool,
+        /// Emit machine-readable JSON when `--check-only` is set.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
