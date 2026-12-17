@@ -1,3 +1,8 @@
+//! Shannon-entropy dead-loop and attractor watchdog.
+//!
+//! **Maintenance status:** Frozen in `v4.2.x` (Track B mainline integration candidate;
+//! see `docs/MODULE_AND_FEATURE_AUDIT.md`).
+
 #[allow(unused_imports)]
 use crate::prelude::*;
 

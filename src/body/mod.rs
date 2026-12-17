@@ -1,3 +1,6 @@
+//! **Maintenance status:** Frozen in `v4.x` for SemVer compatibility (0/3 on the
+//! `POSITIONING.md` 3-Question Gate; see `docs/MODULE_AND_FEATURE_AUDIT.md`).
+//!
 //! Body / sensor / actuator bus — edge-device channel layer.
 //!
 //! Minimal live implementation (no hardware I/O yet).
