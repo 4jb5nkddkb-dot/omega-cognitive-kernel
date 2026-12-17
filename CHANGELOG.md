@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [4.1.3] - 2026-12-16
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v4.1.3.md).
+
+### Added & Improved
+- **Dual-Brain Early-Stop Circuit Breakers (`#463`, `#465`):**
+  - Added `DualBrainRunner::has_pending_macro_steps()` so replay runs stop immediately after the final verified `execute_alaya_macro` step, displaying the green Control Panel banner `提前收工：阿赖耶宏复现完成`.
+  - Added first-run Witness completion early stop in `examples/live_dual_brain_ollama_demo.rs` when `witness_cycle_id.is_some()` and `matched_expected == Some(true)`, eliminating trailing redundant steps and displaying the green Control Panel banner `提前收工：见证闭环已达成`.
+- **Modular `computer_use` Submodules (`#466`):**
+  - Split monolithic `src/computer_use.rs` (2,652 lines) into focused submodules under `src/computer_use/` (`mod.rs`, `storage.rs`, `target.rs`, `providers.rs`, `runner.rs`, `tests.rs`) with 100% backward-compatible `pub` exports, `0 unsafe`, and `0` production `.unwrap()`.
+- **Control Panel Template Separation & Layered `docs/` Archive (`#468`):**
+  - Extracted inline HTML templates from `scripts/omega-control-panel.py` (1,433 -> 631 lines) into `scripts/control_panel_ui/index.html` and `scripts/control_panel_ui/sandbox.html` (stdlib-only, byte-for-byte identical output, 9/9 unit tests passing).
+  - Archived 5 completed historical phase docs into `docs/archive/`, updated all cross-references (0 broken links across 163 Markdown files), and added a layered `docs/README.md` navigation index.
+- **Evolution Roadmap & CI Hardening (`#464`, `#467`):**
+  - Added `projects/v4.2-hardening-and-adoption/ROADMAP.md` tracking `v4.1.3` -> `v4.2.0` hardening and adoption milestones.
+  - Switched `Cargo Audit and Dependency Policy` CI from Docker Hub action pulls to direct `cargo install cargo-deny --locked`, eliminating Docker Hub 429 rate-limit failures.
+
 ## [4.1.2] - 2026-12-16
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v4.1.2.md).
