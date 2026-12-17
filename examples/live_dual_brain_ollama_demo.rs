@@ -242,6 +242,22 @@ struct SessionConfig {
     screenshot_dir: Option<PathBuf>,
     audit_log: Option<PathBuf>,
     report_path: Option<PathBuf>,
+    expect_text: Vec<String>,
+}
+
+fn missing_completion_signals(
+    anchor: &omega_cognitive_kernel::dual_brain::ScreenAnchor,
+    expect_text: &[String],
+) -> Vec<String> {
+    if expect_text.is_empty() {
+        return Vec::new();
+    }
+    let haystack = format!("{} {}", anchor.domain, anchor.summary).to_ascii_lowercase();
+    expect_text
+        .iter()
+        .filter(|needle| !haystack.contains(&needle.to_ascii_lowercase()))
+        .cloned()
+        .collect()
 }
 
 fn parse_optional_string(args: &[String], flag: &str) -> Result<Option<String>, String> {
@@ -809,13 +825,29 @@ fn execute_goal_steps<T: StructuredTarget>(
             last_verified_read_anchor = None;
             consecutive_verified_reads = 0;
         }
+        let missing_signals = if cfg.expect_text.is_empty() {
+            Vec::new()
+        } else {
+            let live_anchor = runner.target().snapshot_anchor();
+            missing_completion_signals(&live_anchor, &cfg.expect_text)
+        };
+        let completion_gate_ok = missing_signals.is_empty();
+        if !completion_gate_ok
+            && (rec.witness_cycle_id.is_some() || consecutive_verified_reads >= 2)
+        {
+            println!(
+                "[completion-gate] waiting for expected signals ({}) before early stop.",
+                missing_signals.join(", ")
+            );
+        }
         let macro_sequence_done = rec.decision == "execute_alaya_macro"
             && rec.matched_expected == Some(true)
-            && !runner.has_pending_macro_steps();
+            && !runner.has_pending_macro_steps()
+            && completion_gate_ok;
         let witness_cycle_done = rec
             .witness_cycle_id
-            .filter(|_| rec.matched_expected == Some(true));
-        let verified_read_done = consecutive_verified_reads >= 2;
+            .filter(|_| rec.matched_expected == Some(true) && completion_gate_ok);
+        let verified_read_done = consecutive_verified_reads >= 2 && completion_gate_ok;
         let repeated_noop_stuck = repeat_noop_count >= 3;
         let stop_anchor = rec.after_hash.clone();
         records.push(rec);
@@ -978,6 +1010,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("Appending Akashic audit log: {}", audit_path.display());
     }
 
+    let expect_text = parse_repeated_strings(&args, "--expect-text")?;
+    if !expect_text.is_empty() {
+        println!(
+            "Completion gate (--expect-text): {}",
+            expect_text.join(", ")
+        );
+    }
     let session_cfg = SessionConfig {
         mode_label: if live_cdp {
             "Live CDP"
@@ -991,6 +1030,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         screenshot_dir: screenshot_dir.as_ref().map(PathBuf::from),
         audit_log,
         report_path,
+        expect_text,
     };
 
     if live_cdp {

@@ -383,5 +383,34 @@ class CdpBridgeHelperTests(unittest.TestCase):
         self.assertTrue(parsed.open)
         self.assertTrue(parsed.sandbox)
 
+    def test_expect_text_flags_passed_to_launch_spec(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            with (
+                mock.patch.object(panel, "PANEL_DIR", pdir),
+                mock.patch.object(panel, "SHOTS_DIR", pdir / "shots"),
+                mock.patch.object(panel, "AUDIT_LOG", pdir / "audit.jsonl"),
+                mock.patch.object(panel, "MACRO_FILE", pdir / "macros.json"),
+                mock.patch.object(panel, "REPORT_FILE", pdir / "replay.html"),
+                mock.patch.object(panel, "KILL_SWITCH_FILE", pdir / "KILL_SWITCH"),
+                mock.patch.object(panel, "_resolve_demo_runner", return_value=(["/fake/demo"], "prebuilt-release")),
+            ):
+                argv, _env, _preview = panel._build_launch_spec(
+                    {
+                        "goal": "inspect v4.2.0 assets",
+                        "allow_domains": "github.com",
+                        "expect_text": "omega-kernel-linux-aarch64, SHA256SUMS",
+                        "steps": 6,
+                    }
+                )
+                pairs = [(argv[i], argv[i + 1]) for i in range(len(argv) - 1) if argv[i] == "--expect-text"]
+                self.assertEqual(
+                    pairs,
+                    [
+                        ("--expect-text", "omega-kernel-linux-aarch64"),
+                        ("--expect-text", "SHA256SUMS"),
+                    ],
+                )
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

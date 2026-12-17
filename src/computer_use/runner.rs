@@ -600,6 +600,19 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                 }
             }
             RouteDecision::RequireApproval { ref action, .. } => {
+                let blocked_ver = ActionVerification {
+                    before_hash: before_anchor.state_hash.clone(),
+                    after_hash: before_anchor.state_hash.clone(),
+                    state_changed: false,
+                    matched_expected: false,
+                    sensor_confidence: 1.0,
+                    error: 1.0,
+                };
+                let _ = self.router.record_verification(action, &blocked_ver);
+                self.push_recent_step(format!(
+                    "#{} {}({}) -> blocked(require_approval)",
+                    self.step_index, action.name, action.target
+                ));
                 let trace = ComputerUseStepTrace {
                     step_index: self.step_index,
                     timestamp_utc: Utc::now().to_rfc3339(),
@@ -619,7 +632,7 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                 self.write_trace(&trace);
                 StepOutcome {
                     decision,
-                    verification: None,
+                    verification: Some(blocked_ver),
                     trace,
                 }
             }

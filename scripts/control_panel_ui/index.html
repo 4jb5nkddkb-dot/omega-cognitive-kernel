@@ -115,6 +115,8 @@ a{color:var(--blue);text-decoration:none;}
 
       <label>允许域名白名单 (--allow-domain，逗号分隔)</label>
       <input id="allow_domains" type="text" value="example.com" placeholder="example.com,wikipedia.org">
+      <label>终态验收关键词 (--expect-text，可选，逗号分隔，防多跳提前收工)</label>
+      <input id="expect_text" type="text" value="" placeholder="例如: omega-kernel-linux-aarch64, SHA256SUMS">
 
       <div class="row3">
         <div>
@@ -277,6 +279,7 @@ async function startRun() {
       backup_slow_api_key_secret: document.getElementById('backup_slow_api_key_secret').value,
       goal: document.getElementById('goal').value,
       allow_domains: document.getElementById('allow_domains').value,
+      expect_text: document.getElementById('expect_text').value,
       steps: document.getElementById('steps').value,
       slow_hedge_secs: document.getElementById('slow_hedge_secs').value,
       hold_secs: document.getElementById('hold_secs').value,

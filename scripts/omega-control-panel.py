@@ -168,6 +168,13 @@ def _build_launch_spec(payload: dict) -> tuple[list[str], dict[str, str], str]:
         if not DOMAIN_RE.match(d) or ".." in d:
             raise ValueError(f"invalid domain: {d}")
 
+    raw_expect = str(payload.get("expect_text", "")).strip()
+    expect_signals = [
+        _reject_corrupted_input(tok.strip(), "expect_text")
+        for tok in raw_expect.split(",")
+        if tok.strip()
+    ]
+
     steps = _validate_bounded_int(payload.get("steps"), "steps", 1, 20, 1)
     timeout_secs = _validate_bounded_int(payload.get("timeout_secs"), "timeout_secs", 1, 600, 120)
     hold_secs = _validate_bounded_int(payload.get("hold_secs"), "hold_secs", 0, 300, 10)
@@ -240,6 +247,8 @@ def _build_launch_spec(payload: dict) -> tuple[list[str], dict[str, str], str]:
     argv.extend(["--goal", goal])
     for d in domains:
         argv.extend(["--allow-domain", d])
+    for sig in expect_signals:
+        argv.extend(["--expect-text", sig])
     argv.extend(["--steps", str(steps)])
     argv.extend(["--timeout-secs", str(timeout_secs)])
     argv.extend(["--hold-secs", str(hold_secs)])

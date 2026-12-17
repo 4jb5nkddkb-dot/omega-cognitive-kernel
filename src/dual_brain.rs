@@ -332,6 +332,15 @@ impl DualBrainRouter {
             };
         }
 
+        if self.tracker.regime() == HealthRegime::NotShan {
+            self.slow_escalations = self.slow_escalations.saturating_add(1);
+            return RouteDecision::EscalateSlow {
+                reason: "router in not_shan regime; escalating to slow planner".to_string(),
+                regime: HealthRegime::NotShan,
+                anchor: anchor.clone(),
+            };
+        }
+
         if proposal.action.risk_tier == ActionRiskTier::Destructive
             && proposal
                 .action
@@ -358,15 +367,6 @@ impl DualBrainRouter {
             return RouteDecision::EscalateSlow {
                 reason: "fast actor emitted non-finite confidence".to_string(),
                 regime: self.tracker.regime(),
-                anchor: anchor.clone(),
-            };
-        }
-
-        if self.tracker.regime() == HealthRegime::NotShan {
-            self.slow_escalations = self.slow_escalations.saturating_add(1);
-            return RouteDecision::EscalateSlow {
-                reason: "router in not_shan regime; escalating to slow planner".to_string(),
-                regime: HealthRegime::NotShan,
                 anchor: anchor.clone(),
             };
         }

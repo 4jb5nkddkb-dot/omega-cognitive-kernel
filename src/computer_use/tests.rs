@@ -991,3 +991,88 @@ fn normalize_action_target_merges_separate_text_or_value_field_for_type_action()
         "#reply-input=world"
     );
 }
+
+#[test]
+fn consecutive_require_approval_escalates_fast_actor_to_slow_planner() {
+    struct AlwaysDestructiveFast;
+    impl FastActor for AlwaysDestructiveFast {
+        fn propose(&mut self, _anchor: &ScreenAnchor, _goal: &str) -> FastProposal {
+            FastProposal {
+                action: ComputerAction {
+                    name: "click".to_string(),
+                    target: "a:Sign in(/login)".to_string(),
+                    risk_tier: ActionRiskTier::Destructive,
+                    expected_state_hash: None,
+                    approval_token: None,
+                },
+                confidence: 0.91,
+                rationale: "attempting sign in link".to_string(),
+            }
+        }
+    }
+
+    struct SafeBypassSlow;
+    impl SlowPlanner for SafeBypassSlow {
+        fn plan_recovery(
+            &mut self,
+            _anchor: &ScreenAnchor,
+            _goal: &str,
+            _drift_reason: &str,
+            recent_steps: &[String],
+        ) -> SlowPlan {
+            assert!(
+                recent_steps
+                    .iter()
+                    .any(|s| s.contains("blocked(require_approval)")),
+                "SlowPlanner should see prior safety-gate block in recent_steps: {recent_steps:?}"
+            );
+            SlowPlan {
+                action: ComputerAction {
+                    name: "click".to_string(),
+                    target: "#releases-link".to_string(),
+                    risk_tier: ActionRiskTier::ClickSafe,
+                    expected_state_hash: None,
+                    approval_token: None,
+                },
+                calibration_note: "bypass login and click releases".to_string(),
+                verified: true,
+            }
+        }
+    }
+
+    let mut target = StructuredDomTarget::new("github.com", "/repo");
+    target.add_clickable("#releases-link", "/repo/releases");
+
+    let router = DualBrainRouter::new(DualBrainConfig {
+        fast_confidence_threshold: 0.75,
+        require_state_change_for_mutating: true,
+        attribution: AttributionTrackerConfig {
+            enter_not_shan_streak: 2,
+            recover_shan_streak: 2,
+            ..AttributionTrackerConfig::default()
+        },
+    });
+
+    let mut runner = DualBrainRunner::new(
+        router,
+        AlwaysDestructiveFast,
+        SafeBypassSlow,
+        target,
+        FileKillSwitch::default(),
+        None,
+    )
+    .expect("runner");
+
+    let mut escalated_to_slow = false;
+    for _ in 0..5 {
+        let out = runner.step("open releases");
+        if out.trace.actor_tier == ActorTier::Slow && out.trace.action_target == "#releases-link" {
+            escalated_to_slow = true;
+            break;
+        }
+    }
+    assert!(
+        escalated_to_slow,
+        "consecutive require_approval blocks must escalate from Shan to NotShan and invoke SlowPlanner"
+    );
+}
