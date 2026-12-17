@@ -10,6 +10,7 @@
 - [INTEGRATING.md](./INTEGRATING.md) — Rust / Python / HTTP 集成指南
 - [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) — 常见报错与排查手册
 - [BACKLOG_IDEAS.md](./BACKLOG_IDEAS.md) — 创意冷冻箱（未达三问门槛的暂缓想法）
+- [MODULE_AND_FEATURE_AUDIT.md](./MODULE_AND_FEATURE_AUDIT.md) — 边缘模块与 17 个 Cargo Feature 矩阵治理审计（v4.2.0）
 
 ## 2. Track A：MCP 安全代理与多租户治理
 

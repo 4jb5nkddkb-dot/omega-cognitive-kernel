@@ -1,3 +1,8 @@
+//! Short-horizon scoring planner primitives.
+//!
+//! **Maintenance status:** Frozen in `v4.x` for SemVer compatibility (superseded by
+//! `DualBrainController` + `AlayaMacroStore`; see `docs/MODULE_AND_FEATURE_AUDIT.md`).
+
 #[allow(unused_imports)]
 use crate::prelude::*;
 

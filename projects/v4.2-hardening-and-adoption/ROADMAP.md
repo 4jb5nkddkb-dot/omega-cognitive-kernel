@@ -57,7 +57,7 @@
   - 提供更短的控制台启动入口（CLI 子命令或封装脚本），打通“安装 → 启动控制台 → 跑通 `/sandbox` → 体验阿赖耶宏复现”的 3 分钟路径
   - 配套补充实机录屏/静态图解与 MCP 代理快速接入样例
 
-- [ ] **Phase 3 — 边缘模块与 Cargo Feature 矩阵审计（P2 治理）**
+- [x] **Phase 3 — 边缘模块与 Cargo Feature 矩阵审计（P2 治理，`docs/MODULE_AND_FEATURE_AUDIT.md` + `docs/BACKLOG_IDEAS.md`）**
   - 对照 [POSITIONING.md](../../POSITIONING.md) 三问准入门槛，复审 `body/`、`goals/`、`planning/`、`reactor/`、`introspect/` 等小体量模块及 `17` 个 Cargo feature
   - 输出明确的“接入主线 / 归档冻结”决议并更新 [docs/BACKLOG_IDEAS.md](../../docs/BACKLOG_IDEAS.md)
 

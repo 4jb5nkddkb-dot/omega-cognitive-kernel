@@ -1,3 +1,8 @@
+//! Priority task reactor primitives.
+//!
+//! **Maintenance status:** Frozen in `v4.x` for SemVer compatibility (0/3 on the
+//! `POSITIONING.md` 3-Question Gate; see `docs/MODULE_AND_FEATURE_AUDIT.md`).
+
 #[allow(unused_imports)]
 use crate::prelude::*;
 
