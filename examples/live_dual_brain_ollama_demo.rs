@@ -235,6 +235,10 @@ struct AuditStepRecord {
     l2_cooldown_remaining: u64,
     #[serde(default)]
     l2_blocked_macro_distillation: bool,
+    #[serde(default)]
+    l1_shadow_macro_candidate: bool,
+    #[serde(default)]
+    l1_macro_rolled_back: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -616,7 +620,19 @@ fn load_domain_lessons(path: &Path, allow_domains: &[String], max_lessons: usize
         if let Some(after_open) = rest.strip_prefix('[') {
             if let Some(close_idx) = after_open.find(']') {
                 let tag = after_open[..close_idx].trim().to_ascii_lowercase();
-                let body = after_open[close_idx + 1..].trim();
+                let mut body = after_open[close_idx + 1..].trim();
+                // Optional L1 lifecycle tag right after `[domain]`: `[shadow]`, `[active]`, `[rolled_back]`.
+                if let Some(after_status) = body.strip_prefix('[') {
+                    if let Some(s_end) = after_status.find(']') {
+                        let status = after_status[..s_end].trim().to_ascii_lowercase();
+                        if status == "rolled_back" {
+                            continue;
+                        }
+                        if matches!(status.as_str(), "shadow" | "active") {
+                            body = after_status[s_end + 1..].trim();
+                        }
+                    }
+                }
                 if body.is_empty() {
                     continue;
                 }
@@ -849,6 +865,8 @@ fn execute_goal_steps<T: StructuredTarget>(
             l2_blocks_l1_write: out.trace.l2_blocks_l1_write,
             l2_cooldown_remaining: out.trace.l2_cooldown_remaining,
             l2_blocked_macro_distillation: out.trace.l2_blocked_macro_distillation,
+            l1_shadow_macro_candidate: out.trace.l1_shadow_macro_candidate,
+            l1_macro_rolled_back: out.trace.l1_macro_rolled_back,
             note: decision_note,
             screenshot: captured_shot,
         };
