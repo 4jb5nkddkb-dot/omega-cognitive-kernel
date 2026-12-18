@@ -28,7 +28,7 @@ button:hover{border-color:var(--blue);}
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;}
 .checks{display:flex;flex-wrap:wrap;gap:14px;margin-top:10px;font-size:13px;}
 .checks label{display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--text);}
-.kpis{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:14px;}
+.kpis{display:grid;grid-template-columns:repeat(6,1fr);gap:10px;margin-bottom:14px;}
 @media(max-width:980px){.kpis{grid-template-columns:repeat(2,1fr);}}
 .kpi{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:10px 12px;}
 .kpi .k{font-size:11px;color:var(--muted);}
@@ -218,6 +218,7 @@ select{width:100%;padding:7px 9px;border-radius:6px;border:1px solid var(--borde
     <div class="kpis">
       <div class="kpi"><div class="k">运行状态</div><div class="v" id="kpi-status">空闲</div></div>
       <div class="kpi"><div class="k">当前态 (Regime)</div><div class="v" id="kpi-regime">-</div></div>
+      <div class="kpi"><div class="k">L2 仲裁态</div><div class="v" id="kpi-l2">放行</div></div>
       <div class="kpi"><div class="k">Fast / Slow / Macro</div><div class="v" id="kpi-tiers">0 / 0 / 0</div></div>
       <div class="kpi"><div class="k">累计耗时</div><div class="v" id="kpi-latency">0 ms</div></div>
       <div class="kpi"><div class="k">阿赖耶宏记忆</div><div class="v" id="kpi-macros">0</div></div>
@@ -565,6 +566,23 @@ async function refresh() {
     const recs = st.records || [];
     const last = recs.length ? recs[recs.length - 1] : null;
     document.getElementById('kpi-regime').textContent = last ? last.regime : '-';
+    const l2El = document.getElementById('kpi-l2');
+    if (l2El) {
+      if (!last) {
+        l2El.textContent = '放行';
+        l2El.style.color = '#3fb950';
+      } else if (last.l2_defensive_mode) {
+        l2El.textContent = '防御锁写';
+        l2El.style.color = '#f85149';
+      } else if (last.l2_blocks_l1_write) {
+        const cd = Number(last.l2_cooldown_remaining || 0);
+        l2El.textContent = cd > 0 ? ('冷却锁写 (' + cd + ')') : '仲裁锁写';
+        l2El.style.color = '#d29922';
+      } else {
+        l2El.textContent = '放行';
+        l2El.style.color = '#3fb950';
+      }
+    }
     let fastN = 0, slowN = 0, macroN = 0, totalMs = 0;
     for (const r of recs) {
       const t = String(r.actor_tier || '').toLowerCase();
@@ -601,6 +619,13 @@ async function refresh() {
         }
         if (r.witness_cycle_id !== undefined && r.witness_cycle_id !== null) {
           r1.appendChild(makeBadge('Witness #' + r.witness_cycle_id, 'b-blue'));
+        }
+        if (r.l2_blocked_macro_distillation) {
+          r1.appendChild(makeBadge('L2 拦截宏写入', 'b-red'));
+        } else if (r.l2_defensive_mode) {
+          r1.appendChild(makeBadge('L2 防御态', 'b-red'));
+        } else if (r.l2_blocks_l1_write) {
+          r1.appendChild(makeBadge('L2 冷却锁写', 'b-yellow'));
         }
         r1.appendChild(makeBadge((r.latency_ms || 0) + ' ms', ''));
         div.appendChild(r1);

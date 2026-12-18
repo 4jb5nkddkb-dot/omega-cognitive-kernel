@@ -1136,3 +1136,126 @@ fn provider_slow_planner_injects_approved_lessons_into_prompt() {
     assert!(captured.contains("<approved_lessons>"));
     assert!(captured.contains("GitHub Release 页面需先展开 Assets 才能看到文件"));
 }
+
+#[test]
+fn l2_defensive_mode_blocks_alaya_macro_distillation() {
+    let mut dom = StructuredDomTarget::new("app.local", "/form");
+    dom.add_clickable("#submit", "/done");
+    dom.set_blocking_modal("#close-modal");
+
+    let router = DualBrainRouter::new(DualBrainConfig {
+        fast_confidence_threshold: 0.75,
+        require_state_change_for_mutating: true,
+        attribution: AttributionTrackerConfig {
+            enter_not_shan_streak: 2,
+            recover_shan_streak: 2,
+            ..AttributionTrackerConfig::default()
+        },
+    });
+
+    let mut runner = DualBrainRunner::new(
+        router,
+        NaiveFastActor {
+            target: "#submit".to_string(),
+            risk: ActionRiskTier::ClickSafe,
+        },
+        ModalSlowPlanner,
+        dom,
+        FileKillSwitch::default(),
+        None,
+    )
+    .expect("runner");
+
+    // Step 1-2: enter NotShan; Step 3: SlowPlanner dismisses modal.
+    runner.step("submit form");
+    runner.step("submit form");
+    runner.step("submit form");
+
+    // Engage L2 defensive mode right before the ShanAgain witness step.
+    runner.l2_mut().defensive_mode = true;
+    assert!(runner.l2().blocks_l1_write());
+
+    let o4 = runner.step("submit form");
+    assert_eq!(o4.trace.regime, HealthRegime::ShanAgain);
+    assert!(o4.trace.witness_cycle_id.is_some());
+    assert!(o4.trace.l2_blocked_macro_distillation);
+    assert_eq!(runner.l2_blocked_writes(), 1);
+    assert_eq!(runner.macro_store().active_len(), 0);
+
+    // Verified success in Step 4 should recover defensive_mode back to false.
+    assert!(!runner.l2().defensive_mode);
+    let prom = runner.to_prometheus_text(0, 0);
+    assert!(prom.contains("omega_dual_brain_l2_blocked_writes_total 1"));
+    assert!(prom.contains("omega_dual_brain_l2_defensive_mode 0"));
+}
+
+#[test]
+fn l2_sustained_friction_engages_write_lock_and_defensive_mode() {
+    let mut dom = StructuredDomTarget::new("app.local", "/form");
+    dom.add_clickable("#submit", "/done");
+    dom.set_blocking_modal("#close-modal");
+
+    let router = DualBrainRouter::new(DualBrainConfig {
+        fast_confidence_threshold: 0.75,
+        require_state_change_for_mutating: true,
+        attribution: AttributionTrackerConfig {
+            enter_not_shan_streak: 2,
+            recover_shan_streak: 2,
+            ..AttributionTrackerConfig::default()
+        },
+    });
+
+    struct BrokenSlowPlanner;
+    impl SlowPlanner for BrokenSlowPlanner {
+        fn plan_recovery(
+            &mut self,
+            _anchor: &ScreenAnchor,
+            _goal: &str,
+            _reason: &str,
+            _recent_steps: &[String],
+        ) -> SlowPlan {
+            SlowPlan {
+                action: ComputerAction {
+                    name: "click".to_string(),
+                    target: "#submit".to_string(),
+                    risk_tier: ActionRiskTier::ClickSafe,
+                    expected_state_hash: None,
+                    approval_token: None,
+                },
+                calibration_note: "keeps clicking blocked submit".to_string(),
+                verified: false,
+            }
+        }
+    }
+
+    let mut runner = DualBrainRunner::new(
+        router,
+        NaiveFastActor {
+            target: "#submit".to_string(),
+            risk: ActionRiskTier::ClickSafe,
+        },
+        BrokenSlowPlanner,
+        dom,
+        FileKillSwitch::default(),
+        None,
+    )
+    .expect("runner");
+
+    // Steps 1-2: normal NotShan entry (write-lock not yet engaged).
+    let o1 = runner.step("submit form");
+    let o2 = runner.step("submit form");
+    assert!(!o1.trace.l2_blocks_l1_write);
+    assert!(!o2.trace.l2_blocks_l1_write);
+
+    // Step 3: 3rd consecutive friction step engages L2 cooldown write-lock.
+    let o3 = runner.step("submit form");
+    assert!(o3.trace.l2_blocks_l1_write);
+    assert!(o3.trace.l2_cooldown_remaining > 0);
+    assert!(!o3.trace.l2_defensive_mode);
+
+    // Step 4: 4th consecutive friction step escalates L2 into defensive_mode.
+    let o4 = runner.step("submit form");
+    assert!(o4.trace.l2_defensive_mode);
+    assert!(o4.trace.l2_blocks_l1_write);
+    assert!(runner.l2().defensive_mode);
+}

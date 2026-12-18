@@ -227,6 +227,14 @@ struct AuditStepRecord {
     verification_error: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     witness_cycle_id: Option<u32>,
+    #[serde(default)]
+    l2_defensive_mode: bool,
+    #[serde(default)]
+    l2_blocks_l1_write: bool,
+    #[serde(default)]
+    l2_cooldown_remaining: u64,
+    #[serde(default)]
+    l2_blocked_macro_distillation: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -837,6 +845,10 @@ fn execute_goal_steps<T: StructuredTarget>(
             matched_expected: out.verification.as_ref().map(|v| v.matched_expected),
             verification_error: out.verification.as_ref().map(|v| v.error),
             witness_cycle_id: out.trace.witness_cycle_id,
+            l2_defensive_mode: out.trace.l2_defensive_mode,
+            l2_blocks_l1_write: out.trace.l2_blocks_l1_write,
+            l2_cooldown_remaining: out.trace.l2_cooldown_remaining,
+            l2_blocked_macro_distillation: out.trace.l2_blocked_macro_distillation,
             note: decision_note,
             screenshot: captured_shot,
         };

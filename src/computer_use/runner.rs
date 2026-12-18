@@ -1,5 +1,6 @@
 //! End-to-end dual-brain computer-use runner with fail-closed kill switch and Akashic JSONL trace.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,8 @@ use crate::dual_brain::{
     DualBrainRouter, FastActor, RouteDecision, SlowPlanner,
 };
 use crate::l0::HealthRegime;
+use crate::l2::L2MetaLayer;
+use crate::types::{RuleEffect, SystemState};
 
 use super::providers::{ComputerUseStepTrace, DualBrainCostModel, StepOutcome};
 use super::storage::{current_epoch_secs, FileAlayaMacroStore, FileKillSwitch};
@@ -36,6 +39,12 @@ pub struct DualBrainRunner<F, S, T> {
     pending_recovery: Option<(String, String, String, Vec<ComputerAction>)>,
     recent_steps: Vec<String>,
     last_execution_error: Option<String>,
+    l2: L2MetaLayer,
+    l2_biases: BTreeMap<String, f64>,
+    l2_constraints: BTreeMap<String, f64>,
+    l2_last_error: f64,
+    l2_consecutive_friction: u32,
+    l2_blocked_writes: u64,
 }
 
 impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T> {
@@ -74,6 +83,12 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
             pending_recovery: None,
             recent_steps: Vec::new(),
             last_execution_error: None,
+            l2: L2MetaLayer::new(),
+            l2_biases: BTreeMap::new(),
+            l2_constraints: BTreeMap::new(),
+            l2_last_error: 0.0,
+            l2_consecutive_friction: 0,
+            l2_blocked_writes: 0,
         })
     }
 
@@ -95,6 +110,122 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
     /// Returns a shared reference to the slow planner.
     pub fn slow_planner(&self) -> &S {
         &self.slow
+    }
+
+    /// Returns a shared reference to the governing [`L2MetaLayer`].
+    pub fn l2(&self) -> &L2MetaLayer {
+        &self.l2
+    }
+
+    /// Returns a mutable reference to the governing [`L2MetaLayer`].
+    pub fn l2_mut(&mut self) -> &mut L2MetaLayer {
+        &mut self.l2
+    }
+
+    /// Enables or disables `L2MetaLayer` write-mutex arbitration (enabled by default).
+    pub fn with_l2_enabled(mut self, enabled: bool) -> Self {
+        self.l2.enabled = enabled;
+        self
+    }
+
+    /// Returns total Alaya macro crystallizations blocked by `L2MetaLayer::blocks_l1_write()`.
+    pub fn l2_blocked_writes(&self) -> u64 {
+        self.l2_blocked_writes
+    }
+
+    fn observe_l2_step(
+        &mut self,
+        goal: &str,
+        decision: &str,
+        ver: Option<&ActionVerification>,
+        risk_tier: ActionRiskTier,
+    ) {
+        let is_success = matches!(ver, Some(v) if v.matched_expected)
+            && !matches!(decision, "error" | "require_approval" | "halted");
+        let step_error = match ver {
+            Some(v) => v.error.clamp(0.0, 1.0),
+            None if is_success => 0.0,
+            None => 0.95,
+        };
+        let state = SystemState {
+            active_code: BTreeMap::new(),
+            highest_attractor: goal.to_string(),
+            generative_base: Some("dual_brain_runner".to_string()),
+            last_trajectory_summary: Some(format!(
+                "step={} decision={} regime={:?}",
+                self.step_index,
+                decision,
+                self.router.regime()
+            )),
+            avg_prediction_error: step_error,
+            total_steps: self.step_index,
+        };
+        if let Ok(res) = self.l2.step(
+            &state,
+            self.l2_biases.clone(),
+            self.l2_constraints.clone(),
+            &RuleEffect::default(),
+        ) {
+            self.l2_biases = res.biases;
+            self.l2_constraints = res.constraints;
+        }
+        if is_success {
+            self.l2_consecutive_friction = 0;
+            if self.l2.enabled && self.l2.defensive_mode {
+                self.l2.awaiting_consequence = true;
+            }
+            let error_delta = (step_error - self.l2_last_error).max(0.0);
+            self.l2.observe_consequence(0.40, error_delta, 0.0);
+        } else {
+            self.l2_consecutive_friction = self.l2_consecutive_friction.saturating_add(1);
+            // Recoverable entry into NotShan (default enter_not_shan_streak = 2) is normal learning;
+            // sustained oscillation (3+ consecutive friction steps) engages L2 cooldown and defensive_mode.
+            if self.l2.enabled && self.l2_consecutive_friction >= 3 {
+                self.l2.awaiting_consequence = true;
+            }
+            let error_delta = (step_error - self.l2_last_error).max(0.10);
+            let risk_delta = match risk_tier {
+                ActionRiskTier::Destructive => 0.40,
+                _ => 0.05,
+            };
+            self.l2.observe_consequence(-0.35, error_delta, risk_delta);
+        }
+        self.l2_last_error = step_error;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_trace(
+        &self,
+        actor_tier: ActorTier,
+        decision: String,
+        action_name: String,
+        action_target: String,
+        risk_tier: ActionRiskTier,
+        before_hash: String,
+        after_hash: String,
+        started: Instant,
+        witness_cycle_id: Option<u32>,
+        l2_blocked_macro_distillation: bool,
+    ) -> ComputerUseStepTrace {
+        ComputerUseStepTrace {
+            step_index: self.step_index,
+            timestamp_utc: Utc::now().to_rfc3339(),
+            actor_tier,
+            regime: self.router.regime(),
+            decision,
+            action_name,
+            action_target,
+            risk_tier,
+            before_hash,
+            after_hash,
+            step_latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            token_cost: 0,
+            witness_cycle_id,
+            l2_defensive_mode: self.l2.defensive_mode,
+            l2_blocks_l1_write: self.l2.blocks_l1_write(),
+            l2_cooldown_remaining: self.l2.commit_cooldown_remaining,
+            l2_blocked_macro_distillation,
+        }
     }
 
     /// Configures token pricing used for [`DualBrainRunner::to_prometheus_text`].
@@ -191,6 +322,12 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
              # HELP omega_dual_brain_shan_again_hit_ratio Share of fast steps executed in ShanAgain regime.
              # TYPE omega_dual_brain_shan_again_hit_ratio gauge
              omega_dual_brain_shan_again_hit_ratio {:.6}
+             # HELP omega_dual_brain_l2_blocked_writes_total Total Alaya macro writes blocked by L2 arbitration.
+             # TYPE omega_dual_brain_l2_blocked_writes_total counter
+             omega_dual_brain_l2_blocked_writes_total {}
+             # HELP omega_dual_brain_l2_defensive_mode Whether L2MetaLayer is currently in defensive mode (1 or 0).
+             # TYPE omega_dual_brain_l2_defensive_mode gauge
+             omega_dual_brain_l2_defensive_mode {}
 ",
             stats.fast_steps,
             stats.slow_escalations,
@@ -198,7 +335,9 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
             fast_tokens,
             slow_tokens,
             estimated_cost,
-            hit_ratio
+            hit_ratio,
+            self.l2_blocked_writes,
+            u8::from(self.l2.defensive_mode)
         )
     }
 
@@ -220,21 +359,19 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
 
         if let Some(reason) = self.kill_switch.check() {
             self.router.engage_kill_switch(reason.clone());
-            let trace = ComputerUseStepTrace {
-                step_index: self.step_index,
-                timestamp_utc: Utc::now().to_rfc3339(),
-                actor_tier: ActorTier::Fast,
-                regime: self.router.regime(),
-                decision: "halted".to_string(),
-                action_name: String::new(),
-                action_target: String::new(),
-                risk_tier: ActionRiskTier::Read,
-                before_hash: before_anchor.state_hash.clone(),
-                after_hash: before_anchor.state_hash,
-                step_latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                token_cost: 0,
-                witness_cycle_id: None,
-            };
+            self.observe_l2_step(goal, "halted", None, ActionRiskTier::Read);
+            let trace = self.build_trace(
+                ActorTier::Fast,
+                "halted".to_string(),
+                String::new(),
+                String::new(),
+                ActionRiskTier::Read,
+                before_anchor.state_hash.clone(),
+                before_anchor.state_hash,
+                started,
+                None,
+                false,
+            );
             self.write_trace(&trace);
             return StepOutcome {
                 decision: RouteDecision::Halted { reason },
@@ -338,21 +475,19 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
             };
             // Persist hit metadata or revocation so revoked seeds never resurrect across restarts.
             self.persist_macros_if_configured();
-            let trace = ComputerUseStepTrace {
-                step_index: self.step_index,
-                timestamp_utc: Utc::now().to_rfc3339(),
-                actor_tier: ActorTier::Fast,
-                regime: self.router.regime(),
-                decision: dec_label,
-                action_name: action.name.clone(),
-                action_target: action.target.clone(),
-                risk_tier: action.risk_tier,
-                before_hash: before_anchor.state_hash,
+            self.observe_l2_step(goal, &dec_label, ver_opt.as_ref(), action.risk_tier);
+            let trace = self.build_trace(
+                ActorTier::Fast,
+                dec_label,
+                action.name.clone(),
+                action.target.clone(),
+                action.risk_tier,
+                before_anchor.state_hash,
                 after_hash,
-                step_latency_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                token_cost: 0,
+                started,
                 witness_cycle_id,
-            };
+                false,
+            );
             self.write_trace(&trace);
             return StepOutcome {
                 decision: RouteDecision::ExecuteFast {
@@ -421,22 +556,19 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                         )
                     }
                 };
-                let trace = ComputerUseStepTrace {
-                    step_index: self.step_index,
-                    timestamp_utc: Utc::now().to_rfc3339(),
-                    actor_tier: ActorTier::Fast,
-                    regime: self.router.regime(),
-                    decision: dec_label,
-                    action_name: action.name.clone(),
-                    action_target: action.target.clone(),
-                    risk_tier: action.risk_tier,
-                    before_hash: before_anchor.state_hash,
+                self.observe_l2_step(goal, &dec_label, ver_opt.as_ref(), action.risk_tier);
+                let trace = self.build_trace(
+                    ActorTier::Fast,
+                    dec_label,
+                    action.name.clone(),
+                    action.target.clone(),
+                    action.risk_tier,
+                    before_anchor.state_hash,
                     after_hash,
-                    step_latency_ms: u64::try_from(started.elapsed().as_millis())
-                        .unwrap_or(u64::MAX),
-                    token_cost: 0,
+                    started,
                     witness_cycle_id,
-                };
+                    false,
+                );
                 self.write_trace(&trace);
                 StepOutcome {
                     decision,
@@ -456,6 +588,7 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                 match slow_decision {
                     RouteDecision::ExecuteSlow { ref action, .. } => {
                         let mut witness_cycle_id = None;
+                        let mut l2_blocked_macro_distillation = false;
                         let (ver_opt, after_hash, dec_label) = match self.target.execute(action) {
                             Ok(ver) => {
                                 if ver.matched_expected {
@@ -475,7 +608,11 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                                     if let Some((dom, trig, g, steps)) =
                                         self.pending_recovery.take()
                                     {
-                                        if self
+                                        if self.l2.blocks_l1_write() {
+                                            self.l2_blocked_writes =
+                                                self.l2_blocked_writes.saturating_add(1);
+                                            l2_blocked_macro_distillation = true;
+                                        } else if self
                                             .macro_store
                                             .distill_from_witness_with_ttl(
                                                 rec,
@@ -526,22 +663,19 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                                 )
                             }
                         };
-                        let trace = ComputerUseStepTrace {
-                            step_index: self.step_index,
-                            timestamp_utc: Utc::now().to_rfc3339(),
-                            actor_tier: ActorTier::Slow,
-                            regime: self.router.regime(),
-                            decision: dec_label,
-                            action_name: action.name.clone(),
-                            action_target: action.target.clone(),
-                            risk_tier: action.risk_tier,
-                            before_hash: before_anchor.state_hash,
+                        self.observe_l2_step(goal, &dec_label, ver_opt.as_ref(), action.risk_tier);
+                        let trace = self.build_trace(
+                            ActorTier::Slow,
+                            dec_label,
+                            action.name.clone(),
+                            action.target.clone(),
+                            action.risk_tier,
+                            before_anchor.state_hash,
                             after_hash,
-                            step_latency_ms: u64::try_from(started.elapsed().as_millis())
-                                .unwrap_or(u64::MAX),
-                            token_cost: 0,
+                            started,
                             witness_cycle_id,
-                        };
+                            l2_blocked_macro_distillation,
+                        );
                         self.write_trace(&trace);
                         StepOutcome {
                             decision: slow_decision,
@@ -550,22 +684,19 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                         }
                     }
                     RouteDecision::RequireApproval { ref action, .. } => {
-                        let trace = ComputerUseStepTrace {
-                            step_index: self.step_index,
-                            timestamp_utc: Utc::now().to_rfc3339(),
-                            actor_tier: ActorTier::Slow,
-                            regime: self.router.regime(),
-                            decision: "require_approval".to_string(),
-                            action_name: action.name.clone(),
-                            action_target: action.target.clone(),
-                            risk_tier: action.risk_tier,
-                            before_hash: before_anchor.state_hash.clone(),
-                            after_hash: before_anchor.state_hash,
-                            step_latency_ms: u64::try_from(started.elapsed().as_millis())
-                                .unwrap_or(u64::MAX),
-                            token_cost: 0,
-                            witness_cycle_id: None,
-                        };
+                        self.observe_l2_step(goal, "require_approval", None, action.risk_tier);
+                        let trace = self.build_trace(
+                            ActorTier::Slow,
+                            "require_approval".to_string(),
+                            action.name.clone(),
+                            action.target.clone(),
+                            action.risk_tier,
+                            before_anchor.state_hash.clone(),
+                            before_anchor.state_hash,
+                            started,
+                            None,
+                            false,
+                        );
                         self.write_trace(&trace);
                         StepOutcome {
                             decision: slow_decision,
@@ -574,22 +705,19 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                         }
                     }
                     other => {
-                        let trace = ComputerUseStepTrace {
-                            step_index: self.step_index,
-                            timestamp_utc: Utc::now().to_rfc3339(),
-                            actor_tier: ActorTier::Slow,
-                            regime: self.router.regime(),
-                            decision: "halted".to_string(),
-                            action_name: String::new(),
-                            action_target: String::new(),
-                            risk_tier: ActionRiskTier::Read,
-                            before_hash: before_anchor.state_hash.clone(),
-                            after_hash: before_anchor.state_hash,
-                            step_latency_ms: u64::try_from(started.elapsed().as_millis())
-                                .unwrap_or(u64::MAX),
-                            token_cost: 0,
-                            witness_cycle_id: None,
-                        };
+                        self.observe_l2_step(goal, "halted", None, ActionRiskTier::Read);
+                        let trace = self.build_trace(
+                            ActorTier::Slow,
+                            "halted".to_string(),
+                            String::new(),
+                            String::new(),
+                            ActionRiskTier::Read,
+                            before_anchor.state_hash.clone(),
+                            before_anchor.state_hash,
+                            started,
+                            None,
+                            false,
+                        );
                         self.write_trace(&trace);
                         StepOutcome {
                             decision: other,
@@ -613,22 +741,24 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                     "#{} {}({}) -> blocked(require_approval)",
                     self.step_index, action.name, action.target
                 ));
-                let trace = ComputerUseStepTrace {
-                    step_index: self.step_index,
-                    timestamp_utc: Utc::now().to_rfc3339(),
-                    actor_tier: ActorTier::Fast,
-                    regime: self.router.regime(),
-                    decision: "require_approval".to_string(),
-                    action_name: action.name.clone(),
-                    action_target: action.target.clone(),
-                    risk_tier: action.risk_tier,
-                    before_hash: before_anchor.state_hash.clone(),
-                    after_hash: before_anchor.state_hash,
-                    step_latency_ms: u64::try_from(started.elapsed().as_millis())
-                        .unwrap_or(u64::MAX),
-                    token_cost: 0,
-                    witness_cycle_id: None,
-                };
+                self.observe_l2_step(
+                    goal,
+                    "require_approval",
+                    Some(&blocked_ver),
+                    action.risk_tier,
+                );
+                let trace = self.build_trace(
+                    ActorTier::Fast,
+                    "require_approval".to_string(),
+                    action.name.clone(),
+                    action.target.clone(),
+                    action.risk_tier,
+                    before_anchor.state_hash.clone(),
+                    before_anchor.state_hash,
+                    started,
+                    None,
+                    false,
+                );
                 self.write_trace(&trace);
                 StepOutcome {
                     decision,
@@ -637,22 +767,19 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                 }
             }
             RouteDecision::Halted { .. } | RouteDecision::ExecuteSlow { .. } => {
-                let trace = ComputerUseStepTrace {
-                    step_index: self.step_index,
-                    timestamp_utc: Utc::now().to_rfc3339(),
-                    actor_tier: ActorTier::Fast,
-                    regime: self.router.regime(),
-                    decision: "halted".to_string(),
-                    action_name: String::new(),
-                    action_target: String::new(),
-                    risk_tier: ActionRiskTier::Read,
-                    before_hash: before_anchor.state_hash.clone(),
-                    after_hash: before_anchor.state_hash,
-                    step_latency_ms: u64::try_from(started.elapsed().as_millis())
-                        .unwrap_or(u64::MAX),
-                    token_cost: 0,
-                    witness_cycle_id: None,
-                };
+                self.observe_l2_step(goal, "halted", None, ActionRiskTier::Read);
+                let trace = self.build_trace(
+                    ActorTier::Fast,
+                    "halted".to_string(),
+                    String::new(),
+                    String::new(),
+                    ActionRiskTier::Read,
+                    before_anchor.state_hash.clone(),
+                    before_anchor.state_hash,
+                    started,
+                    None,
+                    false,
+                );
                 self.write_trace(&trace);
                 StepOutcome {
                     decision,
