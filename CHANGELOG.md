@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [4.4.0] - 2026-12-18
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v4.4.0.md).
+
+### Added & Improved
+- **Post-Run Akashic Reflection & Human-Gated Lesson Staging (`#477`):**
+  - Added `scripts/reflect-lessons.py` (with unit tests in `scripts/test-reflect-lessons.py`) to distill post-run Akashic failure lessons into `.omega-panel/lessons_staging.json` with one-click Control Panel approval into domain-scoped `.omega-panel/lessons.md` and `<approved_lessons>` injection into `ProviderSlowPlanner`.
+- **3-Slot Independent Model Switches & Provider Presets (`#478`):**
+  - Added independent `enable_local`, `enable_remote_1`, and `enable_remote_2` switches, OpenAI-compatible provider presets, and reflection fallback cascade in `scripts/omega-control-panel.py` and `scripts/control_panel_ui/index.html`.
+- **Core `L2MetaLayer` Write-Mutex Arbitration in `DualBrainRunner` (`#479`):**
+  - Wired `L2MetaLayer` into `DualBrainRunner` (`src/computer_use/runner.rs`) to enforce `L2MetaLayer::blocks_l1_write()` before Alaya macro distillation under sustained friction (`>= 3` consecutive steps), with backward-compatible `ComputerUseStepTrace` fields, Prometheus metrics (`omega_dual_brain_l2_blocked_writes_total`, `omega_dual_brain_l2_defensive_mode`), and the Control Panel **L2 仲裁态** KPI card.
+- **`L1 Shadow` Trial Mode & Automatic Rollback (`#480`):**
+  - Added `L1 Shadow` macro trial mode and automatic rollback in `src/computer_use/{providers,runner}.rs`, wiring macro replay revocations to `L2MetaLayer::pending_l1_rollback` and exposing `omega_dual_brain_l1_macro_rollbacks_total`.
+  - Added `shadow -> active -> rolled_back` lesson lifecycle evaluation (`error_delta > 0.05` + `L2` write-lock gating) in `scripts/reflect-lessons.py`, `examples/live_dual_brain_ollama_demo.rs`, `scripts/omega-control-panel.py`, and `scripts/control_panel_ui/index.html`.
+- **Fixed Sandbox Benchmark Evaluator & `KEEP`/`ROLLBACK` Selection Gate (`#481`):**
+  - Added stdlib-only `scripts/eval-benchmark.py` and `scripts/test-eval-benchmark.py` with 4 reproducible `/sandbox` exam tasks, 0–100 `L0 / L1 / L2` composite scoring, `BASELINE` / `KEEP` / `ROLLBACK` selection-pressure comparison (vetoing safety-gate regressions), and Control Panel integration (`POST /api/eval`, `.omega-panel/eval_history.json`).
+
 ## [4.3.0] - 2026-12-17
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v4.3.0.md).
