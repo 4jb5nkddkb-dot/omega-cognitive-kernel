@@ -504,5 +504,79 @@ class CdpBridgeHelperTests(unittest.TestCase):
                     server.server_close()
                     thread.join(timeout=2)
 
+    def test_three_slot_switches_and_remote2_promotion(self) -> None:
+        html = (REPO_ROOT / "scripts" / "control_panel_ui" / "index.html").read_text(encoding="utf-8")
+        for needle in (
+            'id="enable_local"',
+            'id="enable_remote_1"',
+            'id="enable_remote_2"',
+            'id="remote_1_provider"',
+            'id="remote_2_provider"',
+            'id="reflect_source"',
+        ):
+            self.assertIn(needle, html)
+        # Ensure secrets are never listed in PREF_TEXT_IDS for localStorage persistence
+        pref_slice = html.split("const PREF_TEXT_IDS = [", 1)[1].split("];", 1)[0]
+        self.assertNotIn("secret", pref_slice.lower())
+
+        base_payload = {
+            "goal": "open example.com",
+            "allow_domains": "example.com",
+            "ollama_model": "qwen2.5:1.5b",
+            "slow_model": "moonshotai/kimi-k3.1-pro",
+            "slow_base_url": "https://integrate.api.nvidia.com/v1",
+            "slow_api_key_env": "NVIDIA_API_KEY",
+            "backup_slow_model": "kimi-k3",
+            "backup_slow_base_url": "https://api.moonshot.cn/v1",
+            "backup_slow_api_key_env": "KIMI_API_KEY",
+            "slow_hedge_secs": 5,
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            with (
+                mock.patch.object(panel, "PANEL_DIR", pdir),
+                mock.patch.object(panel, "SHOTS_DIR", pdir / "shots"),
+                mock.patch.object(panel, "AUDIT_LOG", pdir / "audit.jsonl"),
+                mock.patch.object(panel, "MACRO_FILE", pdir / "macros.json"),
+                mock.patch.object(panel, "REPORT_FILE", pdir / "replay.html"),
+                mock.patch.object(panel, "KILL_SWITCH_FILE", pdir / "KILL_SWITCH"),
+                mock.patch.object(panel, "LESSONS_FILE", pdir / "lessons.md"),
+                mock.patch.object(panel, "_resolve_demo_runner", return_value=(["/fake/demo"], "prebuilt-release")),
+            ):
+                # Local only (1)
+                argv1, _, _ = panel._build_launch_spec(
+                    {**base_payload, "enable_local": True, "enable_remote_1": False, "enable_remote_2": False}
+                )
+                self.assertIn("--ollama-model", argv1)
+                self.assertNotIn("--slow-model", argv1)
+                self.assertNotIn("--backup-slow-model", argv1)
+
+                # Remote 2 only (3) -> promoted to --slow-model
+                argv3, _, _ = panel._build_launch_spec(
+                    {**base_payload, "enable_local": False, "enable_remote_1": False, "enable_remote_2": True}
+                )
+                self.assertNotIn("--ollama-model", argv3)
+                self.assertNotIn("--backup-slow-model", argv3)
+                idx = argv3.index("--slow-model")
+                self.assertEqual(argv3[idx + 1], "kimi-k3")
+                url_idx = argv3.index("--slow-base-url")
+                self.assertEqual(argv3[url_idx + 1], "https://api.moonshot.cn/v1")
+
+                # Dual remote (2+3)
+                argv23, _, _ = panel._build_launch_spec(
+                    {**base_payload, "enable_local": False, "enable_remote_1": True, "enable_remote_2": True}
+                )
+                self.assertNotIn("--ollama-model", argv23)
+                self.assertIn("--slow-model", argv23)
+                self.assertIn("--backup-slow-model", argv23)
+
+                # Reflection candidate ordering
+                meta_auto = panel._build_run_meta(
+                    {**base_payload, "enable_local": True, "enable_remote_1": False, "enable_remote_2": True, "reflect_source": "auto"},
+                    {},
+                )
+                labels = [c["label"] for c in meta_auto["reflect_candidates"]]
+                self.assertEqual(labels, ["remote_2:kimi-k3", "local:qwen2.5:1.5b"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

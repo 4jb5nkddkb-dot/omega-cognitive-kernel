@@ -51,6 +51,12 @@ pre{background:#0d1117;border:1px solid var(--border);border-radius:6px;padding:
 .banner.warn{border-left-color:var(--yellow);}
 .banner.err-b{border-left-color:var(--red);}
 a{color:var(--blue);text-decoration:none;}
+select{width:100%;padding:7px 9px;border-radius:6px;border:1px solid var(--border);background:#0d1117;color:var(--text);font-size:13px;}
+.slot{border:1px solid var(--border);border-radius:8px;padding:10px;margin:8px 0;background:#0d1117;transition:opacity .15s;}
+.slot.disabled{opacity:0.46;}
+.slot-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;}
+.slot-hdr label{display:inline-flex;align-items:center;gap:6px;margin:0;color:var(--text);font-weight:700;font-size:13px;cursor:pointer;}
+.slot-tag{font-size:11px;color:var(--muted);}
 </style>
 </head>
 <body>
@@ -69,43 +75,80 @@ a{color:var(--blue);text-decoration:none;}
       <form autocomplete="off" onsubmit="return false;">
       <div class="presets">
         <button type="button" class="btn-sm" onclick="applyPreset('sandbox')">练兵场: 搜单+回复</button>
-        <button type="button" class="btn-sm" onclick="applyPreset('lite')">低配轻量 (无Ollama+无头)</button>
-        <button type="button" class="btn-sm" onclick="applyPreset('trio')">一键三脑 (千问+NVIDIA+Kimi)</button>
-        <button type="button" class="btn-sm" onclick="applyPreset('nvidia')">主慢脑: NVIDIA NIM</button>
-        <button type="button" class="btn-sm" onclick="applyPreset('kimi_cn')">备慢脑: Kimi 国内</button>
-        <button type="button" class="btn-sm" onclick="applyPreset('kimi_ai')">备慢脑: Kimi 国际</button>
+        <button type="button" class="btn-sm" onclick="applyPreset('local_only')">仅本地 (1)</button>
+        <button type="button" class="btn-sm" onclick="applyPreset('local_r1')">本地+远程1 (1+2)</button>
+        <button type="button" class="btn-sm" onclick="applyPreset('lite')">双远程轻量 (2+3)</button>
+        <button type="button" class="btn-sm" onclick="applyPreset('trio')">三脑满血 (1+2+3)</button>
       </div>
 
-      <label>快脑 Ollama 模型 (--ollama-model，留空走离线演练)</label>
-      <input id="ollama_model" type="text" value="qwen2.5:1.5b" placeholder="qwen2.5:1.5b">
-
-      <label>主慢脑模型 (--slow-model)</label>
-      <input id="slow_model" type="text" value="moonshotai/kimi-k3.1-pro" placeholder="如 moonshotai/kimi-k3.1-pro">
-      <label>主慢脑 Base URL (--slow-base-url，留空连本地 Ollama)</label>
-      <input id="slow_base_url" type="text" value="https://integrate.api.nvidia.com/v1" placeholder="https://integrate.api.nvidia.com/v1">
-      <div class="row2">
-        <div>
-          <label>主慢脑 Key 环境变量名</label>
-          <input id="slow_api_key_env" type="text" value="NVIDIA_API_KEY">
+      <div class="slot" id="slot-local">
+        <div class="slot-hdr">
+          <label><input id="enable_local" type="checkbox" checked onchange="syncSlotUI()"> 1. 本地模型 (Ollama 快脑)</label>
+          <span class="slot-tag">关闭不删配置</span>
         </div>
-        <div>
-          <label>或临时填入 Key (不落盘)</label>
-          <input id="slow_api_key_secret" name="omega_slow_secret" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off" data-lpignore="true" data-1p-ignore="true" placeholder="可选，覆盖环境变量">
+        <label>Ollama 模型名 (--ollama-model)</label>
+        <input id="ollama_model" type="text" value="qwen2.5:1.5b" placeholder="qwen2.5:1.5b" onchange="saveLocalPrefs()">
+      </div>
+
+      <div class="slot" id="slot-remote-1">
+        <div class="slot-hdr">
+          <label><input id="enable_remote_1" type="checkbox" checked onchange="syncSlotUI()"> 2. 远程 Provider 1 (主慢脑)</label>
+          <span class="slot-tag">OpenAI 兼容</span>
+        </div>
+        <label>Provider 预设 / 自定义</label>
+        <select id="remote_1_provider" onchange="applyProviderPreset(1, this.value)">
+          <option value="nvidia">NVIDIA NIM</option>
+          <option value="kimi_cn">Moonshot Kimi (国内)</option>
+          <option value="kimi_ai">Moonshot Kimi (国际)</option>
+          <option value="deepseek">DeepSeek</option>
+          <option value="openai">OpenAI</option>
+          <option value="openrouter">OpenRouter</option>
+          <option value="custom">自定义 OpenAI 兼容 (自填 Base + Key)</option>
+        </select>
+        <label>模型名 (--slow-model)</label>
+        <input id="slow_model" type="text" value="moonshotai/kimi-k3.1-pro" placeholder="如 moonshotai/kimi-k3.1-pro" onchange="saveLocalPrefs()">
+        <label>Base URL (--slow-base-url)</label>
+        <input id="slow_base_url" type="text" value="https://integrate.api.nvidia.com/v1" placeholder="https://api.example.com/v1" onchange="saveLocalPrefs()">
+        <div class="row2">
+          <div>
+            <label>Key 环境变量名</label>
+            <input id="slow_api_key_env" type="text" value="NVIDIA_API_KEY" onchange="saveLocalPrefs()">
+          </div>
+          <div>
+            <label>或临时填入 Key (不落盘)</label>
+            <input id="slow_api_key_secret" name="omega_slow_secret" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off" data-lpignore="true" data-1p-ignore="true" placeholder="可选，覆盖环境变量">
+          </div>
         </div>
       </div>
 
-      <label>备用慢脑模型 (--backup-slow-model，留空关闭主备)</label>
-      <input id="backup_slow_model" type="text" value="kimi-k3" placeholder="如 kimi-k3">
-      <label>备用慢脑 Base URL (--backup-slow-base-url)</label>
-      <input id="backup_slow_base_url" type="text" value="https://api.moonshot.cn/v1" placeholder="https://api.moonshot.cn/v1">
-      <div class="row2">
-        <div>
-          <label>备慢脑 Key 环境变量名</label>
-          <input id="backup_slow_api_key_env" type="text" value="KIMI_API_KEY">
+      <div class="slot" id="slot-remote-2">
+        <div class="slot-hdr">
+          <label><input id="enable_remote_2" type="checkbox" checked onchange="syncSlotUI()"> 3. 远程 Provider 2 (备慢脑/竞速)</label>
+          <span class="slot-tag">单开时自动升主</span>
         </div>
-        <div>
-          <label>或临时填入 Key (不落盘)</label>
-          <input id="backup_slow_api_key_secret" name="omega_backup_slow_secret" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off" data-lpignore="true" data-1p-ignore="true" placeholder="可选，覆盖环境变量">
+        <label>Provider 预设 / 自定义</label>
+        <select id="remote_2_provider" onchange="applyProviderPreset(2, this.value)">
+          <option value="kimi_cn">Moonshot Kimi (国内)</option>
+          <option value="kimi_ai">Moonshot Kimi (国际)</option>
+          <option value="nvidia">NVIDIA NIM</option>
+          <option value="deepseek">DeepSeek</option>
+          <option value="openai">OpenAI</option>
+          <option value="openrouter">OpenRouter</option>
+          <option value="custom">自定义 OpenAI 兼容 (自填 Base + Key)</option>
+        </select>
+        <label>模型名 (--backup-slow-model)</label>
+        <input id="backup_slow_model" type="text" value="kimi-k3" placeholder="如 kimi-k3" onchange="saveLocalPrefs()">
+        <label>Base URL (--backup-slow-base-url)</label>
+        <input id="backup_slow_base_url" type="text" value="https://api.moonshot.cn/v1" placeholder="https://api.example.com/v1" onchange="saveLocalPrefs()">
+        <div class="row2">
+          <div>
+            <label>Key 环境变量名</label>
+            <input id="backup_slow_api_key_env" type="text" value="KIMI_API_KEY" onchange="saveLocalPrefs()">
+          </div>
+          <div>
+            <label>或临时填入 Key (不落盘)</label>
+            <input id="backup_slow_api_key_secret" name="omega_backup_slow_secret" type="password" autocomplete="new-password" spellcheck="false" autocapitalize="off" autocorrect="off" data-lpignore="true" data-1p-ignore="true" placeholder="可选，覆盖环境变量">
+          </div>
         </div>
       </div>
       <div class="env-hint" id="env-status"></div>
@@ -137,8 +180,15 @@ a{color:var(--blue);text-decoration:none;}
         <label><input id="live_cdp" type="checkbox" checked> Live CDP 真实浏览器</label>
         <label><input id="headless" type="checkbox"> 无头模式 (Headless)</label>
         <label><input id="verbose" type="checkbox" checked> 详细日志 (-v)</label>
-        <label><input id="auto_reflect" type="checkbox" checked> 任务结束自动复盘（写入待审区）</label>
+        <label><input id="auto_reflect" type="checkbox" checked onchange="saveLocalPrefs()"> 任务结束自动复盘（写入待审区）</label>
       </div>
+      <label>复盘调用路由</label>
+      <select id="reflect_source" onchange="saveLocalPrefs()">
+        <option value="auto">自动级联：已启用的 远程1 → 远程2 → 本地 → 规则兜底</option>
+        <option value="remote_1">仅用远程 Provider 1</option>
+        <option value="remote_2">仅用远程 Provider 2</option>
+        <option value="local">仅用本地 Ollama</option>
+      </select>
 
       <div class="actions">
         <button type="button" class="btn-primary" id="btn-start" onclick="startRun()">启动运行</button>
@@ -226,6 +276,86 @@ a{color:var(--blue);text-decoration:none;}
 let lastShots = [];
 let selectedShot = '';
 
+const PROVIDER_PRESETS = {
+  nvidia: { model: 'moonshotai/kimi-k3.1-pro', base_url: 'https://integrate.api.nvidia.com/v1', key_env: 'NVIDIA_API_KEY' },
+  kimi_cn: { model: 'kimi-k3', base_url: 'https://api.moonshot.cn/v1', key_env: 'KIMI_API_KEY' },
+  kimi_ai: { model: 'kimi-k3', base_url: 'https://api.moonshot.ai/v1', key_env: 'KIMI_API_KEY' },
+  deepseek: { model: 'deepseek-chat', base_url: 'https://api.deepseek.com/v1', key_env: 'DEEPSEEK_API_KEY' },
+  openai: { model: 'gpt-4o-mini', base_url: 'https://api.openai.com/v1', key_env: 'OPENAI_API_KEY' },
+  openrouter: { model: 'openai/gpt-4o-mini', base_url: 'https://openrouter.ai/api/v1', key_env: 'OPENROUTER_API_KEY' }
+};
+
+function applyProviderPreset(slot, providerKey) {
+  const preset = PROVIDER_PRESETS[providerKey];
+  if (!preset) {
+    saveLocalPrefs();
+    return;
+  }
+  if (slot === 1) {
+    document.getElementById('slow_model').value = preset.model;
+    document.getElementById('slow_base_url').value = preset.base_url;
+    document.getElementById('slow_api_key_env').value = preset.key_env;
+  } else if (slot === 2) {
+    document.getElementById('backup_slow_model').value = preset.model;
+    document.getElementById('backup_slow_base_url').value = preset.base_url;
+    document.getElementById('backup_slow_api_key_env').value = preset.key_env;
+  }
+  saveLocalPrefs();
+}
+
+function syncSlotUI() {
+  const map = [
+    ['enable_local', 'slot-local'],
+    ['enable_remote_1', 'slot-remote-1'],
+    ['enable_remote_2', 'slot-remote-2']
+  ];
+  for (const [chkId, boxId] of map) {
+    const chk = document.getElementById(chkId);
+    const box = document.getElementById(boxId);
+    if (chk && box) box.classList.toggle('disabled', !chk.checked);
+  }
+  saveLocalPrefs();
+}
+
+// Persist ONLY non-secret preferences in localStorage (never API key secrets).
+const PREF_TEXT_IDS = [
+  'ollama_model', 'remote_1_provider', 'slow_model', 'slow_base_url', 'slow_api_key_env',
+  'remote_2_provider', 'backup_slow_model', 'backup_slow_base_url', 'backup_slow_api_key_env',
+  'reflect_source'
+];
+const PREF_CHECK_IDS = ['enable_local', 'enable_remote_1', 'enable_remote_2', 'auto_reflect'];
+
+function saveLocalPrefs() {
+  try {
+    const data = {};
+    for (const id of PREF_TEXT_IDS) {
+      const el = document.getElementById(id);
+      if (el) data[id] = el.value;
+    }
+    for (const id of PREF_CHECK_IDS) {
+      const el = document.getElementById(id);
+      if (el) data[id] = el.checked;
+    }
+    localStorage.setItem('omega_panel_config_v1', JSON.stringify(data));
+  } catch (_) {}
+}
+
+function loadLocalPrefs() {
+  try {
+    const raw = localStorage.getItem('omega_panel_config_v1');
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    for (const id of PREF_TEXT_IDS) {
+      const el = document.getElementById(id);
+      if (el && typeof data[id] === 'string') el.value = data[id];
+    }
+    for (const id of PREF_CHECK_IDS) {
+      const el = document.getElementById(id);
+      if (el && typeof data[id] === 'boolean') el.checked = data[id];
+    }
+  } catch (_) {}
+}
+
 function applyPreset(name) {
   if (name === 'sandbox') {
     const base = window.location.origin || 'http://127.0.0.1:8787';
@@ -236,39 +366,28 @@ function applyPreset(name) {
     document.getElementById('live_cdp').checked = true;
     return;
   }
-  if (name === 'lite') {
-    document.getElementById('ollama_model').value = '';
-    document.getElementById('slow_model').value = 'moonshotai/kimi-k3.1-pro';
-    document.getElementById('slow_base_url').value = 'https://integrate.api.nvidia.com/v1';
-    document.getElementById('slow_api_key_env').value = 'NVIDIA_API_KEY';
-    document.getElementById('backup_slow_model').value = 'kimi-k3';
-    document.getElementById('backup_slow_base_url').value = 'https://api.moonshot.cn/v1';
-    document.getElementById('backup_slow_api_key_env').value = 'KIMI_API_KEY';
+  if (name === 'local_only') {
+    document.getElementById('enable_local').checked = true;
+    document.getElementById('enable_remote_1').checked = false;
+    document.getElementById('enable_remote_2').checked = false;
+  } else if (name === 'local_r1') {
+    document.getElementById('enable_local').checked = true;
+    document.getElementById('enable_remote_1').checked = true;
+    document.getElementById('enable_remote_2').checked = false;
+  } else if (name === 'lite') {
+    document.getElementById('enable_local').checked = false;
+    document.getElementById('enable_remote_1').checked = true;
+    document.getElementById('enable_remote_2').checked = true;
     document.getElementById('slow_hedge_secs').value = '5';
     document.getElementById('live_cdp').checked = true;
     document.getElementById('headless').checked = true;
   } else if (name === 'trio') {
-    document.getElementById('ollama_model').value = 'qwen2.5:1.5b';
-    document.getElementById('slow_model').value = 'moonshotai/kimi-k3.1-pro';
-    document.getElementById('slow_base_url').value = 'https://integrate.api.nvidia.com/v1';
-    document.getElementById('slow_api_key_env').value = 'NVIDIA_API_KEY';
-    document.getElementById('backup_slow_model').value = 'kimi-k3';
-    document.getElementById('backup_slow_base_url').value = 'https://api.moonshot.cn/v1';
-    document.getElementById('backup_slow_api_key_env').value = 'KIMI_API_KEY';
+    document.getElementById('enable_local').checked = true;
+    document.getElementById('enable_remote_1').checked = true;
+    document.getElementById('enable_remote_2').checked = true;
     document.getElementById('slow_hedge_secs').value = '5';
-  } else if (name === 'nvidia') {
-    document.getElementById('slow_model').value = 'moonshotai/kimi-k3.1-pro';
-    document.getElementById('slow_base_url').value = 'https://integrate.api.nvidia.com/v1';
-    document.getElementById('slow_api_key_env').value = 'NVIDIA_API_KEY';
-  } else if (name === 'kimi_cn') {
-    document.getElementById('backup_slow_model').value = 'kimi-k3';
-    document.getElementById('backup_slow_base_url').value = 'https://api.moonshot.cn/v1';
-    document.getElementById('backup_slow_api_key_env').value = 'KIMI_API_KEY';
-  } else if (name === 'kimi_ai') {
-    document.getElementById('backup_slow_model').value = 'kimi-k3';
-    document.getElementById('backup_slow_base_url').value = 'https://api.moonshot.ai/v1';
-    document.getElementById('backup_slow_api_key_env').value = 'KIMI_API_KEY';
   }
+  syncSlotUI();
 }
 
 async function apiPost(path, body) {
@@ -287,6 +406,10 @@ async function startRun() {
   errEl.textContent = '';
   try {
     await apiPost('/api/start', {
+      enable_local: document.getElementById('enable_local').checked,
+      enable_remote_1: document.getElementById('enable_remote_1').checked,
+      enable_remote_2: document.getElementById('enable_remote_2').checked,
+      reflect_source: document.getElementById('reflect_source').value,
       ollama_model: document.getElementById('ollama_model').value,
       slow_model: document.getElementById('slow_model').value,
       slow_base_url: document.getElementById('slow_base_url').value,
@@ -587,6 +710,14 @@ async function refresh() {
             row.appendChild(btns);
             wrap.appendChild(row);
           });
+          if (entry.fallback_note) {
+            const fn = document.createElement('div');
+            fn.className = 'sub';
+            fn.style.marginTop = '5px';
+            fn.style.color = '#d29922';
+            fn.textContent = '降级说明: ' + entry.fallback_note;
+            wrap.appendChild(fn);
+          }
           stagingBox.appendChild(wrap);
         }
       }
@@ -658,7 +789,21 @@ async function reflectNow() {
   try {
     const res = await apiPost('/api/reflect', {
       domain: (document.getElementById('allow_domains').value || 'global').split(',')[0].trim(),
-      goal: document.getElementById('goal').value || ''
+      allow_domains: document.getElementById('allow_domains').value || 'global',
+      goal: document.getElementById('goal').value || '',
+      enable_local: document.getElementById('enable_local').checked,
+      enable_remote_1: document.getElementById('enable_remote_1').checked,
+      enable_remote_2: document.getElementById('enable_remote_2').checked,
+      reflect_source: document.getElementById('reflect_source').value,
+      ollama_model: document.getElementById('ollama_model').value,
+      slow_model: document.getElementById('slow_model').value,
+      slow_base_url: document.getElementById('slow_base_url').value,
+      slow_api_key_env: document.getElementById('slow_api_key_env').value,
+      slow_api_key_secret: document.getElementById('slow_api_key_secret').value,
+      backup_slow_model: document.getElementById('backup_slow_model').value,
+      backup_slow_base_url: document.getElementById('backup_slow_base_url').value,
+      backup_slow_api_key_env: document.getElementById('backup_slow_api_key_env').value,
+      backup_slow_api_key_secret: document.getElementById('backup_slow_api_key_secret').value
     });
     if (errEl) {
       if (res.staged) {
@@ -795,6 +940,8 @@ async function refreshHealth() {
 }
 
 window.addEventListener('pageshow', enforceSecretMasking);
+loadLocalPrefs();
+syncSlotUI();
 enforceSecretMasking();
 refreshHealth();
 refresh();
