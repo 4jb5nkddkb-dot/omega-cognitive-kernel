@@ -13,6 +13,7 @@ file-backed Kill Switch.
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import importlib.util
 import json
 import os
@@ -40,6 +41,7 @@ KILL_SWITCH_FILE = PANEL_DIR / "KILL_SWITCH"
 LESSONS_FILE = PANEL_DIR / "lessons.md"
 LESSONS_STAGING_FILE = PANEL_DIR / "lessons_staging.json"
 L1_HEALTH_FILE = PANEL_DIR / "l1_lesson_health.json"
+EVAL_HISTORY_FILE = PANEL_DIR / "eval_history.json"
 
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 DOMAIN_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
@@ -55,6 +57,7 @@ class PanelState:
         self.last_started_at: float | None = None
         self.last_command_preview: str = ""
         self.last_run_meta: dict | None = None
+        self.eval_running: bool = False
 
     def append_log(self, line: str) -> None:
         with self.lock:
@@ -380,6 +383,44 @@ def _build_run_meta(payload: dict, env: dict[str, str]) -> dict:
     }
 
 
+def _load_eval_module():
+    script_path = REPO_ROOT / "scripts" / "eval-benchmark.py"
+    spec = importlib.util.spec_from_file_location("omega_eval_benchmark", script_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"unable to load eval benchmark script at {script_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _run_eval_suite_background(payload: dict, base_url: str) -> None:
+    try:
+        eval_mod = _load_eval_module()
+        suite = eval_mod.build_default_sandbox_suite(base_url)
+        label = str(payload.get("label") or "").strip() or dt.datetime.now(dt.timezone.utc).strftime("eval-%H%M%S")
+        STATE.append_log(f"[eval] Starting fixed sandbox exam suite ({len(suite)} tasks, label={label})...")
+        task_results = eval_mod.run_suite_with_panel_builder(
+            suite,
+            build_launch_spec,
+            payload,
+            repo_root=REPO_ROOT,
+            log_cb=STATE.append_log,
+        )
+        report = eval_mod.summarize_suite_results(task_results, label=label)
+        saved = eval_mod.record_eval_run(EVAL_HISTORY_FILE, report)
+        sel = saved.get("selection") or {}
+        STATE.append_log(
+            f"[eval] Completed: score={saved.get('avg_score')}/100, "
+            f"pass={saved.get('passed_tasks')}/{saved.get('total_tasks')}, "
+            f"verdict={sel.get('verdict')} ({sel.get('reason')})"
+        )
+    except Exception as exc:  # noqa: BLE001
+        STATE.append_log(f"[eval] Benchmark error: {exc}")
+    finally:
+        with STATE.lock:
+            STATE.eval_running = False
+
+
 def _load_reflect_module():
     script_path = REPO_ROOT / "scripts" / "reflect-lessons.py"
     spec = importlib.util.spec_from_file_location("omega_reflect_lessons", script_path)
@@ -631,6 +672,8 @@ def _collect_state() -> dict:
         "lessons_approved": _load_reflect_module().parse_lessons_md(LESSONS_FILE),
         "lessons_staging": _load_reflect_module().load_staging(LESSONS_STAGING_FILE),
         "l1_health": _load_reflect_module().load_l1_health(L1_HEALTH_FILE),
+        "eval_running": STATE.eval_running,
+        "eval_history": _load_eval_module().load_eval_history(EVAL_HISTORY_FILE),
         "screenshots": shots,
         "logs": logs,
     }
@@ -872,6 +915,24 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 STATE.last_command_preview = preview
             threading.Thread(target=_stream_process, args=(proc,), daemon=True).start()
             self._send_json(HTTPStatus.OK, {"ok": True})
+            return
+
+        if path == "/api/eval":
+            with STATE.lock:
+                busy = STATE.is_running() or STATE.eval_running
+                if not busy:
+                    STATE.eval_running = True
+            if busy:
+                self._send_json(HTTPStatus.CONFLICT, {"error": "another run or benchmark is already in progress"})
+                return
+            host = self.headers.get("Host") or f"127.0.0.1:{self.server.server_port}"
+            base_url = f"http://{host}"
+            threading.Thread(
+                target=_run_eval_suite_background,
+                args=(dict(payload), base_url),
+                daemon=True,
+            ).start()
+            self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "started": True})
             return
 
         if path == "/api/reflect":
