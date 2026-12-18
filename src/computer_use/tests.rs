@@ -1076,3 +1076,63 @@ fn consecutive_require_approval_escalates_fast_actor_to_slow_planner() {
         "consecutive require_approval blocks must escalate from Shan to NotShan and invoke SlowPlanner"
     );
 }
+
+#[test]
+fn provider_slow_planner_injects_approved_lessons_into_prompt() {
+    use std::sync::{Arc, Mutex};
+
+    struct CaptureProvider {
+        seen_prompt: Arc<Mutex<String>>,
+    }
+
+    impl ModelProvider for CaptureProvider {
+        fn provider_name(&self) -> &str {
+            "capture-test"
+        }
+
+        fn complete(
+            &self,
+            request: &ModelRequest,
+        ) -> crate::error::Result<crate::runtime::ModelResponse> {
+            let prompt = request
+                .messages
+                .first()
+                .map(|m| m.content.clone())
+                .unwrap_or_default();
+            *self.seen_prompt.lock().expect("lock") = prompt;
+            Ok(crate::runtime::ModelResponse {
+                content: Some(
+                    r#"{"name":"click","target":"summary:Assets","risk_tier":"click_safe","calibration_note":"expand assets first","verified":true}"#
+                        .to_string(),
+                ),
+                tool_calls: Vec::new(),
+                tokens_used: 42,
+            })
+        }
+    }
+
+    let seen = Arc::new(Mutex::new(String::new()));
+    let mut planner = ProviderSlowPlanner::new(
+        CaptureProvider {
+            seen_prompt: Arc::clone(&seen),
+        },
+        Some("test-slow".to_string()),
+    )
+    .with_lessons(vec![
+        "[github.com] GitHub Release 页面需先展开 Assets 才能看到文件".to_string(),
+        "   ".to_string(),
+    ]);
+
+    assert_eq!(planner.lessons().len(), 1);
+    let anchor = ScreenAnchor {
+        domain: "github.com".to_string(),
+        state_hash: "abc123".to_string(),
+        summary: "v4.3.0 release page".to_string(),
+    };
+    let plan = planner.plan_recovery(&anchor, "verify Assets", "not_shan", &[]);
+    assert!(plan.verified);
+    assert_eq!(plan.action.name, "click");
+    let captured = seen.lock().expect("lock").clone();
+    assert!(captured.contains("<approved_lessons>"));
+    assert!(captured.contains("GitHub Release 页面需先展开 Assets 才能看到文件"));
+}

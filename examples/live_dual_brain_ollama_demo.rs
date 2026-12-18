@@ -589,6 +589,54 @@ fn build_fast_actor(
     Ok(LoggingFastActor { inner, verbose })
 }
 
+fn load_domain_lessons(path: &Path, allow_domains: &[String], max_lessons: usize) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let normalized_domains: Vec<String> = allow_domains
+        .iter()
+        .map(|d| d.trim().to_ascii_lowercase())
+        .filter(|d| !d.is_empty())
+        .collect();
+    let mut matched = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("- ") else {
+            continue;
+        };
+        let rest = rest.trim();
+        if let Some(after_open) = rest.strip_prefix('[') {
+            if let Some(close_idx) = after_open.find(']') {
+                let tag = after_open[..close_idx].trim().to_ascii_lowercase();
+                let body = after_open[close_idx + 1..].trim();
+                if body.is_empty() {
+                    continue;
+                }
+                let domain_matches = tag == "global"
+                    || tag == "*"
+                    || normalized_domains.is_empty()
+                    || normalized_domains.iter().any(|d| {
+                        d == &tag
+                            || d.ends_with(&format!(".{tag}"))
+                            || tag.ends_with(&format!(".{d}"))
+                    });
+                if domain_matches {
+                    matched.push(format!("[{tag}] {body}"));
+                }
+                continue;
+            }
+        }
+        if !rest.is_empty() {
+            matched.push(rest.to_string());
+        }
+    }
+    if matched.len() > max_lessons {
+        matched.split_off(matched.len() - max_lessons)
+    } else {
+        matched
+    }
+}
+
 #[cfg(feature = "ureq")]
 fn build_single_slow_provider(
     role_label: &str,
@@ -596,6 +644,7 @@ fn build_single_slow_provider(
     base_url: Option<&str>,
     api_key_env: Option<&str>,
     timeout_secs: u64,
+    lessons: &[String],
 ) -> Result<ProviderSlowPlanner<OpenAiCompatibleProvider>, String> {
     let provider = if let Some(url) = base_url {
         let api_key = match api_key_env {
@@ -630,7 +679,7 @@ fn build_single_slow_provider(
         );
         cfg.build_provider(timeout_secs)?
     };
-    Ok(ProviderSlowPlanner::new(provider, Some(model.to_string())))
+    Ok(ProviderSlowPlanner::new(provider, Some(model.to_string())).with_lessons(lessons.to_vec()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -644,6 +693,7 @@ fn build_slow_planner(
     hedge_secs: Option<u64>,
     verbose: bool,
     timeout_secs: u64,
+    lessons: &[String],
 ) -> Result<LoggingSlowPlanner, String> {
     if backup_model.is_some() && slow_model.is_none() {
         return Err("--backup-slow-model requires --slow-model to be set".to_string());
@@ -663,6 +713,7 @@ fn build_slow_planner(
             slow_base_url,
             slow_api_key_env,
             timeout_secs,
+            lessons,
         )?;
         let inner = if let Some(b_model) = backup_model {
             let backup = build_single_slow_provider(
@@ -671,6 +722,7 @@ fn build_slow_planner(
                 backup_base_url,
                 backup_api_key_env,
                 timeout_secs,
+                lessons,
             )?;
             let mut failover = FallbackSlowPlanner::new(primary, backup);
             if let Some(secs) = hedge_secs {
@@ -981,6 +1033,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         timeout_secs,
         default_url,
     )?;
+    let lessons_file = parse_optional_string(&args, "--lessons-file")?.map(PathBuf::from);
+    let effective_domains = if custom_domains.is_empty() {
+        vec!["example.com".to_string()]
+    } else {
+        custom_domains.clone()
+    };
+    let approved_lessons = match lessons_file.as_deref() {
+        Some(path) => load_domain_lessons(path, &effective_domains, 5),
+        None => Vec::new(),
+    };
+    if !approved_lessons.is_empty() {
+        println!(
+            "[lessons] Loaded {} approved lesson(s) for domains {:?}:",
+            approved_lessons.len(),
+            effective_domains
+        );
+        for item in &approved_lessons {
+            println!("  - {item}");
+        }
+    }
     let slow_planner = build_slow_planner(
         slow_model.as_deref(),
         slow_base_url.as_deref(),
@@ -991,6 +1063,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         slow_hedge_secs,
         verbose,
         timeout_secs,
+        &approved_lessons,
     )?;
 
     let (macro_path, cleanup_macro_file) = match macro_file_arg {
