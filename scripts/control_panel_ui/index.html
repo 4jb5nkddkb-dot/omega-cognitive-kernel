@@ -137,6 +137,7 @@ a{color:var(--blue);text-decoration:none;}
         <label><input id="live_cdp" type="checkbox" checked> Live CDP 真实浏览器</label>
         <label><input id="headless" type="checkbox"> 无头模式 (Headless)</label>
         <label><input id="verbose" type="checkbox" checked> 详细日志 (-v)</label>
+        <label><input id="auto_reflect" type="checkbox" checked> 任务结束自动复盘（写入待审区）</label>
       </div>
 
       <div class="actions">
@@ -198,6 +199,20 @@ a{color:var(--blue);text-decoration:none;}
         <button type="button" class="btn-sm" onclick="clearMacros()">清空/撤销全部宏</button>
       </h2>
       <div id="macros-list" class="sub">暂无沉淀宏。</div>
+    </div>
+
+    <div class="card">
+      <h2>
+        <span>复盘记忆与经验库 (lessons.md)</span>
+        <span>
+          <button type="button" class="btn-sm btn-primary" id="btn-reflect-now" onclick="reflectNow()">手动复盘最近任务</button>
+          <button type="button" class="btn-sm" id="btn-download-lessons" onclick="downloadLessons()">下载 lessons.md</button>
+        </span>
+      </h2>
+      <div class="sub" style="margin-bottom:8px;">待审区（点击「合入正式库」后才会在下次慢脑规划按域名注入提示词）：</div>
+      <div id="lessons-staging-list" class="sub" style="margin-bottom:12px;">暂无待审复盘经验。</div>
+      <div class="sub" style="margin-bottom:8px;">已批准正式经验库：</div>
+      <div id="lessons-approved-list" class="sub">暂无已批准经验。</div>
     </div>
 
     <div class="card">
@@ -289,7 +304,8 @@ async function startRun() {
       hold_secs: document.getElementById('hold_secs').value,
       live_cdp: document.getElementById('live_cdp').checked,
       headless: document.getElementById('headless').checked,
-      verbose: document.getElementById('verbose').checked
+      verbose: document.getElementById('verbose').checked,
+      auto_reflect: document.getElementById('auto_reflect').checked
     });
     refresh();
   } catch (e) {
@@ -507,6 +523,107 @@ async function refresh() {
       }
     }
 
+    const stagingBox = document.getElementById('lessons-staging-list');
+    if (stagingBox) {
+      stagingBox.textContent = '';
+      const staged = st.lessons_staging || [];
+      if (!staged.length) {
+        stagingBox.textContent = '暂无待审复盘经验。';
+      } else {
+        for (const entry of staged.slice().reverse()) {
+          const wrap = document.createElement('div');
+          wrap.className = 'step';
+          const hdr = document.createElement('div');
+          hdr.style.display = 'flex';
+          hdr.style.justifyContent = 'space-between';
+          hdr.style.alignItems = 'center';
+          hdr.style.gap = '6px';
+          const left = document.createElement('div');
+          left.appendChild(makeBadge(entry.domain || 'global', 'b-blue'));
+          left.appendChild(makeBadge(entry.trigger_reason || 'manual', 'b-yellow'));
+          left.appendChild(makeBadge(entry.model || 'reflection', ''));
+          const right = document.createElement('div');
+          const allOk = document.createElement('button');
+          allOk.type = 'button';
+          allOk.className = 'btn-sm btn-primary';
+          allOk.textContent = '全部合入';
+          allOk.onclick = () => approveLesson(entry.id, null);
+          const allDrop = document.createElement('button');
+          allDrop.type = 'button';
+          allDrop.className = 'btn-sm';
+          allDrop.textContent = '全部丢弃';
+          allDrop.onclick = () => discardLesson(entry.id, null);
+          right.appendChild(allOk);
+          right.appendChild(allDrop);
+          hdr.appendChild(left);
+          hdr.appendChild(right);
+          wrap.appendChild(hdr);
+
+          const lessons = entry.lessons || [];
+          lessons.forEach((txt, idx) => {
+            const row = document.createElement('div');
+            row.style.marginTop = '6px';
+            row.style.display = 'flex';
+            row.style.justifyContent = 'space-between';
+            row.style.alignItems = 'center';
+            row.style.gap = '8px';
+            const span = document.createElement('span');
+            span.textContent = (idx + 1) + '. ' + txt;
+            const btns = document.createElement('span');
+            btns.style.flexShrink = '0';
+            const bOk = document.createElement('button');
+            bOk.type = 'button';
+            bOk.className = 'btn-sm btn-primary';
+            bOk.textContent = '合入正式库';
+            bOk.onclick = () => approveLesson(entry.id, idx);
+            const bDrop = document.createElement('button');
+            bDrop.type = 'button';
+            bDrop.className = 'btn-sm';
+            bDrop.textContent = '丢弃';
+            bDrop.onclick = () => discardLesson(entry.id, idx);
+            btns.appendChild(bOk);
+            btns.appendChild(bDrop);
+            row.appendChild(span);
+            row.appendChild(btns);
+            wrap.appendChild(row);
+          });
+          stagingBox.appendChild(wrap);
+        }
+      }
+    }
+
+    const approvedBox = document.getElementById('lessons-approved-list');
+    if (approvedBox) {
+      approvedBox.textContent = '';
+      const approved = st.lessons_approved || [];
+      if (!approved.length) {
+        approvedBox.textContent = '暂无已批准经验。';
+      } else {
+        for (const item of approved.slice().reverse()) {
+          const row = document.createElement('div');
+          row.className = 'step';
+          row.style.display = 'flex';
+          row.style.justifyContent = 'space-between';
+          row.style.alignItems = 'center';
+          row.style.gap = '8px';
+          const left = document.createElement('div');
+          left.appendChild(makeBadge(item.domain || 'global', 'b-green'));
+          if (item.date) left.appendChild(makeBadge(item.date, ''));
+          const txt = document.createElement('span');
+          txt.textContent = ' ' + (item.text || '');
+          left.appendChild(txt);
+          const bDel = document.createElement('button');
+          bDel.type = 'button';
+          bDel.className = 'btn-sm';
+          bDel.textContent = '删除';
+          bDel.onclick = () => deleteLesson(item.index);
+          row.appendChild(left);
+          row.appendChild(bDel);
+          approvedBox.appendChild(row);
+        }
+      }
+    }
+
     const shots = st.screenshots || [];
     if (shots.join('|') !== lastShots.join('|')) {
       lastShots = shots;
@@ -532,6 +649,77 @@ async function refresh() {
     }
   } catch (e) {
     // ignore transient poll error
+  }
+}
+
+async function reflectNow() {
+  const errEl = document.getElementById('form-err');
+  if (errEl) errEl.textContent = '';
+  try {
+    const res = await apiPost('/api/reflect', {
+      domain: (document.getElementById('allow_domains').value || 'global').split(',')[0].trim(),
+      goal: document.getElementById('goal').value || ''
+    });
+    if (errEl) {
+      if (res.staged) {
+        errEl.style.color = '#3fb950';
+        errEl.textContent = '已生成 ' + ((res.entry && res.entry.lessons) ? res.entry.lessons.length : 0) + ' 条复盘经验，请到待审区确认。';
+      } else {
+        errEl.style.color = '#d29922';
+        errEl.textContent = '未新增待审经验：' + (res.reason || '无新内容');
+      }
+      setTimeout(() => { errEl.style.color = ''; }, 4000);
+    }
+    refresh();
+  } catch (e) {
+    if (errEl) errEl.textContent = '复盘失败: ' + e.message;
+  }
+}
+
+async function approveLesson(id, lessonIndex) {
+  const body = { id };
+  if (lessonIndex !== null && lessonIndex !== undefined) body.lesson_index = lessonIndex;
+  await apiPost('/api/lessons/approve', body);
+  refresh();
+}
+
+async function discardLesson(id, lessonIndex) {
+  const body = { id };
+  if (lessonIndex !== null && lessonIndex !== undefined) body.lesson_index = lessonIndex;
+  await apiPost('/api/lessons/discard', body);
+  refresh();
+}
+
+async function deleteLesson(index) {
+  await apiPost('/api/lessons/delete', { index });
+  refresh();
+}
+
+async function downloadLessons() {
+  const errEl = document.getElementById('form-err');
+  if (errEl) errEl.textContent = '';
+  try {
+    const res = await fetch('/api/lessons-file');
+    if (!res.ok) {
+      let msg = '下载失败 (' + res.status + ')';
+      try {
+        const d = await res.json();
+        if (d && d.error) msg = d.error;
+      } catch (_) {}
+      if (errEl) errEl.textContent = msg;
+      return;
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'omega-lessons.md';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  } catch (e) {
+    if (errEl) errEl.textContent = '下载异常: ' + e.message;
   }
 }
 

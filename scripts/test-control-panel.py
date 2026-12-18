@@ -432,5 +432,77 @@ class CdpBridgeHelperTests(unittest.TestCase):
                     ],
                 )
 
+    def test_lessons_staging_approve_and_download_http_endpoints(self) -> None:
+        html = (REPO_ROOT / "scripts" / "control_panel_ui" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("btn-reflect-now", html)
+        self.assertIn("lessons-staging-list", html)
+        self.assertIn("lessons-approved-list", html)
+        self.assertIn("auto_reflect", html)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp)
+            audit_path = pdir / "audit.jsonl"
+            lessons_md = pdir / "lessons.md"
+            staging_json = pdir / "lessons_staging.json"
+            audit_path.write_text(
+                json.dumps(
+                    {
+                        "step": 1,
+                        "goal": "open releases and expand Assets",
+                        "actor_tier": "Fast",
+                        "regime": "NotShan",
+                        "decision": "require_approval",
+                        "action_name": "click",
+                        "action_target": "a:Sign in(/login)",
+                        "state_changed": False,
+                        "matched_expected": False,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with (
+                mock.patch.object(panel, "PANEL_DIR", pdir),
+                mock.patch.object(panel, "AUDIT_LOG", audit_path),
+                mock.patch.object(panel, "LESSONS_FILE", lessons_md),
+                mock.patch.object(panel, "LESSONS_STAGING_FILE", staging_json),
+            ):
+                server = panel.ThreadingHTTPServer(("127.0.0.1", 0), panel.ControlPanelHandler)
+                port = server.server_address[1]
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    req = Request(
+                        f"http://127.0.0.1:{port}/api/reflect",
+                        data=json.dumps({"domain": "github.com", "goal": "open releases"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urlopen(req, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        body = json.loads(resp.read().decode("utf-8"))
+                        self.assertTrue(body["staged"])
+                        entry_id = body["entry"]["id"]
+
+                    req_appr = Request(
+                        f"http://127.0.0.1:{port}/api/lessons/approve",
+                        data=json.dumps({"id": entry_id}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urlopen(req_appr, timeout=5) as resp2:
+                        self.assertEqual(resp2.status, 200)
+                        appr_body = json.loads(resp2.read().decode("utf-8"))
+                        self.assertGreaterEqual(appr_body["approved"], 1)
+
+                    with urlopen(f"http://127.0.0.1:{port}/api/lessons-file", timeout=5) as resp3:
+                        self.assertEqual(resp3.status, 200)
+                        md_text = resp3.read().decode("utf-8")
+                        self.assertIn("[github.com]", md_text)
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=2)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
