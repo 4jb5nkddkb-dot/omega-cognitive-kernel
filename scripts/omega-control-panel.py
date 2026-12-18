@@ -182,16 +182,50 @@ def _build_launch_spec(payload: dict) -> tuple[list[str], dict[str, str], str]:
     timeout_secs = _validate_bounded_int(payload.get("timeout_secs"), "timeout_secs", 1, 600, 120)
     hold_secs = _validate_bounded_int(payload.get("hold_secs"), "hold_secs", 0, 300, 10)
 
-    fast_model = _reject_corrupted_input(str(payload.get("ollama_model", "")).strip(), "ollama_model")
-    slow_model = _reject_corrupted_input(str(payload.get("slow_model", "")).strip(), "slow_model")
-    slow_base_url = _reject_corrupted_input(str(payload.get("slow_base_url", "")).strip(), "slow_base_url")
-    slow_key_env = str(payload.get("slow_api_key_env", "")).strip()
-    slow_key_secret = str(payload.get("slow_api_key_secret", "")).strip()
+    enable_local = bool(payload.get("enable_local", True))
+    enable_remote_1 = bool(payload.get("enable_remote_1", True))
+    enable_remote_2 = bool(payload.get("enable_remote_2", True))
 
-    backup_model = _reject_corrupted_input(str(payload.get("backup_slow_model", "")).strip(), "backup_slow_model")
-    backup_base_url = _reject_corrupted_input(str(payload.get("backup_slow_base_url", "")).strip(), "backup_slow_base_url")
-    backup_key_env = str(payload.get("backup_slow_api_key_env", "")).strip()
-    backup_key_secret = str(payload.get("backup_slow_api_key_secret", "")).strip()
+    fast_model = (
+        _reject_corrupted_input(str(payload.get("ollama_model", "")).strip(), "ollama_model")
+        if enable_local
+        else ""
+    )
+    slow_model = (
+        _reject_corrupted_input(str(payload.get("slow_model", "")).strip(), "slow_model")
+        if enable_remote_1
+        else ""
+    )
+    slow_base_url = (
+        _reject_corrupted_input(str(payload.get("slow_base_url", "")).strip(), "slow_base_url")
+        if enable_remote_1
+        else ""
+    )
+    slow_key_env = str(payload.get("slow_api_key_env", "")).strip() if enable_remote_1 else ""
+    slow_key_secret = str(payload.get("slow_api_key_secret", "")).strip() if enable_remote_1 else ""
+
+    backup_model = (
+        _reject_corrupted_input(str(payload.get("backup_slow_model", "")).strip(), "backup_slow_model")
+        if enable_remote_2
+        else ""
+    )
+    backup_base_url = (
+        _reject_corrupted_input(str(payload.get("backup_slow_base_url", "")).strip(), "backup_slow_base_url")
+        if enable_remote_2
+        else ""
+    )
+    backup_key_env = str(payload.get("backup_slow_api_key_env", "")).strip() if enable_remote_2 else ""
+    backup_key_secret = str(payload.get("backup_slow_api_key_secret", "")).strip() if enable_remote_2 else ""
+
+    # If Remote 1 is toggled off while Remote 2 is toggled on, promote Remote 2 to primary slow slot.
+    if not enable_remote_1 and enable_remote_2 and backup_model:
+        slow_model, slow_base_url, slow_key_env, slow_key_secret = (
+            backup_model,
+            backup_base_url,
+            backup_key_env,
+            backup_key_secret,
+        )
+        backup_model, backup_base_url, backup_key_env, backup_key_secret = "", "", "", ""
 
     hedge_raw = payload.get("slow_hedge_secs")
     hedge_secs: int | None = None
@@ -266,38 +300,82 @@ def _build_launch_spec(payload: dict) -> tuple[list[str], dict[str, str], str]:
     return argv, env, preview
 
 
+def _resolve_slot_key(secret: str, key_env: str, env: dict[str, str], fallback_env: str) -> str:
+    if secret.strip():
+        return secret.strip()
+    if key_env.strip():
+        return env.get(key_env.strip(), "").strip()
+    return env.get(fallback_env, "").strip()
+
+
 def _build_run_meta(payload: dict, env: dict[str, str]) -> dict:
     raw_domains = str(payload.get("allow_domains", "example.com")).strip()
     domains = [d.strip() for d in raw_domains.split(",") if d.strip()] or ["example.com"]
     goal = str(payload.get("goal", "")).strip() or "open example.com"
     auto_reflect = bool(payload.get("auto_reflect", True))
+    reflect_source = str(payload.get("reflect_source", "auto")).strip().lower() or "auto"
+    if reflect_source not in ("auto", "remote_1", "remote_2", "local"):
+        reflect_source = "auto"
+
+    enable_local = bool(payload.get("enable_local", True))
+    enable_remote_1 = bool(payload.get("enable_remote_1", True))
+    enable_remote_2 = bool(payload.get("enable_remote_2", True))
+
+    fast_model = str(payload.get("ollama_model", "")).strip()
     slow_model = str(payload.get("slow_model", "")).strip()
     slow_base_url = str(payload.get("slow_base_url", "")).strip()
     slow_key_env = str(payload.get("slow_api_key_env", "")).strip()
-    fast_model = str(payload.get("ollama_model", "")).strip()
+    slow_key_secret = str(payload.get("slow_api_key_secret", "")).strip()
 
-    reflect_base_url = ""
-    reflect_model = ""
-    reflect_api_key = ""
+    backup_model = str(payload.get("backup_slow_model", "")).strip()
+    backup_base_url = str(payload.get("backup_slow_base_url", "")).strip()
+    backup_key_env = str(payload.get("backup_slow_api_key_env", "")).strip()
+    backup_key_secret = str(payload.get("backup_slow_api_key_secret", "")).strip()
+
+    slot_map: dict[str, dict] = {}
     if slow_model:
-        reflect_model = slow_model
-        reflect_base_url = slow_base_url or "http://127.0.0.1:11434/v1"
-        if slow_key_env:
-            reflect_api_key = env.get(slow_key_env, "")
-        elif "OMEGA_PRIMARY_SLOW_KEY" in env:
-            reflect_api_key = env.get("OMEGA_PRIMARY_SLOW_KEY", "")
-    elif fast_model:
-        reflect_model = fast_model
-        reflect_base_url = "http://127.0.0.1:11434/v1"
+        slot_map["remote_1"] = {
+            "label": f"remote_1:{slow_model}",
+            "base_url": slow_base_url or "http://127.0.0.1:11434/v1",
+            "model": slow_model,
+            "api_key": _resolve_slot_key(slow_key_secret, slow_key_env, env, "OMEGA_PRIMARY_SLOW_KEY"),
+            "enabled": enable_remote_1,
+        }
+    if backup_model:
+        slot_map["remote_2"] = {
+            "label": f"remote_2:{backup_model}",
+            "base_url": backup_base_url or "http://127.0.0.1:11434/v1",
+            "model": backup_model,
+            "api_key": _resolve_slot_key(backup_key_secret, backup_key_env, env, "OMEGA_BACKUP_SLOW_KEY"),
+            "enabled": enable_remote_2,
+        }
+    if fast_model:
+        slot_map["local"] = {
+            "label": f"local:{fast_model}",
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": fast_model,
+            "api_key": "",
+            "enabled": enable_local,
+        }
+
+    candidates: list[dict] = []
+    if reflect_source == "auto":
+        for key in ("remote_1", "remote_2", "local"):
+            item = slot_map.get(key)
+            if item and item["enabled"]:
+                candidates.append(item)
+    else:
+        chosen = slot_map.get(reflect_source)
+        if chosen:
+            candidates.append(chosen)
 
     return {
         "goal": goal,
         "domain": domains[0],
         "domains": domains,
         "auto_reflect": auto_reflect,
-        "reflect_base_url": reflect_base_url,
-        "reflect_model": reflect_model,
-        "reflect_api_key": reflect_api_key,
+        "reflect_source": reflect_source,
+        "reflect_candidates": candidates,
     }
 
 
@@ -333,9 +411,7 @@ def _run_post_reflection(
         exit_code=exit_code,
         stop_outcome=stop_outcome,
         force=force,
-        base_url=str(meta.get("reflect_base_url") or "") or None,
-        model=str(meta.get("reflect_model") or "") or None,
-        api_key=str(meta.get("reflect_api_key") or "") or None,
+        llm_candidates=list(meta.get("reflect_candidates") or []),
         allow_heuristic_fallback=True,
     )
 
@@ -432,7 +508,9 @@ def _collect_health() -> dict:
         "env_detected": {
             "NVIDIA_API_KEY": bool(os.environ.get("NVIDIA_API_KEY", "").strip()),
             "KIMI_API_KEY": bool(os.environ.get("KIMI_API_KEY", "").strip()),
+            "DEEPSEEK_API_KEY": bool(os.environ.get("DEEPSEEK_API_KEY", "").strip()),
             "OPENAI_API_KEY": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
+            "OPENROUTER_API_KEY": bool(os.environ.get("OPENROUTER_API_KEY", "").strip()),
         },
     }
 
@@ -521,7 +599,9 @@ def _collect_state() -> dict:
         "env_detected": {
             "NVIDIA_API_KEY": bool(os.environ.get("NVIDIA_API_KEY", "").strip()),
             "KIMI_API_KEY": bool(os.environ.get("KIMI_API_KEY", "").strip()),
+            "DEEPSEEK_API_KEY": bool(os.environ.get("DEEPSEEK_API_KEY", "").strip()),
             "OPENAI_API_KEY": bool(os.environ.get("OPENAI_API_KEY", "").strip()),
+            "OPENROUTER_API_KEY": bool(os.environ.get("OPENROUTER_API_KEY", "").strip()),
         },
         "has_replay": REPORT_FILE.exists(),
         "records": records,
@@ -778,6 +858,19 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             with STATE.lock:
                 meta = dict(STATE.last_run_meta or {})
                 exit_code = STATE.last_exit_code
+            if any(
+                k in payload
+                for k in (
+                    "ollama_model",
+                    "slow_model",
+                    "backup_slow_model",
+                    "reflect_source",
+                    "enable_local",
+                    "enable_remote_1",
+                    "enable_remote_2",
+                )
+            ):
+                meta = _build_run_meta(payload, os.environ.copy())
             if payload.get("domain"):
                 meta["domain"] = str(payload["domain"])
             if payload.get("goal"):

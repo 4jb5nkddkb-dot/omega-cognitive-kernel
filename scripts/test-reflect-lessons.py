@@ -152,5 +152,51 @@ class ReflectLessonsTests(unittest.TestCase):
             self.assertEqual(MOD.parse_lessons_md(lessons_md), [])
 
 
+    def test_reflection_candidate_cascade_falls_through_on_error(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            audit = tdir / "audit.jsonl"
+            staging = tdir / "lessons_staging.json"
+            lessons_md = tdir / "lessons.md"
+            audit.write_text(
+                json.dumps(
+                    {
+                        "step": 1,
+                        "goal": "open github releases",
+                        "actor_tier": "Fast",
+                        "regime": "NotShan",
+                        "decision": "require_approval",
+                        "action_name": "click",
+                        "action_target": "a:Sign in",
+                        "state_changed": False,
+                        "matched_expected": False,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            def fake_call(goal, domain, outcome, recs, *, base_url, model, api_key=None, timeout_secs=45):
+                if model == "primary-down":
+                    raise OSError("timed out")
+                return ["先进入 Releases 页面再展开 Assets 列表"]
+
+            with mock.patch.object(MOD, "call_reflection_llm", side_effect=fake_call):
+                res = MOD.reflect_and_stage(
+                    audit,
+                    staging,
+                    lessons_md,
+                    domain="github.com",
+                    llm_candidates=[
+                        {"label": "remote_1:primary-down", "base_url": "https://a.test/v1", "model": "primary-down"},
+                        {"label": "remote_2:kimi-k3", "base_url": "https://b.test/v1", "model": "kimi-k3"},
+                    ],
+                )
+            self.assertTrue(res["staged"])
+            self.assertEqual(res["entry"]["model"], "remote_2:kimi-k3")
+            self.assertIsNone(res["entry"]["fallback_note"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

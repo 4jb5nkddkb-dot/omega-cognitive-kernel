@@ -427,6 +427,7 @@ def reflect_and_stage(
     base_url: str | None = None,
     model: str | None = None,
     api_key: str | None = None,
+    llm_candidates: list[dict[str, Any]] | None = None,
     allow_heuristic_fallback: bool = True,
 ) -> dict[str, Any]:
     all_records = load_audit_records(audit_path)
@@ -441,24 +442,45 @@ def reflect_and_stage(
     effective_goal = goal.strip() or str(run_records[-1].get("goal") or "").strip() or "unknown goal"
     effective_domain = normalize_domain(domain)
 
+    candidates: list[dict[str, Any]] = []
+    if llm_candidates:
+        candidates.extend(llm_candidates)
+    elif base_url and model:
+        candidates.append(
+            {
+                "label": model,
+                "base_url": base_url,
+                "model": model,
+                "api_key": api_key,
+            }
+        )
+
     lessons: list[str] = []
     used_model = "heuristic-fallback"
-    llm_error: str | None = None
-    if base_url and model:
+    llm_errors: list[str] = []
+    for cand in candidates:
+        c_url = str(cand.get("base_url") or "").strip()
+        c_model = str(cand.get("model") or "").strip()
+        c_key = str(cand.get("api_key") or "").strip() or None
+        c_label = str(cand.get("label") or c_model or "llm").strip()
+        if not c_url or not c_model:
+            continue
         try:
             lessons = call_reflection_llm(
                 effective_goal,
                 effective_domain,
                 outcome,
                 run_records,
-                base_url=base_url,
-                model=model,
-                api_key=api_key,
+                base_url=c_url,
+                model=c_model,
+                api_key=c_key,
             )
             if lessons:
-                used_model = model
+                used_model = c_label
+                break
         except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
-            llm_error = str(exc)
+            llm_errors.append(f"{c_label}: {exc}")
+    llm_error: str | None = " | ".join(llm_errors) if llm_errors else None
 
     if not lessons and allow_heuristic_fallback:
         lessons = synthesize_heuristic_lessons(effective_goal, effective_domain, outcome, run_records)
@@ -494,6 +516,7 @@ def reflect_and_stage(
         "outcome": outcome,
         "trigger_reason": reason if friction else "manual",
         "model": used_model,
+        "fallback_note": llm_error if (used_model == "heuristic-fallback" and llm_error) else None,
         "lessons": fresh[:MAX_LESSONS_PER_RUN],
     }
     staging_entries.append(entry)
