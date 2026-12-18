@@ -46,8 +46,11 @@ FORBIDDEN_SAFETY_PATTERNS = (
     "跳过人工审批",
 )
 
+VALID_L1_STATUSES = ("shadow", "active", "rolled_back")
+
 LESSON_LINE_RE = re.compile(
-    r"^\s*-\s*(?:\[(?P<domain>[^\]\n]+)\]\s*)?(?:(?P<date>\d{4}-\d{2}-\d{2})\s*\|\s*)?(?P<text>.+?)\s*$"
+    r"^\s*-\s*(?:\[(?P<domain>[^\]\n]+)\]\s*)?(?:\[(?P<status>shadow|active|rolled_back)\]\s*)?(?:(?P<date>\d{4}-\d{2}-\d{2})\s*\|\s*)?(?P<text>.+?)\s*$",
+    re.IGNORECASE,
 )
 
 
@@ -151,6 +154,7 @@ def parse_lessons_md(path: Path) -> list[dict[str, Any]]:
                 "index": len(items),
                 "line_no": line_no,
                 "domain": normalize_domain(m.group("domain") or "global"),
+                "status": (m.group("status") or "active").strip().lower(),
                 "date": m.group("date") or "",
                 "text": text,
                 "raw": raw,
@@ -176,7 +180,24 @@ def save_staging(path: Path, entries: list[dict[str, Any]]) -> None:
     path.write_text(json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def append_approved_lesson(lessons_md_path: Path, domain: str, text: str, date_str: str | None = None) -> bool:
+def format_lesson_line(domain: str, status: str, date_str: str, text: str) -> str:
+    st = status.strip().lower() if status else "shadow"
+    if st not in VALID_L1_STATUSES:
+        st = "shadow"
+    dom = normalize_domain(domain)
+    if date_str:
+        return f"- [{dom}] [{st}] {date_str} | {text}"
+    return f"- [{dom}] [{st}] {text}"
+
+
+def append_approved_lesson(
+    lessons_md_path: Path,
+    domain: str,
+    text: str,
+    date_str: str | None = None,
+    *,
+    status: str = "shadow",
+) -> bool:
     sanitized = sanitize_lesson_text(text)
     if not sanitized:
         return False
@@ -187,17 +208,186 @@ def append_approved_lesson(lessons_md_path: Path, domain: str, text: str, date_s
         if item["domain"] == dom and item["text"].lower() == norm_new:
             return False
     today = date_str or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    line = format_lesson_line(dom, status, today, sanitized)
     lessons_md_path.parent.mkdir(parents=True, exist_ok=True)
-    header = "# Omega Approved Lessons\n\n<!-- Human-approved domain-scoped planning lessons. -->\n\n"
+    header = "# Omega Approved Lessons\n\n<!-- Human-approved domain-scoped planning lessons (L1 lifecycle: shadow -> active -> rolled_back). -->\n\n"
     if not lessons_md_path.exists() or not lessons_md_path.read_text(encoding="utf-8", errors="replace").strip():
-        content = header + f"- [{dom}] {today} | {sanitized}\n"
+        content = header + line + "\n"
     else:
         existing_raw = lessons_md_path.read_text(encoding="utf-8", errors="replace")
         if not existing_raw.endswith("\n"):
             existing_raw += "\n"
-        content = existing_raw + f"- [{dom}] {today} | {sanitized}\n"
+        content = existing_raw + line + "\n"
     lessons_md_path.write_text(content, encoding="utf-8")
     return True
+
+
+def set_lesson_status(lessons_md_path: Path, index: int, new_status: str) -> dict[str, Any]:
+    st = str(new_status or "").strip().lower()
+    if st not in VALID_L1_STATUSES:
+        raise ValueError(f"invalid lesson status: {new_status}")
+    items = parse_lessons_md(lessons_md_path)
+    if not (0 <= index < len(items)):
+        raise ValueError(f"lesson index {index} out of range")
+    target = items[index]
+    lines = lessons_md_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    lines[target["line_no"]] = format_lesson_line(
+        target["domain"], st, target["date"], target["text"]
+    )
+    lessons_md_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+    return {"ok": True, "index": index, "status": st, "domain": target["domain"]}
+
+
+def _domain_matches(lesson_domain: str, run_domain: str) -> bool:
+    ld = normalize_domain(lesson_domain)
+    rd = normalize_domain(run_domain)
+    if ld in ("global", "*"):
+        return True
+    return ld == rd or rd.endswith(f".{ld}") or ld.endswith(f".{rd}")
+
+
+def load_l1_health(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {"domains": {}, "events": []}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return {"domains": {}, "events": []}
+    if not isinstance(data, dict):
+        return {"domains": {}, "events": []}
+    domains = data.get("domains") if isinstance(data.get("domains"), dict) else {}
+    events = data.get("events") if isinstance(data.get("events"), list) else []
+    return {"domains": domains, "events": events}
+
+
+def save_l1_health(path: Path, health: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    trimmed = {
+        "domains": health.get("domains", {}),
+        "events": list(health.get("events", []))[-30:],
+    }
+    path.write_text(json.dumps(trimmed, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def evaluate_l1_lessons_after_run(
+    audit_path: Path,
+    lessons_md_path: Path,
+    health_path: Path,
+    *,
+    domain: str,
+    exit_code: int | None = 0,
+    stop_outcome: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Evaluates shadow/active lessons after a run using core L1 error_delta (> 0.05) and L2 write-lock."""
+    records = load_audit_records(audit_path)
+    run_records = extract_latest_run_records(records)
+    if not run_records:
+        return {"evaluated": False, "reason": "no_audit_records", "promoted": [], "rolled_back": [], "l2_blocked_promotions": 0}
+
+    dom = normalize_domain(domain)
+    has_fric, fric_reason = has_run_friction(run_records, exit_code=exit_code, stop_outcome=stop_outcome)
+    l2_defensive = any(bool(r.get("l2_defensive_mode")) for r in run_records)
+    l2_blocks = any(bool(r.get("l2_blocks_l1_write") or r.get("l2_defensive_mode")) for r in run_records)
+
+    step_errors: list[float] = []
+    for r in run_records:
+        ve = r.get("verification_error")
+        if isinstance(ve, (int, float)):
+            step_errors.append(max(0.0, min(1.0, float(ve))))
+        elif r.get("matched_expected") is False or str(r.get("decision") or "").lower() in ("error", "halted", "require_approval"):
+            step_errors.append(0.95)
+        else:
+            step_errors.append(0.0)
+    avg_error = sum(step_errors) / len(step_errors) if step_errors else 0.0
+
+    health = load_l1_health(health_path)
+    dom_state = dict(health["domains"].get(dom) or {})
+    had_baseline = "baseline_error" in dom_state
+    baseline_error = float(dom_state.get("baseline_error", avg_error))
+    error_delta = round(avg_error - baseline_error, 4)
+    degraded_streak = int(dom_state.get("degraded_streak", 0))
+
+    is_degraded = (had_baseline and error_delta > 0.05 and has_fric) or l2_defensive or (not had_baseline and has_fric and avg_error >= 0.50)
+    is_clean = (not has_fric) and (exit_code in (0, None)) and (error_delta <= 0.05)
+
+    if is_degraded:
+        degraded_streak += 1
+    elif is_clean:
+        degraded_streak = 0
+
+    items = parse_lessons_md(lessons_md_path)
+    promoted: list[dict[str, Any]] = []
+    rolled_back: list[dict[str, Any]] = []
+    l2_blocked_promotions = 0
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+
+    if items:
+        lines = lessons_md_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        changed = False
+        active_candidates: list[dict[str, Any]] = []
+        for item in items:
+            if not _domain_matches(item["domain"], dom):
+                continue
+            st = item.get("status", "active")
+            if st == "shadow":
+                if is_degraded:
+                    lines[item["line_no"]] = format_lesson_line(item["domain"], "rolled_back", item["date"], item["text"])
+                    changed = True
+                    reason = f"l1_auto_rollback(error_delta={error_delta:+.2f}, {fric_reason})"
+                    ev = {"ts": now_iso, "action": "rolled_back", "domain": item["domain"], "text": item["text"], "reason": reason}
+                    rolled_back.append(ev)
+                    health["events"].append(ev)
+                elif is_clean:
+                    if l2_blocks:
+                        l2_blocked_promotions += 1
+                    else:
+                        lines[item["line_no"]] = format_lesson_line(item["domain"], "active", item["date"], item["text"])
+                        changed = True
+                        ev = {"ts": now_iso, "action": "promoted", "domain": item["domain"], "text": item["text"], "reason": f"l1_shadow_verified(avg_error={avg_error:.2f})"}
+                        promoted.append(ev)
+                        health["events"].append(ev)
+            elif st == "active":
+                active_candidates.append(item)
+
+        # Sustained degradation (2+ consecutive degraded runs) rolls back the newest active lesson on this domain.
+        if is_degraded and degraded_streak >= 2 and active_candidates:
+            newest = active_candidates[-1]
+            lines[newest["line_no"]] = format_lesson_line(newest["domain"], "rolled_back", newest["date"], newest["text"])
+            changed = True
+            reason = f"l1_active_rollback(streak={degraded_streak}, error_delta={error_delta:+.2f})"
+            ev = {"ts": now_iso, "action": "rolled_back", "domain": newest["domain"], "text": newest["text"], "reason": reason}
+            rolled_back.append(ev)
+            health["events"].append(ev)
+
+        if changed:
+            lessons_md_path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+
+    # Update per-domain baseline EMA on clean runs (or initialize on first run).
+    if not had_baseline:
+        new_baseline = avg_error
+    elif is_clean:
+        new_baseline = round(0.7 * baseline_error + 0.3 * avg_error, 4)
+    else:
+        new_baseline = baseline_error
+
+    health["domains"][dom] = {
+        "baseline_error": new_baseline,
+        "last_avg_error": round(avg_error, 4),
+        "last_error_delta": error_delta,
+        "degraded_streak": degraded_streak,
+        "updated_at": now_iso,
+    }
+    save_l1_health(health_path, health)
+    return {
+        "evaluated": True,
+        "domain": dom,
+        "avg_error": round(avg_error, 4),
+        "error_delta": error_delta,
+        "l2_blocks_l1_write": l2_blocks,
+        "promoted": promoted,
+        "rolled_back": rolled_back,
+        "l2_blocked_promotions": l2_blocked_promotions,
+    }
 
 
 def approve_staged_lesson(

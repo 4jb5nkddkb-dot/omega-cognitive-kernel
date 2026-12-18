@@ -1259,3 +1259,101 @@ fn l2_sustained_friction_engages_write_lock_and_defensive_mode() {
     assert!(o4.trace.l2_blocks_l1_write);
     assert!(runner.l2().defensive_mode);
 }
+
+#[test]
+fn l1_shadow_mode_records_macro_candidate_without_committing() {
+    let mut dom = StructuredDomTarget::new("app.local", "/form");
+    dom.add_clickable("#submit", "/done");
+    dom.set_blocking_modal("#close-modal");
+
+    let router = DualBrainRouter::new(DualBrainConfig {
+        fast_confidence_threshold: 0.75,
+        require_state_change_for_mutating: true,
+        attribution: AttributionTrackerConfig {
+            enter_not_shan_streak: 2,
+            recover_shan_streak: 2,
+            ..AttributionTrackerConfig::default()
+        },
+    });
+
+    let mut runner = DualBrainRunner::new(
+        router,
+        NaiveFastActor {
+            target: "#submit".to_string(),
+            risk: ActionRiskTier::ClickSafe,
+        },
+        ModalSlowPlanner,
+        dom,
+        FileKillSwitch::default(),
+        None,
+    )
+    .expect("runner")
+    .with_l1_shadow_mode(true);
+
+    assert!(runner.l1_shadow_mode());
+    runner.step("submit form");
+    runner.step("submit form");
+    runner.step("submit form");
+    let o4 = runner.step("submit form");
+    assert_eq!(o4.trace.regime, HealthRegime::ShanAgain);
+    assert!(o4.trace.witness_cycle_id.is_some());
+    assert!(o4.trace.l1_shadow_macro_candidate);
+    assert!(!o4.trace.l2_blocked_macro_distillation);
+    assert_eq!(runner.macro_store().active_len(), 0);
+}
+
+#[test]
+fn l1_macro_revocation_signals_l2_pending_l1_rollback_and_metrics() {
+    let mut dom = StructuredDomTarget::new("app.local", "/form");
+    dom.add_clickable("#submit", "/done");
+    dom.set_blocking_modal("#close-modal");
+    let trigger_hash = dom.snapshot_anchor().state_hash;
+
+    let mut store = AlayaMacroStore::new();
+    let receipt = crate::l0::WitnessReceipt {
+        cycle_id: 1,
+        anchor_hash: "done".to_string(),
+        wall_hits: vec!["post_action_state_mismatch".to_string()],
+        attributions: vec![],
+        calibration_note: "stale modal selector".to_string(),
+        phase: HealthRegime::ShanAgain,
+    };
+    store
+        .distill_from_witness(
+            &receipt,
+            "app.local",
+            &trigger_hash,
+            "submit form",
+            vec![ComputerAction {
+                name: "click".to_string(),
+                target: "#outdated-selector".to_string(),
+                risk_tier: ActionRiskTier::ClickSafe,
+                expected_state_hash: None,
+                approval_token: None,
+            }],
+        )
+        .expect("seed macro");
+
+    let mut runner = DualBrainRunner::new(
+        DualBrainRouter::default(),
+        NaiveFastActor {
+            target: "#submit".to_string(),
+            risk: ActionRiskTier::ClickSafe,
+        },
+        ModalSlowPlanner,
+        dom,
+        FileKillSwitch::default(),
+        None,
+    )
+    .expect("runner")
+    .with_macro_store(store);
+
+    let out = runner.step("submit form");
+    assert!(out.trace.l1_macro_rolled_back);
+    assert_eq!(runner.l1_macro_rollbacks(), 1);
+    assert_eq!(runner.macro_store().active_len(), 0);
+    // L2MetaLayer observed pending_l1_rollback during observe_l2_step and incremented consecutive_l1_rollbacks!
+    assert_eq!(runner.l2().consecutive_l1_rollbacks, 1);
+    let prom = runner.to_prometheus_text(0, 0);
+    assert!(prom.contains("omega_dual_brain_l1_macro_rollbacks_total 1"));
+}

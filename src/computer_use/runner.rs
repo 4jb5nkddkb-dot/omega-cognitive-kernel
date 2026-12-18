@@ -45,6 +45,8 @@ pub struct DualBrainRunner<F, S, T> {
     l2_last_error: f64,
     l2_consecutive_friction: u32,
     l2_blocked_writes: u64,
+    l1_shadow_mode: bool,
+    l1_macro_rollbacks: u64,
 }
 
 impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T> {
@@ -89,6 +91,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
             l2_last_error: 0.0,
             l2_consecutive_friction: 0,
             l2_blocked_writes: 0,
+            l1_shadow_mode: false,
+            l1_macro_rollbacks: 0,
         })
     }
 
@@ -131,6 +135,22 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
     /// Returns total Alaya macro crystallizations blocked by `L2MetaLayer::blocks_l1_write()`.
     pub fn l2_blocked_writes(&self) -> u64 {
         self.l2_blocked_writes
+    }
+
+    /// Enables or disables `L1` shadow mode (observes macro candidates without committing them).
+    pub fn with_l1_shadow_mode(mut self, enabled: bool) -> Self {
+        self.l1_shadow_mode = enabled;
+        self
+    }
+
+    /// Returns whether `L1` shadow mode is enabled on this runner.
+    pub fn l1_shadow_mode(&self) -> bool {
+        self.l1_shadow_mode
+    }
+
+    /// Returns total Alaya macro auto-rollbacks triggered by replay mismatch or execution error.
+    pub fn l1_macro_rollbacks(&self) -> u64 {
+        self.l1_macro_rollbacks
     }
 
     fn observe_l2_step(
@@ -206,6 +226,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
         started: Instant,
         witness_cycle_id: Option<u32>,
         l2_blocked_macro_distillation: bool,
+        l1_shadow_macro_candidate: bool,
+        l1_macro_rolled_back: bool,
     ) -> ComputerUseStepTrace {
         ComputerUseStepTrace {
             step_index: self.step_index,
@@ -225,6 +247,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
             l2_blocks_l1_write: self.l2.blocks_l1_write(),
             l2_cooldown_remaining: self.l2.commit_cooldown_remaining,
             l2_blocked_macro_distillation,
+            l1_shadow_macro_candidate,
+            l1_macro_rolled_back,
         }
     }
 
@@ -328,6 +352,9 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
              # HELP omega_dual_brain_l2_defensive_mode Whether L2MetaLayer is currently in defensive mode (1 or 0).
              # TYPE omega_dual_brain_l2_defensive_mode gauge
              omega_dual_brain_l2_defensive_mode {}
+             # HELP omega_dual_brain_l1_macro_rollbacks_total Total Alaya macros auto-rolled back on mismatch or error.
+             # TYPE omega_dual_brain_l1_macro_rollbacks_total counter
+             omega_dual_brain_l1_macro_rollbacks_total {}
 ",
             stats.fast_steps,
             stats.slow_escalations,
@@ -337,7 +364,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
             estimated_cost,
             hit_ratio,
             self.l2_blocked_writes,
-            u8::from(self.l2.defensive_mode)
+            u8::from(self.l2.defensive_mode),
+            self.l1_macro_rollbacks
         )
     }
 
@@ -370,6 +398,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                 before_anchor.state_hash,
                 started,
                 None,
+                false,
+                false,
                 false,
             );
             self.write_trace(&trace);
@@ -426,6 +456,7 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
             self.macro_store.record_hit_at(&dom, &trig, &g, now_secs);
             self.macro_hits = self.macro_hits.saturating_add(1);
             let mut witness_cycle_id = None;
+            let mut l1_macro_rolled_back = false;
             let (ver_opt, after_hash, dec_label) = match self.target.execute(&action) {
                 Ok(ver) => {
                     let outcome_tag = if ver.matched_expected {
@@ -438,9 +469,12 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                         self.step_index, action.name, action.target, outcome_tag
                     ));
                     if !ver.matched_expected {
-                        // UI drifted: immediately revoke stale seed and clear queued macro steps!
+                        // UI drifted: immediately revoke stale seed, signal L2 rollback, and clear queue!
                         self.macro_store.revoke(&dom, &trig, &g);
                         self.active_macro_queue = None;
+                        self.l1_macro_rollbacks = self.l1_macro_rollbacks.saturating_add(1);
+                        self.l2.pending_l1_rollback = true;
+                        l1_macro_rolled_back = true;
                     }
                     let snap = self.router.record_verification(&action, &ver);
                     if let Some(ref rec) = snap.witness_receipt {
@@ -457,6 +491,9 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                     self.last_execution_error = Some(e);
                     self.macro_store.revoke(&dom, &trig, &g);
                     self.active_macro_queue = None;
+                    self.l1_macro_rollbacks = self.l1_macro_rollbacks.saturating_add(1);
+                    self.l2.pending_l1_rollback = true;
+                    l1_macro_rolled_back = true;
                     let err_ver = ActionVerification {
                         before_hash: before_anchor.state_hash.clone(),
                         after_hash: before_anchor.state_hash.clone(),
@@ -487,6 +524,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                 started,
                 witness_cycle_id,
                 false,
+                false,
+                l1_macro_rolled_back,
             );
             self.write_trace(&trace);
             return StepOutcome {
@@ -568,6 +607,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                     started,
                     witness_cycle_id,
                     false,
+                    false,
+                    false,
                 );
                 self.write_trace(&trace);
                 StepOutcome {
@@ -589,6 +630,7 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                     RouteDecision::ExecuteSlow { ref action, .. } => {
                         let mut witness_cycle_id = None;
                         let mut l2_blocked_macro_distillation = false;
+                        let mut l1_shadow_macro_candidate = false;
                         let (ver_opt, after_hash, dec_label) = match self.target.execute(action) {
                             Ok(ver) => {
                                 if ver.matched_expected {
@@ -612,6 +654,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                                             self.l2_blocked_writes =
                                                 self.l2_blocked_writes.saturating_add(1);
                                             l2_blocked_macro_distillation = true;
+                                        } else if self.l1_shadow_mode {
+                                            l1_shadow_macro_candidate = true;
                                         } else if self
                                             .macro_store
                                             .distill_from_witness_with_ttl(
@@ -675,6 +719,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                             started,
                             witness_cycle_id,
                             l2_blocked_macro_distillation,
+                            l1_shadow_macro_candidate,
+                            false,
                         );
                         self.write_trace(&trace);
                         StepOutcome {
@@ -696,6 +742,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                             started,
                             None,
                             false,
+                            false,
+                            false,
                         );
                         self.write_trace(&trace);
                         StepOutcome {
@@ -716,6 +764,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                             before_anchor.state_hash,
                             started,
                             None,
+                            false,
+                            false,
                             false,
                         );
                         self.write_trace(&trace);
@@ -758,6 +808,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                     started,
                     None,
                     false,
+                    false,
+                    false,
                 );
                 self.write_trace(&trace);
                 StepOutcome {
@@ -778,6 +830,8 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
                     before_anchor.state_hash,
                     started,
                     None,
+                    false,
+                    false,
                     false,
                 );
                 self.write_trace(&trace);

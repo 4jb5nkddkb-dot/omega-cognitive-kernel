@@ -198,5 +198,93 @@ class ReflectLessonsTests(unittest.TestCase):
             self.assertEqual(res["entry"]["model"], "remote_2:kimi-k3")
             self.assertIsNone(res["entry"]["fallback_note"])
 
+    def test_l1_shadow_promotion_l2_gate_and_auto_rollback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audit = root / "audit.jsonl"
+            lessons_md = root / "lessons.md"
+            health = root / "l1_lesson_health.json"
+
+            # 1. Newly approved lesson starts in L1 shadow mode
+            ok = MOD.append_approved_lesson(lessons_md, "example.com", "点击前先展开折叠面板")
+            self.assertTrue(ok)
+            parsed = MOD.parse_lessons_md(lessons_md)
+            self.assertEqual(len(parsed), 1)
+            self.assertEqual(parsed[0]["status"], "shadow")
+
+            # 2. Clean run while L2 holds write-mutex -> shadow promotion is BLOCKED
+            audit.write_text(
+                json.dumps(
+                    {
+                        "step": 1,
+                        "regime": "Shan",
+                        "actor_tier": "Fast",
+                        "decision": "execute_fast",
+                        "matched_expected": True,
+                        "verification_error": 0.02,
+                        "l2_blocks_l1_write": True,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            res_blocked = MOD.evaluate_l1_lessons_after_run(
+                audit, lessons_md, health, domain="example.com", exit_code=0
+            )
+            self.assertEqual(res_blocked["l2_blocked_promotions"], 1)
+            self.assertEqual(MOD.parse_lessons_md(lessons_md)[0]["status"], "shadow")
+
+            # 3. Clean run with L2 open -> shadow auto-promotes to active
+            audit.write_text(
+                json.dumps(
+                    {
+                        "step": 1,
+                        "regime": "Shan",
+                        "actor_tier": "Fast",
+                        "decision": "execute_fast",
+                        "matched_expected": True,
+                        "verification_error": 0.02,
+                        "l2_blocks_l1_write": False,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            res_promo = MOD.evaluate_l1_lessons_after_run(
+                audit, lessons_md, health, domain="example.com", exit_code=0
+            )
+            self.assertEqual(len(res_promo["promoted"]), 1)
+            self.assertEqual(MOD.parse_lessons_md(lessons_md)[0]["status"], "active")
+
+            # 4. Add a second shadow lesson, then degrade run (error_delta > 0.05 + NotShan) -> auto-rollback!
+            MOD.append_approved_lesson(lessons_md, "example.com", "错误策略：直接点隐藏按钮")
+            self.assertEqual(MOD.parse_lessons_md(lessons_md)[1]["status"], "shadow")
+            audit.write_text(
+                json.dumps(
+                    {
+                        "step": 1,
+                        "regime": "NotShan",
+                        "actor_tier": "Slow",
+                        "decision": "error",
+                        "matched_expected": False,
+                        "verification_error": 0.85,
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            res_rb = MOD.evaluate_l1_lessons_after_run(
+                audit, lessons_md, health, domain="example.com", exit_code=1
+            )
+            self.assertEqual(len(res_rb["rolled_back"]), 1)
+            after = MOD.parse_lessons_md(lessons_md)
+            self.assertEqual(after[0]["status"], "active")
+            self.assertEqual(after[1]["status"], "rolled_back")
+
+            # 5. Manual restore back to shadow works cleanly
+            MOD.set_lesson_status(lessons_md, 1, "shadow")
+            self.assertEqual(MOD.parse_lessons_md(lessons_md)[1]["status"], "shadow")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -627,6 +627,11 @@ async function refresh() {
         } else if (r.l2_blocks_l1_write) {
           r1.appendChild(makeBadge('L2 冷却锁写', 'b-yellow'));
         }
+        if (r.l1_macro_rolled_back) {
+          r1.appendChild(makeBadge('L1 宏自动回滚', 'b-red'));
+        } else if (r.l1_shadow_macro_candidate) {
+          r1.appendChild(makeBadge('L1 影子候选', 'b-yellow'));
+        }
         r1.appendChild(makeBadge((r.latency_ms || 0) + ' ms', ''));
         div.appendChild(r1);
 
@@ -755,26 +760,60 @@ async function refresh() {
       if (!approved.length) {
         approvedBox.textContent = '暂无已批准经验。';
       } else {
+        let nShadow = 0, nActive = 0, nRolled = 0;
+        for (const it of approved) {
+          const s = (it.status || 'active').toLowerCase();
+          if (s === 'shadow') nShadow++;
+          else if (s === 'rolled_back') nRolled++;
+          else nActive++;
+        }
+        const summary = document.createElement('div');
+        summary.className = 'sub';
+        summary.style.marginBottom = '6px';
+        summary.textContent = 'L1 生命周期：试跑中 ' + nShadow + ' · 生效中 ' + nActive + ' · 已自动回滚 ' + nRolled;
+        approvedBox.appendChild(summary);
+
         for (const item of approved.slice().reverse()) {
+          const stName = (item.status || 'active').toLowerCase();
           const row = document.createElement('div');
           row.className = 'step';
           row.style.display = 'flex';
           row.style.justifyContent = 'space-between';
           row.style.alignItems = 'center';
           row.style.gap = '8px';
+          if (stName === 'rolled_back') row.style.opacity = '0.68';
           const left = document.createElement('div');
-          left.appendChild(makeBadge(item.domain || 'global', 'b-green'));
+          left.appendChild(makeBadge(item.domain || 'global', 'b-blue'));
+          if (stName === 'shadow') {
+            left.appendChild(makeBadge('L1 Shadow 试跑', 'b-yellow'));
+          } else if (stName === 'rolled_back') {
+            left.appendChild(makeBadge('已自动回滚', 'b-red'));
+          } else {
+            left.appendChild(makeBadge('Active 生效', 'b-green'));
+          }
           if (item.date) left.appendChild(makeBadge(item.date, ''));
           const txt = document.createElement('span');
           txt.textContent = ' ' + (item.text || '');
           left.appendChild(txt);
+          const actions = document.createElement('div');
+          actions.style.display = 'flex';
+          actions.style.gap = '6px';
+          if (stName === 'rolled_back') {
+            const bRestore = document.createElement('button');
+            bRestore.type = 'button';
+            bRestore.className = 'btn-sm';
+            bRestore.textContent = '恢复试跑';
+            bRestore.onclick = () => setLessonStatus(item.index, 'shadow');
+            actions.appendChild(bRestore);
+          }
           const bDel = document.createElement('button');
           bDel.type = 'button';
           bDel.className = 'btn-sm';
           bDel.textContent = '删除';
           bDel.onclick = () => deleteLesson(item.index);
+          actions.appendChild(bDel);
           row.appendChild(left);
-          row.appendChild(bDel);
+          row.appendChild(actions);
           approvedBox.appendChild(row);
         }
       }
@@ -858,6 +897,15 @@ async function discardLesson(id, lessonIndex) {
   if (lessonIndex !== null && lessonIndex !== undefined) body.lesson_index = lessonIndex;
   await apiPost('/api/lessons/discard', body);
   refresh();
+}
+
+async function setLessonStatus(index, status) {
+  await fetch('/api/lessons/status', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ index: index, status: status })
+  });
+  pollStatus();
 }
 
 async function deleteLesson(index) {

@@ -39,6 +39,7 @@ REPORT_FILE = PANEL_DIR / "replay.html"
 KILL_SWITCH_FILE = PANEL_DIR / "KILL_SWITCH"
 LESSONS_FILE = PANEL_DIR / "lessons.md"
 LESSONS_STAGING_FILE = PANEL_DIR / "lessons_staging.json"
+L1_HEALTH_FILE = PANEL_DIR / "l1_lesson_health.json"
 
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 DOMAIN_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
@@ -425,6 +426,27 @@ def _stream_process(proc: subprocess.Popen[str], run_meta: dict | None = None) -
         with STATE.lock:
             STATE.last_exit_code = code
         STATE.append_log(f"[panel] process exited with code {code}")
+        if run_meta:
+            try:
+                reflect_mod = _load_reflect_module()
+                l1_res = reflect_mod.evaluate_l1_lessons_after_run(
+                    AUDIT_LOG,
+                    LESSONS_FILE,
+                    L1_HEALTH_FILE,
+                    domain=str(run_meta.get("domain") or "global"),
+                    exit_code=code,
+                    stop_outcome=_detect_stop_outcome(STATE.snapshot()["logs"], code),
+                )
+                for ev in l1_res.get("promoted") or []:
+                    STATE.append_log(f"[panel] L1 Shadow -> Active promoted ({ev.get('domain')}): {ev.get('text')}")
+                for ev in l1_res.get("rolled_back") or []:
+                    STATE.append_log(f"[panel] L1 Auto-Rollback ({ev.get('domain')}): {ev.get('reason')} | {ev.get('text')}")
+                if l1_res.get("l2_blocked_promotions"):
+                    STATE.append_log(
+                        f"[panel] L2 write-mutex blocked {l1_res['l2_blocked_promotions']} L1 shadow promotion(s)."
+                    )
+            except Exception as l1_exc:  # noqa: BLE001
+                STATE.append_log(f"[panel] L1 lesson evaluation warning: {l1_exc}")
         if run_meta and run_meta.get("auto_reflect"):
             try:
                 res = _run_post_reflection(run_meta, exit_code=code, force=False)
@@ -608,6 +630,7 @@ def _collect_state() -> dict:
         "macros": macros,
         "lessons_approved": _load_reflect_module().parse_lessons_md(LESSONS_FILE),
         "lessons_staging": _load_reflect_module().load_staging(LESSONS_STAGING_FILE),
+        "l1_health": _load_reflect_module().load_l1_health(L1_HEALTH_FILE),
         "screenshots": shots,
         "logs": logs,
     }
@@ -907,7 +930,7 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             except (KeyError, ValueError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
-            STATE.append_log(f"[panel] Approved {res.get('approved', 0)} lesson(s) into lessons.md.")
+            STATE.append_log(f"[panel] Approved {res.get('approved', 0)} lesson(s) into lessons.md (L1 Shadow).")
             self._send_json(HTTPStatus.OK, res)
             return
 
@@ -931,6 +954,22 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             STATE.append_log("[panel] Discarded staged lesson(s).")
+            self._send_json(HTTPStatus.OK, res)
+            return
+
+        if path == "/api/lessons/status":
+            try:
+                idx = int(payload.get("index"))
+            except (TypeError, ValueError):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid lesson index"})
+                return
+            new_st = str(payload.get("status") or "").strip().lower()
+            try:
+                res = _load_reflect_module().set_lesson_status(LESSONS_FILE, idx, new_st)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            STATE.append_log(f"[panel] Updated lesson #{idx} L1 status -> {new_st}.")
             self._send_json(HTTPStatus.OK, res)
             return
 

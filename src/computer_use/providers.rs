@@ -56,6 +56,12 @@ pub struct ComputerUseStepTrace {
     /// Whether `L2MetaLayer` blocked Alaya macro crystallization on this step.
     #[serde(default)]
     pub l2_blocked_macro_distillation: bool,
+    /// Whether `L1` shadow mode observed a macro distillation candidate without committing it.
+    #[serde(default)]
+    pub l1_shadow_macro_candidate: bool,
+    /// Whether an active Alaya macro failed/mismatched and auto-rolled back on this step.
+    #[serde(default)]
+    pub l1_macro_rolled_back: bool,
 }
 
 /// Outcome returned by a single [`DualBrainRunner::step`] call.
