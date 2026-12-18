@@ -44,6 +44,18 @@ pub struct ComputerUseStepTrace {
     /// Witness cycle ID if this step promoted `NotShan -> ShanAgain`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub witness_cycle_id: Option<u32>,
+    /// Whether `L2MetaLayer` is currently in defensive mode after sustained friction.
+    #[serde(default)]
+    pub l2_defensive_mode: bool,
+    /// Whether `L2MetaLayer::blocks_l1_write()` currently holds write-mutex priority.
+    #[serde(default)]
+    pub l2_blocks_l1_write: bool,
+    /// Remaining L2 commit cooldown steps before L1 write-lock clears.
+    #[serde(default)]
+    pub l2_cooldown_remaining: u64,
+    /// Whether `L2MetaLayer` blocked Alaya macro crystallization on this step.
+    #[serde(default)]
+    pub l2_blocked_macro_distillation: bool,
 }
 
 /// Outcome returned by a single [`DualBrainRunner::step`] call.
