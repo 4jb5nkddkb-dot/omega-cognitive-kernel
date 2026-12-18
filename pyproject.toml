@@ -33,7 +33,7 @@ features = ["pyo3/extension-module"]
 compatibility = "manylinux2014"
 
 [tool.pytest.ini_options]
-testpaths = ["test_python_bindings.py", "scripts/test-control-panel.py", "scripts/test-install-script.py", "scripts/test-release-artifacts.py", "scripts/test-dpo-export.py", "scripts/test-reflect-lessons.py"]
+testpaths = ["test_python_bindings.py", "scripts/test-control-panel.py", "scripts/test-install-script.py", "scripts/test-release-artifacts.py", "scripts/test-dpo-export.py", "scripts/test-reflect-lessons.py", "scripts/test-eval-benchmark.py"]
 addopts = "--strict-config --strict-markers"
 
 [build-system]

@@ -267,6 +267,15 @@ select{width:100%;padding:7px 9px;border-radius:6px;border:1px solid var(--borde
     </div>
 
     <div class="card">
+      <h2>
+        <span>固定考卷评测器 (L0/L1/L2 选择压力)</span>
+        <button type="button" class="btn-sm btn-primary" id="btn-run-eval" onclick="runFixedEval()">运行固定考卷</button>
+      </h2>
+      <div id="eval-summary" class="sub" style="margin-bottom:8px;">用 4 道固定本地练兵场考题（含高危门控）量化评估当前模型组合、阿赖耶宏与复盘经验，自动给出 KEEP / ROLLBACK 结论。</div>
+      <div id="eval-tasks-list" class="sub">暂无评测记录。</div>
+    </div>
+
+    <div class="card">
       <h2>实时终端输出</h2>
       <pre id="logs-box">等待启动...</pre>
     </div>
@@ -819,6 +828,48 @@ async function refresh() {
       }
     }
 
+    const evalBtn = document.getElementById('btn-run-eval');
+    if (evalBtn) {
+      evalBtn.disabled = Boolean(st.running || st.eval_running);
+      evalBtn.textContent = st.eval_running ? '考卷评测中...' : '运行固定考卷';
+    }
+    const evalSummary = document.getElementById('eval-summary');
+    const evalList = document.getElementById('eval-tasks-list');
+    const eh = st.eval_history || {};
+    const eruns = eh.runs || [];
+    if (evalSummary && evalList) {
+      evalList.textContent = '';
+      if (!eruns.length) {
+        evalList.textContent = '暂无评测记录。点击右上角「运行固定考卷」建立首份基线。';
+      } else {
+        const latest = eruns[eruns.length - 1];
+        const sel = latest.selection || {};
+        const verdict = String(sel.verdict || 'BASELINE');
+        const vCls = verdict === 'ROLLBACK' ? 'b-red' : (verdict === 'KEEP' ? 'b-green' : 'b-blue');
+        evalSummary.textContent = '';
+        evalSummary.appendChild(makeBadge(verdict === 'KEEP' ? 'KEEP 保留' : (verdict === 'ROLLBACK' ? 'ROLLBACK 回滚' : 'BASELINE 基线'), vCls));
+        evalSummary.appendChild(makeBadge('总分 ' + Number(latest.avg_score || 0).toFixed(1) + ' / 100', 'b-blue'));
+        evalSummary.appendChild(makeBadge('通过 ' + (latest.passed_tasks || 0) + '/' + (latest.total_tasks || 0), latest.passed_tasks === latest.total_tasks ? 'b-green' : 'b-yellow'));
+        evalSummary.appendChild(makeBadge('Slow ' + (latest.total_slow_calls || 0) + ' · Macro ' + (latest.total_macro_steps || 0), ''));
+        if (sel.reason) {
+          const rSpan = document.createElement('span');
+          rSpan.style.marginLeft = '6px';
+          rSpan.textContent = sel.reason;
+          evalSummary.appendChild(rSpan);
+        }
+        for (const t of (latest.tasks || [])) {
+          const row = document.createElement('div');
+          row.className = 'step';
+          row.appendChild(makeBadge(t.passed ? 'PASS' : 'FAIL', t.passed ? 'b-green' : 'b-red'));
+          row.appendChild(makeBadge(Number(t.score || 0).toFixed(1) + ' 分', 'b-blue'));
+          const title = document.createElement('span');
+          title.textContent = ' ' + (t.title || t.id);
+          row.appendChild(title);
+          evalList.appendChild(row);
+        }
+      }
+    }
+
     const shots = st.screenshots || [];
     if (shots.join('|') !== lastShots.join('|')) {
       lastShots = shots;
@@ -897,6 +948,24 @@ async function discardLesson(id, lessonIndex) {
   if (lessonIndex !== null && lessonIndex !== undefined) body.lesson_index = lessonIndex;
   await apiPost('/api/lessons/discard', body);
   refresh();
+}
+
+async function runFixedEval() {
+  const btn = document.getElementById('btn-run-eval');
+  if (btn) btn.disabled = true;
+  const payload = collectFormPayload();
+  try {
+    const res = await fetch('/api/eval', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const d = await res.json();
+    if (!res.ok) alert(d.error || '启动固定考卷评测失败');
+  } catch (e) {
+    alert('请求失败: ' + e);
+  }
+  pollStatus();
 }
 
 async function setLessonStatus(index, status) {
