@@ -183,7 +183,11 @@ a{color:var(--blue);text-decoration:none;}
     <div class="card">
       <h2>
         <span>阿卡西步骤流 (audit.jsonl)</span>
-        <button type="button" class="btn-sm" onclick="clearAudit()">清空账本</button>
+        <span>
+          <button type="button" class="btn-sm btn-primary" id="btn-export-dpo" onclick="exportDataset('dpo')">下载 DPO 训练集</button>
+          <button type="button" class="btn-sm" id="btn-export-sft" onclick="exportDataset('sft')">下载 SFT 训练集</button>
+          <button type="button" class="btn-sm" onclick="clearAudit()">清空账本</button>
+        </span>
       </h2>
       <div id="steps-list" class="sub">暂无执行记录。</div>
     </div>
@@ -528,6 +532,40 @@ async function refresh() {
     }
   } catch (e) {
     // ignore transient poll error
+  }
+}
+
+async function exportDataset(fmt) {
+  const errEl = document.getElementById('form-err');
+  if (errEl) errEl.textContent = '';
+  try {
+    const res = await fetch('/api/export-dataset?format=' + encodeURIComponent(fmt));
+    if (!res.ok) {
+      let msg = '导出失败 (' + res.status + ')';
+      try {
+        const data = await res.json();
+        if (data && data.error) msg = data.error;
+      } catch (_) {}
+      if (errEl) errEl.textContent = msg;
+      return;
+    }
+    const count = res.headers.get('X-Omega-Record-Count') || '0';
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'omega-' + fmt + '.jsonl';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    if (errEl) {
+      errEl.style.color = '#3fb950';
+      errEl.textContent = '已导出 ' + count + ' 条 ' + fmt.toUpperCase() + ' 训练样本 (omega-' + fmt + '.jsonl)';
+      setTimeout(() => { errEl.style.color = ''; }, 4000);
+    }
+  } catch (e) {
+    if (errEl) errEl.textContent = '导出异常: ' + e.message;
   }
 }
 
