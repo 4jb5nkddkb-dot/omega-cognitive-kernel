@@ -27,7 +27,8 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import URLError
-from urllib.parse import urlparse
+import importlib.util
+from urllib.parse import parse_qs, urlparse
 from urllib.request import urlopen
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -437,6 +438,30 @@ def _collect_state() -> dict:
     }
 
 
+
+def _load_dpo_exporter():
+    script_path = REPO_ROOT / "scripts" / "export-dpo-dataset.py"
+    spec = importlib.util.spec_from_file_location("omega_dpo_exporter", script_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"unable to load exporter script at {script_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _export_dataset_jsonl(fmt: str) -> tuple[bytes, int]:
+    fmt_clean = (fmt or "dpo").strip().lower()
+    if fmt_clean not in ("dpo", "sft"):
+        raise ValueError("format must be 'dpo' or 'sft'")
+    if not AUDIT_LOG.exists():
+        raise FileNotFoundError("audit.jsonl not found yet")
+    exporter = _load_dpo_exporter()
+    records = exporter.load_audit_records(AUDIT_LOG)
+    rows = exporter.extract_dpo_pairs(records) if fmt_clean == "dpo" else exporter.extract_sft_examples(records)
+    payload = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows).encode("utf-8")
+    return payload, len(rows)
+
+
 UI_DIR = Path(__file__).resolve().parent / "control_panel_ui"
 
 
@@ -481,6 +506,26 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/health":
             self._send_json(HTTPStatus.OK, _collect_health())
+            return
+        if path == "/api/export-dataset":
+            qs = parse_qs(parsed.query)
+            fmt = (qs.get("format", ["dpo"])[0] or "dpo").strip().lower()
+            try:
+                raw, count = _export_dataset_jsonl(fmt)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            except FileNotFoundError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="omega-{fmt}.jsonl"')
+            self.send_header("X-Omega-Record-Count", str(count))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
             return
         if path == "/replay.html":
             if REPORT_FILE.exists():

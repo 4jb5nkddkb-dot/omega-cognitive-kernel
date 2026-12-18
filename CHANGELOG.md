@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [4.3.0] - 2026-12-17
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v4.3.0.md).
+
+### Added & Improved
+- **Safety-Gate Escalation (`require_approval` -> `NotShan` -> `SlowPlanner`) (`#475`):**
+  - `DualBrainRunner` now records an unverified failure observation and logs `#<step> <action>(<target>) -> blocked(require_approval)` into `recent_steps` when `FastActor` hits `RouteDecision::RequireApproval`.
+  - `DualBrainRouter::route_fast_proposal` now checks `HealthRegime::NotShan` before `FastActor`'s destructive gate so consecutive safety blocks escalate to `SlowPlanner` (which remains independently fail-closed via `apply_slow_plan`'s destructive HITL gate).
+- **Multi-Hop Final-State Completion Gate (`--expect-text`) (`#475`):**
+  - Added repeatable `--expect-text <substring>` CLI flag in `examples/live_dual_brain_ollama_demo.rs` and an optional comma-separated input field in the Control Panel UI, gating early stop until every expected signal appears on the live `ScreenAnchor`.
+- **Akashic -> DPO / SFT Training-Data Flywheel & One-Click Control Panel Export (`#475`, `#476`):**
+  - Added zero-dependency `scripts/export-dpo-dataset.py` (with unit tests in `scripts/test-dpo-export.py`) that mines verified `Shan (rejected) -> NotShan/ShanAgain (chosen)` transitions from `.omega-panel/audit.jsonl` into TRL-compatible DPO preference pairs or SFT trajectories.
+  - Added `GET /api/export-dataset?format=dpo|sft` and one-click **下载 DPO 训练集** / **下载 SFT 训练集** buttons in the Control Panel UI.
+
 ## [4.2.0] - 2026-12-16
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v4.2.0.md).

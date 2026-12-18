@@ -45,6 +45,8 @@ class ControlPanelUnitTests(unittest.TestCase):
         self.assertIn('id="stop-banner"', html)
         self.assertIn('id="btn-clear-run"', html)
         self.assertIn('id="btn-build-release"', html)
+        self.assertIn('id="btn-export-dpo"', html)
+        self.assertIn('id="btn-export-sft"', html)
 
     def test_reject_corrupted_input(self) -> None:
         for bad in (
@@ -293,6 +295,21 @@ class ControlPanelHttpTests(unittest.TestCase):
                         self.assertEqual(len(st["screenshots"]), 1)
                         self.assertEqual(st["stop_outcome"]["kind"], "verified_early_stop")
 
+                    # GET /api/export-dataset returns SFT / DPO JSONL and rejects invalid format
+                    with urlopen(f"{base}/api/export-dataset?format=sft", timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("omega-sft.jsonl", resp.headers.get("Content-Disposition", ""))
+                        self.assertIsNotNone(resp.headers.get("X-Omega-Record-Count"))
+                        _ = resp.read()
+                    with urlopen(f"{base}/api/export-dataset?format=dpo", timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        self.assertIn("omega-dpo.jsonl", resp.headers.get("Content-Disposition", ""))
+                        self.assertIsNotNone(resp.headers.get("X-Omega-Record-Count"))
+                        _ = resp.read()
+                    with self.assertRaises(HTTPError) as ctx:
+                        urlopen(f"{base}/api/export-dataset?format=badfmt", timeout=5)
+                    self.assertEqual(ctx.exception.code, 400)
+
                     # Path traversal rejected on /shots/
                     with self.assertRaises(HTTPError) as ctx:
                         urlopen(f"{base}/shots/..%2Fsecrets.png", timeout=5)
@@ -310,6 +327,9 @@ class ControlPanelHttpTests(unittest.TestCase):
                         self.assertTrue(res["ok"])
                         self.assertEqual(res["removed_shots"], 1)
                     self.assertFalse(audit.exists())
+                    with self.assertRaises(HTTPError) as ctx:
+                        urlopen(f"{base}/api/export-dataset?format=dpo", timeout=5)
+                    self.assertEqual(ctx.exception.code, 404)
                     self.assertFalse(replay.exists())
                     self.assertEqual(list(shots.iterdir()), [])
                     self.assertTrue(macros.exists())
