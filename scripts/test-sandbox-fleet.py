@@ -36,6 +36,8 @@ class TestOmegaSandboxFleet(unittest.TestCase):
         self.assertIn("--cap-drop=ALL", cmd)
         self.assertIn("--security-opt=no-new-privileges:true", cmd)
         self.assertIn("--read-only", cmd)
+        self.assertIn("/tmp:rw,noexec,nosuid,size=512m,mode=1777", cmd)
+        self.assertIn("/dev/shm:rw,noexec,nosuid,size=512m,mode=1777", cmd)
         self.assertIn("--pids-limit", cmd)
         self.assertIn("127.0.0.1:19222:9222", cmd)
         self.assertIn("OMEGA_RECORD_VIDEO=1", cmd)
@@ -70,6 +72,8 @@ class TestOmegaSandboxFleet(unittest.TestCase):
         self.assertIn('export HOME="/tmp/omega-sandbox/home"', entrypoint)
         self.assertIn('export XDG_CACHE_HOME="/tmp/omega-sandbox/cache"', entrypoint)
         self.assertIn("--remote-allow-origins=*", entrypoint)
+        dockerfile = (REPO_ROOT / "deploy" / "sandbox" / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("WORKDIR /tmp\n", dockerfile)
 
 
 if __name__ == "__main__":
