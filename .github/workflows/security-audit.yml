@@ -13,7 +13,22 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code_changed: ${{ steps.filter.outputs.code_changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - id: filter
+        run: python3 scripts/ci-detect-code-changes.py
+
   security-audit:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: Cargo Audit and Dependency Policy
     runs-on: ubuntu-latest
     timeout-minutes: 30
