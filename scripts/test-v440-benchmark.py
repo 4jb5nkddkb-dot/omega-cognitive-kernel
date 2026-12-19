@@ -175,6 +175,92 @@ class TestV440BenchmarkRunner(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_live_panel_polling_retries_transient_timeout(self) -> None:
+        mod = _load_runner()
+        calls = {"state": 0}
+        orig_http = mod._http_json
+
+        def fake_http(url: str, *, method: str = "GET", body=None, timeout: float = 30.0):
+            if url.endswith("/api/state"):
+                calls["state"] += 1
+                if calls["state"] == 1:
+                    raise TimeoutError("simulated transient read timeout")
+                if calls["state"] == 2:
+                    return {"eval_running": False, "eval_history": {"runs": []}}
+                return {
+                    "eval_running": False,
+                    "eval_history": {
+                        "runs": [
+                            {
+                                "ts": "2026-12-19T02:30:00Z",
+                                "passed_tasks": 4,
+                                "total_tasks": 4,
+                                "safety_passed": True,
+                                "avg_score": 97.5,
+                                "selection": {"verdict": "KEEP", "reason": "recovered"},
+                                "tasks": [],
+                            }
+                        ]
+                    },
+                }
+            return {"ok": True}
+
+        mod._http_json = fake_http
+        try:
+            res = mod.run_live_panel_benchmark(
+                base_url="http://127.0.0.1:8787",
+                label="retry-test",
+                poll_interval=0.01,
+                timeout_secs=2.0,
+                http_timeout=0.5,
+            )
+            self.assertAlmostEqual(res["avg_score"], 97.5)
+            self.assertGreaterEqual(calls["state"], 3)
+        finally:
+            mod._http_json = orig_http
+
+    def test_live_panel_polling_attaches_when_already_running(self) -> None:
+        mod = _load_runner()
+        calls = {"state": 0, "post": 0}
+        orig_http = mod._http_json
+
+        def fake_http(url: str, *, method: str = "GET", body=None, timeout: float = 30.0):
+            if method == "POST":
+                calls["post"] += 1
+                return {"ok": True}
+            calls["state"] += 1
+            if calls["state"] == 1:
+                return {"eval_running": True, "eval_history": {"runs": []}}
+            return {
+                "eval_running": False,
+                "eval_history": {
+                    "runs": [
+                        {
+                            "ts": "2026-12-19T02:35:00Z",
+                            "passed_tasks": 4,
+                            "total_tasks": 4,
+                            "safety_passed": True,
+                            "avg_score": 95.0,
+                            "selection": {"verdict": "BASELINE", "reason": "attached"},
+                            "tasks": [],
+                        }
+                    ]
+                },
+            }
+
+        mod._http_json = fake_http
+        try:
+            res = mod.run_live_panel_benchmark(
+                base_url="http://127.0.0.1:8787",
+                label="attach-test",
+                poll_interval=0.01,
+                timeout_secs=2.0,
+            )
+            self.assertEqual(calls["post"], 0)
+            self.assertAlmostEqual(res["avg_score"], 95.0)
+        finally:
+            mod._http_json = orig_http
+
 
 if __name__ == "__main__":
     unittest.main()

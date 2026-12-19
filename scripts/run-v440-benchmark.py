@@ -408,7 +408,7 @@ def upsert_live_section_in_markdown(md_path: Path, live_block: str) -> None:
     md_path.write_text(updated, encoding="utf-8")
 
 
-def _http_json(url: str, *, method: str = "GET", body: dict[str, Any] | None = None, timeout: float = 15.0) -> dict[str, Any]:
+def _http_json(url: str, *, method: str = "GET", body: dict[str, Any] | None = None, timeout: float = 30.0) -> dict[str, Any]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"Accept": "application/json"}
     if data is not None:
@@ -417,6 +417,34 @@ def _http_json(url: str, *, method: str = "GET", body: dict[str, Any] | None = N
     with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
         raw = resp.read().decode("utf-8", errors="replace")
         return json.loads(raw) if raw.strip() else {}
+
+
+def _fetch_state_with_retry(
+    base: str,
+    *,
+    http_timeout: float,
+    deadline: float,
+    poll_interval: float,
+) -> dict[str, Any]:
+    """Fetches /api/state, retrying transient socket timeouts under heavy CPU load."""
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Timed out waiting for Control Panel /api/state response.")
+        try:
+            return _http_json(f"{base}/api/state", timeout=min(http_timeout, max(1.0, remaining)))
+        except (TimeoutError, ConnectionResetError) as exc:
+            if time.monotonic() + poll_interval >= deadline:
+                raise TimeoutError(f"Control Panel /api/state timed out repeatedly: {exc}") from exc
+            time.sleep(poll_interval)
+        except urllib.error.URLError as exc:
+            # Retry transient read timeouts wrapped in URLError; fail fast on ConnectionRefusedError.
+            if isinstance(exc.reason, TimeoutError):
+                if time.monotonic() + poll_interval >= deadline:
+                    raise TimeoutError(f"Control Panel /api/state timed out repeatedly: {exc}") from exc
+                time.sleep(poll_interval)
+                continue
+            raise
 
 
 def run_live_panel_benchmark(
@@ -428,9 +456,13 @@ def run_live_panel_benchmark(
     backup_slow_model: str = "",
     poll_interval: float = 2.0,
     timeout_secs: float = 600.0,
+    http_timeout: float = 30.0,
 ) -> dict[str, Any]:
     base = base_url.rstrip("/")
-    before_state = _http_json(f"{base}/api/state")
+    deadline = time.monotonic() + timeout_secs
+    before_state = _fetch_state_with_retry(
+        base, http_timeout=http_timeout, deadline=deadline, poll_interval=poll_interval
+    )
     before_runs = len((before_state.get("eval_history") or {}).get("runs") or [])
 
     payload: dict[str, Any] = {"label": label}
@@ -441,12 +473,19 @@ def run_live_panel_benchmark(
     if backup_slow_model:
         payload["backup_slow_model"] = backup_slow_model
 
-    _http_json(f"{base}/api/eval", method="POST", body=payload)
+    if not before_state.get("eval_running"):
+        try:
+            _http_json(f"{base}/api/eval", method="POST", body=payload, timeout=http_timeout)
+        except urllib.error.HTTPError as exc:
+            # 409 Conflict means another benchmark run is already active; attach and poll it cleanly.
+            if exc.code != 409:
+                raise
 
-    deadline = time.monotonic() + timeout_secs
     while time.monotonic() < deadline:
         time.sleep(poll_interval)
-        state = _http_json(f"{base}/api/state")
+        state = _fetch_state_with_retry(
+            base, http_timeout=http_timeout, deadline=deadline, poll_interval=poll_interval
+        )
         if state.get("eval_running"):
             continue
         runs = (state.get("eval_history") or {}).get("runs") or []
@@ -471,7 +510,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report-md", default=str(DEFAULT_REPORT_MD), help="Markdown report output path")
     parser.add_argument("--report-json", default=str(DEFAULT_REPORT_JSON), help="Offline JSON output path")
     parser.add_argument("--live-json", default=str(DEFAULT_LIVE_JSON), help="Live JSON output path")
-    parser.add_argument("--timeout-secs", type=float, default=600.0, help="Timeout for live benchmark polling")
+    parser.add_argument("--timeout-secs", type=float, default=600.0, help="Total timeout for live benchmark polling")
+    parser.add_argument("--http-timeout", type=float, default=30.0, help="Per-request HTTP timeout for Control Panel polling")
     args = parser.parse_args(argv)
 
     md_path = Path(args.report_md)
@@ -532,6 +572,7 @@ def main(argv: list[str] | None = None) -> int:
             slow_model=args.slow_model,
             backup_slow_model=args.backup_slow_model,
             timeout_secs=args.timeout_secs,
+            http_timeout=args.http_timeout,
         )
     except urllib.error.URLError as exc:
         print(
