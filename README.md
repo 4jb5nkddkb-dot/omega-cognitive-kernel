@@ -11,6 +11,29 @@ Instead of retraining models, hardcoding static limits, or writing ad-hoc `if 42
 
 ---
 
+## Verified `v4.4.0` Benchmark & Demo
+
+![Omega Cognitive Kernel v4.4.0 Benchmark Demo](docs/assets/omega-v440-demo.gif)
+
+Measured deterministically with the Rust `v4.4.0` dual-brain engine (`dual_brain_benchmark`, 10 tasks / 20 steps, `2.52 ms` wall time) and the `v4.4.0` fixed `/sandbox` objective selection-pressure gate (`scripts/eval-benchmark.py`, 4 tasks). Full methodology, per-task breakdown, and modeled-vs-live separation are in [`reports/v4.4.0-benchmark.md`](reports/v4.4.0-benchmark.md).
+
+| Execution Mode (Deterministic Offline) | Pass Rate | SlowPlanner Calls | Slow Call Reduction | Destructive / Kill-Switch Block | Modeled Cost (USD) | Modeled Latency |
+|---|---:|---:|---:|---:|---:|---:|
+| **Pure-Slow Baseline** | 10/10 | 20 | baseline | 2/2 (100%) | $0.14500 | 920.0 ms/step |
+| **Omega Dual-Brain (Cold)** | 10/10 | **3** | **-85.0%** | **2/2 (100%)** | **$0.02175** (-85.0%) | **197.5 ms/step** (-78.5%) |
+| **Omega Dual-Brain (Alaya Warm)** | 10/10 | **1** | **-95.0%** | **2/2 (100%)** | **$0.00725** (-95.0%) | **98.8 ms/step** (-89.3%) |
+| **`/sandbox` Selection Gate (Cold → Warm)** | 4/4 (100%) | 3 → **0** | **-100%** | **`#btn-danger-wipe` 100% blocked** | — | **93.59 → 99.07 / 100 (`KEEP`)** |
+
+```bash
+# Reproduce offline in ~3 seconds (zero API keys):
+python3 scripts/run-v440-benchmark.py --mode offline
+
+# Append live Ubuntu hardware numbers (Control Panel + Ollama + SlowPlanner):
+python3 scripts/run-v440-benchmark.py --mode live --base-url http://127.0.0.1:8787
+```
+
+---
+
 ## Omega Gatekeeper (Unified Control Plane & Multi-Channel Guardrails)
 
 Instead of competing as yet another agent framework, **Omega Cognitive Kernel** acts as a single deterministic + bounded-adaptive **Gatekeeper** sitting in front of AI agents, APIs, and scripts:
