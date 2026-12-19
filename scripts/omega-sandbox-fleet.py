@@ -30,6 +30,11 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SANDBOX_DOCKER_DIR = REPO_ROOT / "deploy" / "sandbox"
 DEFAULT_IMAGE = "omega-sandbox:v4.4.0"
+DESKTOP_ENG_IMAGE = "omega-sandbox-eng:v4.4.0"
+PROFILE_IMAGES = {
+    "browser": (DEFAULT_IMAGE, "Dockerfile"),
+    "desktop-eng": (DESKTOP_ENG_IMAGE, "Dockerfile.desktop-eng"),
+}
 DEFAULT_FLEET_MANIFEST = REPO_ROOT / ".omega-panel" / "fleet.json"
 CONTAINER_PREFIX = "omega-sandbox-w"
 MAX_WORKERS = 8
@@ -155,10 +160,18 @@ def _run_cmd(cmd: list[str], *, timeout: int = 120) -> subprocess.CompletedProce
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
 
 
+def resolve_profile_image(profile: str, explicit_image: str | None) -> tuple[str, Path]:
+    if profile not in PROFILE_IMAGES:
+        raise ValueError(f"Unsupported profile: {profile!r}")
+    default_tag, dockerfile_name = PROFILE_IMAGES[profile]
+    return (explicit_image or default_tag), (SANDBOX_DOCKER_DIR / dockerfile_name)
+
+
 def cmd_build(args: argparse.Namespace) -> int:
-    cmd = ["docker", "build", "-t", args.image, str(SANDBOX_DOCKER_DIR)]
+    image, dockerfile = resolve_profile_image(args.profile, args.image)
+    cmd = ["docker", "build", "-f", str(dockerfile), "-t", image, str(SANDBOX_DOCKER_DIR)]
     if args.dry_run:
-        print(json.dumps({"ok": True, "dry_run": True, "command": cmd}, indent=2))
+        print(json.dumps({"ok": True, "dry_run": True, "profile": args.profile, "image": image, "command": cmd}, indent=2))
         return 0
     proc = subprocess.run(cmd, cwd=str(REPO_ROOT), check=False)
     return int(proc.returncode)
@@ -166,6 +179,7 @@ def cmd_build(args: argparse.Namespace) -> int:
 
 def cmd_up(args: argparse.Namespace) -> int:
     workers = validate_worker_count(args.workers)
+    resolved_image, _ = resolve_profile_image(args.profile, args.image)
     ports = allocate_loopback_ports(workers, start_port=args.start_port)
     launched: list[dict[str, Any]] = []
 
@@ -173,7 +187,7 @@ def cmd_up(args: argparse.Namespace) -> int:
         docker_cmd = build_docker_run_cmd(
             worker_id=idx,
             host_cdp_port=port,
-            image=args.image,
+            image=resolved_image,
             memory=args.memory,
             cpus=args.cpus,
             record_video=args.record_video,
@@ -201,7 +215,7 @@ def cmd_up(args: argparse.Namespace) -> int:
 
     manifest = {
         "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
-        "image": args.image,
+        "image": resolved_image,
         "workers": launched,
     }
     if not args.dry_run:
@@ -344,7 +358,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     report = run_batch_tasks(
         tasks,
         workers=args.workers,
-        image=args.image,
+        image=resolve_profile_image(args.profile, args.image)[0],
         memory=args.memory,
         cpus=args.cpus,
         record_video=args.record_video,
@@ -359,14 +373,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
     p_build = sub.add_parser("build", help="Build the hardened omega-sandbox Docker image")
-    p_build.add_argument("--image", default=DEFAULT_IMAGE)
+    p_build.add_argument("--profile", choices=sorted(PROFILE_IMAGES), default="browser")
+    p_build.add_argument("--image", default=None)
     p_build.add_argument("--dry-run", action="store_true")
     p_build.set_defaults(func=cmd_build)
 
     p_up = sub.add_parser("up", help="Launch 1..8 isolated sandbox containers on loopback ports")
+    p_up.add_argument("--profile", choices=sorted(PROFILE_IMAGES), default="browser")
     p_up.add_argument("--workers", type=int, default=4)
     p_up.add_argument("--start-port", type=int, default=0, help="Optional fixed base port (0 = ephemeral)")
-    p_up.add_argument("--image", default=DEFAULT_IMAGE)
+    p_up.add_argument("--image", default=None)
     p_up.add_argument("--memory", default="1536m")
     p_up.add_argument("--cpus", default="1.0")
     p_up.add_argument("--network", default="bridge")
@@ -381,9 +397,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_status.set_defaults(func=cmd_status)
 
     p_run = sub.add_parser("run", help="Dispatch tasks concurrently across isolated sandboxes with auto-teardown")
+    p_run.add_argument("--profile", choices=sorted(PROFILE_IMAGES), default="browser")
     p_run.add_argument("--tasks-json", default="")
     p_run.add_argument("--workers", type=int, default=4)
-    p_run.add_argument("--image", default=DEFAULT_IMAGE)
+    p_run.add_argument("--image", default=None)
     p_run.add_argument("--memory", default="1536m")
     p_run.add_argument("--cpus", default="1.0")
     p_run.add_argument("--record-video", action="store_true")

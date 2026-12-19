@@ -1,0 +1,21 @@
+# Hard-isolated Omega Desktop Engineering Sandbox (multi-arch: amd64 + arm64 / Oracle Cloud)
+# Layers hardcore CAD/PCB/GUI-automation tooling on top of omega-sandbox:v4.4.0:
+# - OpenSCAD + SolveSpace (parametric 3D CAD reconstruction & STL/PNG rendering)
+# - KiCad + kicad-cli (PCB layout, DRC verification, SVG/Gerber export)
+# - xdotool + scrot (bounded X11 GUI automation & visual evidence capture on DISPLAY=:99)
+# Maintains ZERO API keys, non-root `omega`, and --read-only / --cap-drop=ALL compatibility.
+FROM omega-sandbox:v4.4.0
+
+USER root
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    openscad \
+    solvespace \
+    kicad \
+    xdotool \
+    scrot \
+    python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+USER omega
+WORKDIR /tmp
