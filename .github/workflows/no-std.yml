@@ -18,7 +18,22 @@ env:
   NO_STD_TARGET: thumbv7em-none-eabihf
 
 jobs:
+  changes:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code_changed: ${{ steps.filter.outputs.code_changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - id: filter
+        run: python3 scripts/ci-detect-code-changes.py
+
   embedded-probe:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: no_std probe and kernel core
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -38,6 +53,8 @@ jobs:
         run: ./scripts/test-no-std.sh
 
   core-no-std-msrv:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: Rust 1.89 embedded no_std check
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -57,6 +74,8 @@ jobs:
         run: cargo check --locked --target thumbv7em-none-eabihf --no-default-features
 
   core-no-std:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: Full kernel core no_std check
     runs-on: ubuntu-latest
     timeout-minutes: 15

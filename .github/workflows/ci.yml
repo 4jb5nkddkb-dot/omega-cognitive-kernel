@@ -17,7 +17,22 @@ env:
   WASMTIME_VERSION: v50.0.1
 
 jobs:
+  changes:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code_changed: ${{ steps.filter.outputs.code_changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - id: filter
+        run: python3 scripts/ci-detect-code-changes.py
+
   test:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: Test
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -63,6 +78,8 @@ jobs:
         run: cargo build --locked --release --bin omega-kernel
 
   sqlite-state-store:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: SQLite state store (Rust 1.89, SQLite 3.54.0)
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -102,6 +119,8 @@ jobs:
       - name: Test SQLite feature and linked-library version guard
         run: cargo test --locked --no-default-features --features sqlite --lib --test sqlite_state_store
   sqlite-bundled:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: SQLite bundled feature
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -118,6 +137,8 @@ jobs:
           cargo clippy --locked --features sqlite-bundled --tests -- -D warnings
           cargo test --locked --features sqlite-bundled --test sqlite_state_store --test cli_sqlite_store
   async:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: Async feature
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -135,6 +156,8 @@ jobs:
         run: cargo test --locked --lib --features async --verbose
 
   python:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: Python bindings (${{ matrix.python-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -185,6 +208,8 @@ jobs:
         run: python -m pytest
 
   python-binding-msrv:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: Python binding MSRV (Rust 1.89)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -201,6 +226,8 @@ jobs:
         run: cargo test --manifest-path bindings/python/Cargo.toml --locked
 
   gui:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: Dashboard GUI (Rust 1.95 feature MSRV)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -228,6 +255,8 @@ jobs:
         run: cargo build --locked --release --no-default-features --features std,gui --bin omega-dashboard
 
   wasm:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: WASM portability
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -278,6 +307,8 @@ jobs:
             target/wasm32-wasip1/debug/examples/wasm_runtime_smoke.wasm
 
   msrv:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: MSRV Rust 1.89
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -305,6 +336,8 @@ jobs:
         run: cargo test --locked --all-targets --no-default-features --features msrv,cli --verbose
 
   core-benchmark-smoke:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: Core benchmark JSON smoke
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -358,6 +391,8 @@ jobs:
           retention-days: 30
 
   l2-benchmark:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
     name: L2 Baseline Regression
     runs-on: ubuntu-latest
     timeout-minutes: 20
