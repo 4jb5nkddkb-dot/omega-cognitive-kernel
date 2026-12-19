@@ -3,6 +3,15 @@ name: Python manylinux Wheel Tests (3.14/3.15)
 on:
   pull_request:
     branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/**'
+      - 'bindings/python/**'
+      - 'pyproject.toml'
+      - 'test_python_bindings.py'
+      - '.github/workflows/test-python-manylinux-wheels.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
