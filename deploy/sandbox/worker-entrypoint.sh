@@ -6,9 +6,23 @@ SCREEN_RES="${OMEGA_SANDBOX_RES:-1280x720x24}"
 RECORD_VIDEO="${OMEGA_RECORD_VIDEO:-0}"
 VIDEO_OUT="${OMEGA_VIDEO_OUT:-/tmp/omega-sandbox/session.mp4}"
 
-mkdir -p /tmp/omega-sandbox/chrome-profile
+# Keep all writable paths inside the tmpfs mount so --read-only rootfs works cleanly.
+export HOME="/tmp/omega-sandbox/home"
+export XDG_CONFIG_HOME="/tmp/omega-sandbox/config"
+export XDG_CACHE_HOME="/tmp/omega-sandbox/cache"
+export XDG_DATA_HOME="/tmp/omega-sandbox/data"
+export XDG_RUNTIME_DIR="/tmp/omega-sandbox/runtime"
 
-Xvfb :99 -screen 0 "${SCREEN_RES}" -nolisten tcp &
+mkdir -p \
+  /tmp/omega-sandbox/chrome-profile \
+  "${HOME}" \
+  "${XDG_CONFIG_HOME}" \
+  "${XDG_CACHE_HOME}" \
+  "${XDG_DATA_HOME}" \
+  "${XDG_RUNTIME_DIR}"
+chmod 700 "${XDG_RUNTIME_DIR}"
+
+Xvfb :99 -screen 0 "${SCREEN_RES}" -nolisten tcp -noreset &
 XVFB_PID=$!
 
 cleanup() {
@@ -29,7 +43,13 @@ if [[ "${RECORD_VIDEO}" == "1" ]]; then
   FFMPEG_PID=$!
 fi
 
+# Note: Hard isolation is enforced at the container boundary (--cap-drop=ALL,
+# --security-opt=no-new-privileges:true, --read-only, non-root user, --pids-limit).
+# --no-sandbox is required inside unprivileged cap-dropped containers because
+# Chromium's nested user-namespace sandbox cannot clone namespaces without caps.
 exec chromium \
+  --no-sandbox \
+  --disable-setuid-sandbox \
   --no-first-run \
   --no-default-browser-check \
   --disable-background-networking \
@@ -40,5 +60,6 @@ exec chromium \
   --user-data-dir=/tmp/omega-sandbox/chrome-profile \
   --remote-debugging-address=0.0.0.0 \
   --remote-debugging-port="${CDP_PORT}" \
+  --remote-allow-origins=* \
   --window-size=1280,720 \
   about:blank

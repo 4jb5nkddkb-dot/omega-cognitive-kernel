@@ -63,6 +63,14 @@ class TestOmegaSandboxFleet(unittest.TestCase):
         self.assertEqual(len(report["results"]), 4)
         self.assertTrue(all(r["zero_credential_verified"] for r in report["results"]))
 
+    def test_entrypoint_compatible_with_cap_drop_and_readonly_rootfs(self) -> None:
+        entrypoint = (REPO_ROOT / "deploy" / "sandbox" / "worker-entrypoint.sh").read_text(encoding="utf-8")
+        self.assertIn("--no-sandbox", entrypoint)
+        self.assertIn("--disable-setuid-sandbox", entrypoint)
+        self.assertIn('export HOME="/tmp/omega-sandbox/home"', entrypoint)
+        self.assertIn('export XDG_CACHE_HOME="/tmp/omega-sandbox/cache"', entrypoint)
+        self.assertIn("--remote-allow-origins=*", entrypoint)
+
 
 if __name__ == "__main__":
     unittest.main()
