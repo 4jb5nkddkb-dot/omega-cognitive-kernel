@@ -19,14 +19,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 RUN useradd --create-home --shell /bin/bash --uid 10001 omega \
-    && mkdir -p /tmp/omega-sandbox /home/omega/.cache \
-    && chown -R omega:omega /tmp/omega-sandbox /home/omega
+    && mkdir -p /home/omega/.cache \
+    && chown -R omega:omega /home/omega
 
 COPY worker-entrypoint.sh /usr/local/bin/worker-entrypoint.sh
 RUN chmod 0755 /usr/local/bin/worker-entrypoint.sh
 
 USER omega
-WORKDIR /tmp/omega-sandbox
+# Keep WORKDIR at /tmp so Docker does not auto-create /tmp/omega-sandbox as root:root 0755
+# on top of the runtime tmpfs mount before the non-root entrypoint runs.
+WORKDIR /tmp
 
 EXPOSE 9222
 
