@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Omega Cognitive Kernel — Live Adaptive Guardrail Demo</title>
-  <meta name="description" content="Zero-install interactive demo of Omega Cognitive Kernel v3.2.0: sensor fault rejection, bounded adaptive throttling, and Active vs Shadow guardrails." />
+  <meta name="description" content="Zero-install interactive demo of Omega Cognitive Kernel v4.4.0: sensor fault rejection, bounded adaptive throttling, Active vs Shadow guardrails, and L0/L1/L2 dual-brain governance." />
   <style>
     :root {
       --bg: #0b0f19;
@@ -371,7 +371,33 @@
       color: var(--ink2);
       overflow-x: auto;
     }
+    .release-strip {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin: 18px 0 14px;
+    }
+    .release-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .release-card h4 {
+      margin: 0 0 6px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--teal);
+      letter-spacing: 0.01em;
+    }
+    .release-card p {
+      margin: 0;
+      font-size: 12.5px;
+      line-height: 1.55;
+      color: var(--mute);
+    }
     @media (max-width: 960px) {
+      .release-strip { grid-template-columns: 1fr; }
       .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
       .bottom-grid, .code-grid { grid-template-columns: 1fr; }
       .phase-banner { margin-left: 0; }
@@ -387,7 +413,7 @@
       <div class="brand">
         <span class="brand-mark">Ω</span>
         <span>Omega Cognitive Kernel</span>
-        <span class="badge mono">v3.2.0</span>
+        <span class="badge mono">v4.4.0</span>
       </div>
       <nav class="nav-links">
         <a href="https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel" target="_blank" rel="noopener noreferrer" class="primary">GitHub</a>
@@ -498,18 +524,34 @@
       </div>
     </section>
 
-    <details class="local-box">
-      <summary data-i18n="localTitle">Run locally in 60 seconds (Python, Rust, MCP Server, or Docker Compose)</summary>
-      <div class="code-grid">
-        <pre class="cmd mono"># Python (PyPI v3.2.0 — Linux/macOS/Windows wheels)
-pip install omega-cognitive-kernel
+    <section class="release-strip" aria-label="v4.4.0 highlights">
+      <div class="release-card">
+        <h4 data-i18n="rel1Title">L0 / L1 / L2 Kernel Governance</h4>
+        <p data-i18n="rel1Desc">L2MetaLayer write-mutex arbitration, L1 Shadow trial with auto-rollback, and a fixed /sandbox 0–100 selection-pressure gate.</p>
+      </div>
+      <div class="release-card">
+        <h4 data-i18n="rel2Title">Dual-Brain 3-Slot Control Panel</h4>
+        <p data-i18n="rel2Desc">Independent local / remote-1 / remote-2 model switches, OpenAI-compatible presets, and one-command local Control Panel.</p>
+      </div>
+      <div class="release-card">
+        <h4 data-i18n="rel3Title">Akashic Reflection &amp; DPO/SFT Flywheel</h4>
+        <p data-i18n="rel3Desc">Post-run Akashic reflection with human-gated domain lesson injection plus one-click DPO &amp; SFT training dataset export.</p>
+      </div>
+    </section>
 
-# Rust crate (crates.io v3.2.0, optional otel &amp; sqlite)
-cargo add omega-cognitive-kernel --features otel</pre>
-        <pre class="cmd mono"># Full local Prometheus + Grafana + OTLP demo stack
+    <details class="local-box">
+      <summary data-i18n="localTitle">Run locally in 60 seconds (Python, Rust, Control Panel, or Docker Compose)</summary>
+      <div class="code-grid">
+        <pre class="cmd mono"># Python (PyPI v4.4.0 — Linux/macOS/Windows wheels)
+pip install -U omega-cognitive-kernel
+
+# Rust crate (crates.io v4.4.0, optional otel &amp; sqlite)
+cargo add omega-cognitive-kernel@4.4.0 --features otel</pre>
+        <pre class="cmd mono"># Launch local Dual-Brain Control Panel or Prometheus + Grafana stack
+omega-kernel panel
+# or full observability stack:
 git clone https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel
-cd omega-cognitive-kernel/examples/observability
-docker compose up</pre>
+cd omega-cognitive-kernel/examples/observability &amp;&amp; docker compose up</pre>
       </div>
     </details>
   </div>
@@ -544,7 +586,13 @@ docker compose up</pre>
           legOver: "Model Overload Zone",
           logTitle: "Deterministic Decision & Audit Log",
           promTitle: "Live Prometheus / OTLP Metric Snapshot",
-          localTitle: "Run locally in 60 seconds (Python, Rust, MCP Server, or Docker Compose)",
+          rel1Title: "L0 / L1 / L2 Kernel Governance",
+          rel1Desc: "L2MetaLayer write-mutex arbitration, L1 Shadow trial with auto-rollback, and a fixed /sandbox 0–100 selection-pressure gate.",
+          rel2Title: "Dual-Brain 3-Slot Control Panel",
+          rel2Desc: "Independent local / remote-1 / remote-2 model switches, OpenAI-compatible presets, and one-command local Control Panel.",
+          rel3Title: "Akashic Reflection & DPO/SFT Flywheel",
+          rel3Desc: "Post-run Akashic reflection with human-gated domain lesson injection plus one-click DPO & SFT training dataset export.",
+          localTitle: "Run locally in 60 seconds (Python, Rust, Control Panel, or Docker Compose)",
           phaseHealthy: "Healthy",
           phaseNoise: "Sensor Noise Burst (low confidence)",
           phaseOverload: "Upstream Overload (high confidence)",
@@ -578,7 +626,13 @@ docker compose up</pre>
           legOver: "上游过载区间",
           logTitle: "确定性决策与审计日志",
           promTitle: "实时 Prometheus / OTLP 指标快照",
-          localTitle: "60 秒本地运行（Python、Rust、MCP Server 或 Docker Compose）",
+          rel1Title: "L0 / L1 / L2 内核垂直治理",
+          rel1Desc: "L2MetaLayer 写互斥仲裁、L1 影子试跑与自动回滚，以及固定 /sandbox 练兵场 0–100 分选择压门控。",
+          rel2Title: "双脑三槽独立开关控制台",
+          rel2Desc: "本地 / 远程 1 / 远程 2 独立模型开关、OpenAI 兼容服务商预设，以及一条命令启动本地双脑控制面。",
+          rel3Title: "阿卡西复盘与 DPO/SFT 飞轮",
+          rel3Desc: "运行后阿卡西自动复盘与人工审签按域注入经验，并支持一键导出 DPO / SFT 训练集。",
+          localTitle: "60 秒本地运行（Python、Rust、双脑控制台或 Docker Compose）",
           phaseHealthy: "健康流量",
           phaseNoise: "传感器噪点爆发（低置信度）",
           phaseOverload: "真实上游过载（高置信度）",
