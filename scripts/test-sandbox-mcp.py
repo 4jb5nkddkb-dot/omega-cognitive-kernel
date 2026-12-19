@@ -108,5 +108,13 @@ class TestOmegaSandboxMCP(unittest.TestCase):
         self.assertIn("WORKDIR /tmp", df_text)
 
 
+    def test_tmpfs_io_avoids_docker_cp_and_supports_kicad6_and_7(self) -> None:
+        src = (REPO_ROOT / "scripts" / "omega-sandbox-mcp.py").read_text(encoding="utf-8")
+        self.assertNotIn('"docker", "cp"', src)
+        self.assertIn("def _write_container_bytes", src)
+        self.assertIn("def _read_container_bytes", src)
+        self.assertIn("import pcbnew", src)
+        self.assertIn('shutil.which("kicad-cli")', src)
+
 if __name__ == "__main__":
     unittest.main()

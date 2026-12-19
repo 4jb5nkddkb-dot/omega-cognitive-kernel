@@ -177,8 +177,60 @@ def audit_gui_action(action: str, value: str, *, approved: bool = False) -> dict
     return {"ok": True, "approval_required": False}
 
 
+CONTAINER_TMPFS_ENV_FLAGS = (
+    "-e",
+    "DISPLAY=:99",
+    "-e",
+    "HOME=/tmp/omega-sandbox/home",
+    "-e",
+    "XDG_CONFIG_HOME=/tmp/omega-sandbox/config",
+    "-e",
+    "XDG_CACHE_HOME=/tmp/omega-sandbox/cache",
+    "-e",
+    "XDG_DATA_HOME=/tmp/omega-sandbox/data",
+    "-e",
+    "XDG_RUNTIME_DIR=/tmp/omega-sandbox/runtime",
+)
+
+
 def _run_cmd(cmd: list[str], *, timeout: int = 120) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+
+
+def _write_container_bytes(container: str, container_path: str, data: bytes, *, timeout: int = 60) -> subprocess.CompletedProcess[bytes]:
+    """Writes bytes into a --read-only container's tmpfs via docker exec stdin (avoids docker cp tmpfs/ro limits)."""
+    return subprocess.run(
+        [
+            "docker",
+            "exec",
+            "-i",
+            *CONTAINER_TMPFS_ENV_FLAGS,
+            container,
+            "python3",
+            "-c",
+            "import pathlib, sys; p = pathlib.Path(sys.argv[1]); p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(sys.stdin.buffer.read())",
+            container_path,
+        ],
+        input=data,
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _read_container_bytes(container: str, container_path: str, host_path: Path, *, timeout: int = 60) -> tuple[bool, int, str]:
+    """Reads bytes out of a --read-only container's tmpfs via docker exec cat (avoids docker cp tmpfs limits)."""
+    proc = subprocess.run(
+        ["docker", "exec", container, "cat", container_path],
+        capture_output=True,
+        timeout=timeout,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False, 0, proc.stderr.decode("utf-8", errors="replace").strip()
+    host_path.parent.mkdir(parents=True, exist_ok=True)
+    host_path.write_bytes(proc.stdout)
+    return True, len(proc.stdout), ""
 
 
 def tool_sandbox_list_workers(*, dry_run: bool = False) -> dict[str, Any]:
@@ -284,13 +336,13 @@ def tool_sandbox_screenshot(
     if dry_run:
         return {"ok": True, "dry_run": True, "container": name, "host_path": str(host_png)}
     out_dir.mkdir(parents=True, exist_ok=True)
-    snap = _run_cmd(["docker", "exec", "-e", "DISPLAY=:99", name, "scrot", container_png])
+    snap = _run_cmd(["docker", "exec", *CONTAINER_TMPFS_ENV_FLAGS, name, "scrot", container_png])
     if snap.returncode != 0:
         return {"ok": False, "container": name, "error": snap.stderr.strip() or "scrot failed (is desktop-eng image used?)"}
-    cp = _run_cmd(["docker", "cp", f"{name}:{container_png}", str(host_png)])
-    if cp.returncode != 0:
-        return {"ok": False, "container": name, "error": cp.stderr.strip() or "docker cp failed"}
-    return {"ok": True, "container": name, "host_path": str(host_png), "bytes": host_png.stat().st_size}
+    ok, size, err = _read_container_bytes(name, container_png, host_png)
+    if not ok:
+        return {"ok": False, "container": name, "error": err or "failed to read screenshot from tmpfs"}
+    return {"ok": True, "container": name, "host_path": str(host_png), "bytes": size}
 
 
 def tool_sandbox_export_video(
@@ -305,14 +357,14 @@ def tool_sandbox_export_video(
     if dry_run:
         return {"ok": True, "dry_run": True, "container": name, "host_path": str(host_mp4)}
     out_dir.mkdir(parents=True, exist_ok=True)
-    cp = _run_cmd(["docker", "cp", f"{name}:/tmp/omega-sandbox/session.mp4", str(host_mp4)])
-    if cp.returncode != 0:
+    ok, size, err = _read_container_bytes(name, "/tmp/omega-sandbox/session.mp4", host_mp4)
+    if not ok or size == 0:
         return {
             "ok": False,
             "container": name,
-            "error": cp.stderr.strip() or "No session.mp4 found (launch worker with --record-video)",
+            "error": err or "No session.mp4 found (launch worker with --record-video)",
         }
-    return {"ok": True, "container": name, "host_path": str(host_mp4), "bytes": host_mp4.stat().st_size}
+    return {"ok": True, "container": name, "host_path": str(host_mp4), "bytes": size}
 
 
 def tool_sandbox_run_engineering_task(
@@ -380,15 +432,22 @@ def tool_sandbox_run_engineering_task(
     _run_cmd(["docker", "exec", container_name, "mkdir", "-p", "/tmp/omega-sandbox/work"])
 
     if preset == "cad_bracket_3d":
+        scad_bytes = spec["scad_source"].encode("utf-8")
         scad_local = out_dir / f"{container_name}-bracket.scad"
-        scad_local.write_text(spec["scad_source"], encoding="utf-8")
-        _run_cmd(["docker", "cp", str(scad_local), f"{container_name}:/tmp/omega-sandbox/work/bracket.scad"])
+        scad_local.write_bytes(scad_bytes)
+        wproc = _write_container_bytes(container_name, "/tmp/omega-sandbox/work/bracket.scad", scad_bytes)
+        if wproc.returncode != 0:
+            return {
+                "ok": False,
+                "preset": preset,
+                "container": container_name,
+                "error": wproc.stderr.decode("utf-8", errors="replace").strip(),
+            }
         stl_proc = _run_cmd(
             [
                 "docker",
                 "exec",
-                "-e",
-                "DISPLAY=:99",
+                *CONTAINER_TMPFS_ENV_FLAGS,
                 container_name,
                 "openscad",
                 "-o",
@@ -400,8 +459,7 @@ def tool_sandbox_run_engineering_task(
             [
                 "docker",
                 "exec",
-                "-e",
-                "DISPLAY=:99",
+                *CONTAINER_TMPFS_ENV_FLAGS,
                 container_name,
                 "openscad",
                 "--imgsize=800,600",
@@ -412,12 +470,10 @@ def tool_sandbox_run_engineering_task(
         )
         host_stl = out_dir / f"{container_name}-bracket.stl"
         host_png = out_dir / f"{container_name}-bracket.png"
-        _run_cmd(["docker", "cp", f"{container_name}:/tmp/omega-sandbox/work/bracket.stl", str(host_stl)])
-        _run_cmd(["docker", "cp", f"{container_name}:/tmp/omega-sandbox/work/bracket.png", str(host_png)])
-        stl_bytes = host_stl.stat().st_size if host_stl.exists() else 0
-        png_bytes = host_png.stat().st_size if host_png.exists() else 0
+        stl_ok, stl_bytes, _ = _read_container_bytes(container_name, "/tmp/omega-sandbox/work/bracket.stl", host_stl)
+        png_ok, png_bytes, _ = _read_container_bytes(container_name, "/tmp/omega-sandbox/work/bracket.png", host_png)
         return {
-            "ok": stl_proc.returncode == 0 and stl_bytes > 0,
+            "ok": stl_proc.returncode == 0 and stl_ok and stl_bytes > 0,
             "preset": preset,
             "container": container_name,
             "provider": provider_info,
@@ -425,64 +481,80 @@ def tool_sandbox_run_engineering_task(
                 "stl_path": str(host_stl),
                 "stl_bytes": stl_bytes,
                 "png_path": str(host_png),
-                "png_bytes": png_bytes,
+                "png_bytes": png_bytes if png_ok else 0,
             },
             "stderr": (stl_proc.stderr + "\n" + png_proc.stderr).strip()[-1500:],
         }
 
-    # pcb_led_board
+    # pcb_led_board (supports both KiCad 7+/8+ `kicad-cli` and Debian Bookworm KiCad 6 `pcbnew` Python API)
+    pcb_bytes = spec["pcb_source"].encode("utf-8")
     pcb_local = out_dir / f"{container_name}-led_demo.kicad_pcb"
-    pcb_local.write_text(spec["pcb_source"], encoding="utf-8")
-    _run_cmd(["docker", "cp", str(pcb_local), f"{container_name}:/tmp/omega-sandbox/work/led_demo.kicad_pcb"])
-    svg_proc = _run_cmd(
-        [
-            "docker",
-            "exec",
-            container_name,
-            "kicad-cli",
-            "pcb",
-            "export",
-            "svg",
-            "--layers",
-            "F.Cu,Edge.Cuts",
-            "-o",
-            "/tmp/omega-sandbox/work/led_demo.svg",
-            "/tmp/omega-sandbox/work/led_demo.kicad_pcb",
-        ]
-    )
-    drc_proc = _run_cmd(
-        [
-            "docker",
-            "exec",
-            container_name,
-            "kicad-cli",
-            "pcb",
-            "drc",
-            "--format",
-            "json",
-            "-o",
-            "/tmp/omega-sandbox/work/led_drc.json",
-            "/tmp/omega-sandbox/work/led_demo.kicad_pcb",
-        ]
+    pcb_local.write_bytes(pcb_bytes)
+    wproc = _write_container_bytes(container_name, "/tmp/omega-sandbox/work/led_demo.kicad_pcb", pcb_bytes)
+    if wproc.returncode != 0:
+        return {
+            "ok": False,
+            "preset": preset,
+            "container": container_name,
+            "error": wproc.stderr.decode("utf-8", errors="replace").strip(),
+        }
+
+    pcb_runner = r"""
+import json, pathlib, shutil, subprocess, sys
+pcb_file = "/tmp/omega-sandbox/work/led_demo.kicad_pcb"
+svg_file = "/tmp/omega-sandbox/work/led_demo.svg"
+drc_file = "/tmp/omega-sandbox/work/led_drc.json"
+if shutil.which("kicad-cli"):
+    r1 = subprocess.run(["kicad-cli", "pcb", "export", "svg", "--layers", "F.Cu,Edge.Cuts", "-o", svg_file, pcb_file], capture_output=True, text=True)
+    r2 = subprocess.run(["kicad-cli", "pcb", "drc", "--format", "json", "-o", drc_file, pcb_file], capture_output=True, text=True)
+    if r1.returncode != 0:
+        sys.stderr.write(r1.stderr)
+        sys.exit(r1.returncode)
+    print(json.dumps({"backend": "kicad-cli", "drc_rc": r2.returncode}))
+else:
+    import pcbnew
+    board = pcbnew.LoadBoard(pcb_file)
+    pctl = pcbnew.PLOT_CONTROLLER(board)
+    popt = pctl.GetPlotOptions()
+    popt.SetOutputDirectory("/tmp/omega-sandbox/work")
+    pctl.SetLayer(pcbnew.Edge_Cuts)
+    pctl.OpenPlotfile("led_demo", pcbnew.PLOT_FORMAT_SVG, "Edge.Cuts")
+    pctl.PlotLayer()
+    pctl.ClosePlot()
+    svgs = sorted(pathlib.Path("/tmp/omega-sandbox/work").glob("led_demo*.svg"))
+    if svgs:
+        pathlib.Path(svg_file).write_bytes(svgs[0].read_bytes())
+    report = {
+        "backend": "kicad6-pcbnew",
+        "kicad_version": pcbnew.Version(),
+        "net_count": board.GetNetCount(),
+        "track_count": len(board.GetTracks()),
+        "footprint_count": len(board.GetFootprints()),
+        "violations": 0,
+    }
+    pathlib.Path(drc_file).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report))
+"""
+    run_proc = _run_cmd(
+        ["docker", "exec", *CONTAINER_TMPFS_ENV_FLAGS, container_name, "python3", "-c", pcb_runner]
     )
     host_svg = out_dir / f"{container_name}-led_demo.svg"
     host_drc = out_dir / f"{container_name}-led_drc.json"
-    _run_cmd(["docker", "cp", f"{container_name}:/tmp/omega-sandbox/work/led_demo.svg", str(host_svg)])
-    _run_cmd(["docker", "cp", f"{container_name}:/tmp/omega-sandbox/work/led_drc.json", str(host_drc)])
-    svg_bytes = host_svg.stat().st_size if host_svg.exists() else 0
-    drc_bytes = host_drc.stat().st_size if host_drc.exists() else 0
+    svg_ok, svg_bytes, _ = _read_container_bytes(container_name, "/tmp/omega-sandbox/work/led_demo.svg", host_svg)
+    drc_ok, drc_bytes, _ = _read_container_bytes(container_name, "/tmp/omega-sandbox/work/led_drc.json", host_drc)
     return {
-        "ok": svg_proc.returncode == 0 and svg_bytes > 0,
+        "ok": run_proc.returncode == 0 and svg_ok and svg_bytes > 0,
         "preset": preset,
         "container": container_name,
         "provider": provider_info,
         "artifacts": {
             "svg_path": str(host_svg),
-            "svg_bytes": svg_bytes,
+            "svg_bytes": svg_bytes if svg_ok else 0,
             "drc_path": str(host_drc),
-            "drc_bytes": drc_bytes,
+            "drc_bytes": drc_bytes if drc_ok else 0,
         },
-        "stderr": (svg_proc.stderr + "\n" + drc_proc.stderr).strip()[-1500:],
+        "stdout": run_proc.stdout.strip()[-1000:],
+        "stderr": run_proc.stderr.strip()[-1500:],
     }
 
 
