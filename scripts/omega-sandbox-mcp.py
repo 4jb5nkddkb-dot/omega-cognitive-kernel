@@ -96,7 +96,7 @@ difference() {
         "title": "Minimal KiCad PCB Board Verification & SVG Export (kicad-cli)",
         "domain": "pcb_layout",
         "required_binary": "kicad-cli",
-        "pcb_source": """(kicad_pcb (version 20221018) (generator omega_sandbox_mcp)
+        "pcb_source": """(kicad_pcb (version 20211014) (generator omega_sandbox_mcp)
   (general (thickness 1.6))
   (paper "A4")
   (layers
@@ -107,7 +107,7 @@ difference() {
   (net 0 "")
   (net 1 "VCC")
   (net 2 "GND")
-  (gr_rect (start 100 100) (end 120 115) (stroke (width 0.15) (type solid)) (layer "Edge.Cuts"))
+  (gr_rect (start 100 100) (end 120 115) (layer "Edge.Cuts") (width 0.15) (fill none))
 )
 """,
         "outputs": ["/tmp/omega-sandbox/work/led_demo.svg", "/tmp/omega-sandbox/work/led_drc.json"],
@@ -521,12 +521,15 @@ else:
     pctl.OpenPlotfile("led_demo", pcbnew.PLOT_FORMAT_SVG, "Edge.Cuts")
     pctl.PlotLayer()
     pctl.ClosePlot()
+    plot_out = pathlib.Path(pctl.GetPlotFileName()) if hasattr(pctl, "GetPlotFileName") else None
     svgs = sorted(pathlib.Path("/tmp/omega-sandbox/work").glob("led_demo*.svg"))
-    if svgs:
-        pathlib.Path(svg_file).write_bytes(svgs[0].read_bytes())
+    src_svg = plot_out if (plot_out and plot_out.exists()) else (svgs[0] if svgs else None)
+    if src_svg and src_svg.resolve() != pathlib.Path(svg_file).resolve():
+        pathlib.Path(svg_file).write_bytes(src_svg.read_bytes())
+    ver_fn = getattr(pcbnew, "Version", None) or getattr(pcbnew, "GetBuildVersion", None)
     report = {
         "backend": "kicad6-pcbnew",
-        "kicad_version": pcbnew.Version(),
+        "kicad_version": ver_fn() if callable(ver_fn) else "kicad6",
         "net_count": board.GetNetCount(),
         "track_count": len(board.GetTracks()),
         "footprint_count": len(board.GetFootprints()),

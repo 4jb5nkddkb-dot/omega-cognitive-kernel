@@ -115,6 +115,8 @@ class TestOmegaSandboxMCP(unittest.TestCase):
         self.assertIn("def _read_container_bytes", src)
         self.assertIn("import pcbnew", src)
         self.assertIn('shutil.which("kicad-cli")', src)
+        self.assertIn("(version 20211014)", src)
+        self.assertNotIn("(stroke (width", src)
 
 if __name__ == "__main__":
     unittest.main()
