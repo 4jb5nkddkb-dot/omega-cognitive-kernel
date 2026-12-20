@@ -3,6 +3,11 @@ use crate::prelude::*;
 
 use core::f64::consts::PI;
 
+/// Threshold for high frequency ratio above which L1 spectral reflection
+/// considers the signal to have significant high-frequency content.
+/// Values below this threshold indicate the signal is predominantly low-frequency.
+pub const SPECTRAL_HIGH_FREQ_RATIO_THRESHOLD: f64 = 0.35;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 /// Data structure representing spectral bin.
 pub struct SpectralBin {
@@ -186,7 +191,7 @@ mod tests {
 
         let step = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
         let patch = reflector.reflect_and_patch(&step).expect("step wakes L1");
-        assert!(patch.high_freq_ratio < 0.35);
+        assert!(patch.high_freq_ratio < SPECTRAL_HIGH_FREQ_RATIO_THRESHOLD);
         let restored = L1SpectralReflector::inverse_restore(&patch.filtered_spectrum);
         assert_eq!(restored.len(), 8);
         assert!(restored[7] > restored[0]);
