@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [4.5.0] - 2026-12-19
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v4.5.0.md).
+
+### Added & Improved
+- **Hard-Isolated Multi-Worker Docker Sandbox Fleet (`#489`, `#490`, `#491`):**
+  - Added hardened Docker sandbox workers (`deploy/sandbox/Dockerfile`, `deploy/sandbox/worker-entrypoint.sh`) and stdlib 1–8 worker fleet orchestrator (`scripts/omega-sandbox-fleet.py`) with `--rm`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--read-only`, `--pids-limit 256`, `mode=1777` `tmpfs`, loopback-only CDP, `ffmpeg` X11 video recording, and `audit_no_secret_leak()` zero-credential host routing.
+- **Desktop Engineering Profile & Model-Neutral MCP Bridge (`#492`, `#493`, `#494`):**
+  - Added `deploy/sandbox/Dockerfile.desktop-eng` (`--profile desktop-eng`: OpenSCAD, SolveSpace, KiCad, `xdotool`, `scrot`) and `scripts/omega-sandbox-mcp.py` (6 MCP JSON-RPC 2.0 stdio tools, 9 model-neutral providers, allowlisted execution, fail-closed GUI approval gate, `docker exec` streaming `tmpfs` I/O, and KiCad 6 `pcbnew` + KiCad 7+ `kicad-cli` compatibility).
+- **Zero-Dependency Tailscale Mobile Artifact Preview (`#495`):**
+  - Added `scripts/omega-sandbox-preview.py` (and `scripts/test-sandbox-preview.py`), a pure-stdlib mobile-first web gallery for `reports/sandbox-artifacts` that auto-binds to Tailscale IPv4 (`100.x.y.z`) or `127.0.0.1` fallback with strict path-traversal and extension allowlist protection.
+- **Reproducible Benchmark, Demo GIF & CI Tooling (`#483`, `#484`, `#486`, `#487`, `#488`):**
+  - Added reproducible `v4.4.0` benchmark report and 18.6s demo GIF, hardened live eval retries/`409` attach handling, synced web demos, and added docs fast-skip CI filtering.
+
 ## [4.4.0] - 2026-12-18
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v4.4.0.md).
