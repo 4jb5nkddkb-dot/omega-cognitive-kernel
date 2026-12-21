@@ -104,7 +104,7 @@ curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kern
 
 Adaptive systems often require retraining/fine-tuning or allow unrestricted code changes that are difficult to inspect and reverse. Omega takes a narrower approach: online adaptation is expressed as bounded `RuleEffect` data and validated `L2Policy` snapshots, persisted as cognitive state, and exposed through audit and replay surfaces.
 
-The latest release is `v4.5.0` (including the hard-isolated Docker sandbox fleet, desktop engineering MCP bridge, and Tailscale mobile preview — see [`docs/DOCKER_SANDBOX_FLEET.md`](docs/DOCKER_SANDBOX_FLEET.md)). Check the linked package registries and Releases page for published artifacts and checksums.
+The latest release is `v5.0.0` (freezing the four `v5.x` contracts, folding the hard-isolated Docker sandbox fleet & MCP gateway into native `omega-kernel sandbox`, and adding the unified Tailscale mobile HITL/kill-switch console — see [`docs/ROADMAP_v5.0.md`](docs/ROADMAP_v5.0.md) and [`docs/CONTRACTS_v5.0.md`](docs/CONTRACTS_v5.0.md)). Check the linked package registries and Releases page for published artifacts and checksums.
 
 ## Project roadmap
 
