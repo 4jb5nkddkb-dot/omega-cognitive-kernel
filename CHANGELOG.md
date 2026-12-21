@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [5.0.1] - 2026-12-20
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v5.0.1.md).
+
+### Added & Improved
+- **Embedded Pure-Rust Tailscale Mobile Console (`#503`):** Embedded the Tailscale mobile console (`src/cli/sandbox/console.rs`, zero new external crate dependencies) directly inside the `omega-kernel` single binary so `omega-kernel sandbox console` runs out-of-the-box from standalone release archives with zero Python or repository checkout dependency, providing one-tap HITL approvals backed directly by Rust `ApprovalStore`, one-tap emergency kill-switch abort/resume, and the path-traversal-hardened 3D/PCB/video artifact gallery.
+
 ## [5.0.0] - 2026-12-20
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v5.0.0.md).
