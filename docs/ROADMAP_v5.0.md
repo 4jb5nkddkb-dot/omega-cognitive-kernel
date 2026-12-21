@@ -20,7 +20,7 @@ By `v4.5.0`, the full end-to-end stack is proven on real hardware (hard-isolated
 | `src/planning/` (`ShortHorizonPlanner`, 133 lines) | Frozen, `0` callers | **Removed** from source tree & root exports | Phase 1 (Done) |
 | `src/reactor/` (`PriorityReactor`, 91 lines) | Frozen, `0` callers | **Removed** from source tree & root exports | Phase 1 (Done) |
 | Standalone `reqwest` Cargo feature | 1 `#[cfg]` site; `ureq` is default | **Folded into `async`** (`dep:reqwest` + `dep:url`) | Phase 1 (Done) |
-| `src/introspect/` (`EntropyWatchdog`, 69 lines) | Deferred freeze, `0` callers | **Wire into `DualBrainRunner` or remove** before `v5.0.0` tag | Phase 2 |
+| `src/introspect/` (`EntropyWatchdog`, 69 lines) | Deferred freeze, `0` callers | **Wired into `DualBrainRouter`** (fast-action Shannon-entropy dead-loop escalation) | Phase 2 (Done) |
 | Multi-binary sprawl (`omega-audit-panel`, `omega-dashboard`) | 3 binaries + 2 web UIs | Converge on single primary CLI `omega-kernel` (audit panel as subcommand; GUI strictly opt-in or externalized) | Phase 4 |
 | Legacy root/doc clutter (`memory-bank/`, old `v0.x`–`v2.x` specs) | Historical artifacts | Archive cleanly without breaking release-note links | Phase 4 |
 
@@ -50,6 +50,6 @@ Once frozen in `v5.0.0`, these 4 interfaces remain backward-compatible across th
 ## 4. Four-Phase Execution Plan
 
 - **Phase 1 — Pure Pruning & Roadmap Baseline (PR `#1`):** Remove the 4 frozen zero-caller modules (1,125 lines), fold standalone `reqwest` into `async`, update audit/integration docs, and publish this v5.0 roadmap.
-- **Phase 2 — Contract Freeze & Core Surface Trim:** Decide `introspect::EntropyWatchdog` (wire or remove), lock `Policy v5`, freeze Akashic/Alaya v5 schemas, trim root `pub use` exports, and align `bindings/python/`.
+- **Phase 2 — Contract Freeze & Core Surface Trim (Done):** Wired `introspect::EntropyWatchdog` into `DualBrainRouter`, froze all 4 contracts in `src/contracts.rs` + [CONTRACTS_v5.0.md](CONTRACTS_v5.0.md), and exposed `v5_contract_manifest()` in `bindings/python/`.
 - **Phase 3 — Native Rust Sandbox & MCP Gateway:** Port `omega-sandbox-fleet` and `omega-sandbox-mcp` into native `omega-kernel` subcommands backed directly by Rust `Policy`, `TokenBook`, and `AuditLog`.
 - **Phase 4 — Unified Tailscale Console & Mobile HITL Approval:** Merge `omega-control-panel` and `omega-sandbox-preview` into one console with mobile one-tap HITL approve/abort, verify end-to-end on Oracle Cloud ARM64 + iPhone Tailscale, then cut `v5.0.0`.

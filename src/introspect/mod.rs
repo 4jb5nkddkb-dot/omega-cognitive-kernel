@@ -1,24 +1,33 @@
 //! Shannon-entropy dead-loop and attractor watchdog.
 //!
-//! **Maintenance status:** Frozen in `v4.2.x` (Track B mainline integration candidate;
-//! see `docs/MODULE_AND_FEATURE_AUDIT.md`).
+//! Actively wired into [`crate::dual_brain::DualBrainRouter`] (`v5.0` Phase 2) to
+//! detect repetitive low-entropy fast-action loops and escalate cleanly to
+//! `SlowPlanner` without ever authorizing direct state mutation.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
 
 use serde::{Deserialize, Serialize};
 
+/// Diagnostic report produced by [`EntropyWatchdog::inspect`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EntropyReport {
+    /// Shannon entropy (base-2, in bits) of the normalized action distribution.
     pub shannon_entropy: f64,
+    /// `true` when entropy falls at or below [`EntropyWatchdog::dead_loop_threshold`].
     pub dead_loop_detected: bool,
+    /// `true` when entropy falls at or below [`EntropyWatchdog::strong_attractor_threshold`].
     pub strong_attractor_detected: bool,
+    /// Always `false`; introspection observes and escalates but never authorizes writes.
     pub write_authorized: bool,
 }
 
+/// Pure `no_std` Shannon-entropy watchdog for detecting collapsed action distributions.
 #[derive(Debug, Clone)]
 pub struct EntropyWatchdog {
+    /// Entropy ceiling (in bits) at or below which a dead loop is flagged.
     pub dead_loop_threshold: f64,
+    /// Entropy ceiling (in bits) at or below which a strong attractor is flagged.
     pub strong_attractor_threshold: f64,
 }
 
@@ -32,6 +41,7 @@ impl Default for EntropyWatchdog {
 }
 
 impl EntropyWatchdog {
+    /// Computes the Shannon entropy of a non-negative weight/probability slice.
     pub fn inspect(&self, probs: &[f64]) -> EntropyReport {
         let sum: f64 = probs
             .iter()
