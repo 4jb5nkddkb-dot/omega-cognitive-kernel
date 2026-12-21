@@ -129,3 +129,21 @@ fn cli_sandbox_mcp_list_tools_preset_and_stdio_roundtrip() {
     );
     assert_eq!(lines[1]["result"]["isError"], json!(false));
 }
+
+#[test]
+fn cli_sandbox_console_dry_run_reports_tailscale_or_loopback_status() {
+    let out = Command::new(omega_bin())
+        .args(["sandbox", "console", "--dry-run"])
+        .output()
+        .expect("run sandbox console --dry-run");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&out.stdout).expect("parse console json");
+    assert_eq!(parsed["ok"], json!(true));
+    assert_eq!(parsed["public_exposure"], json!(false));
+    assert!(parsed.get("kill_switch_active").is_some());
+    assert!(parsed.get("pending_approvals").is_some());
+}
