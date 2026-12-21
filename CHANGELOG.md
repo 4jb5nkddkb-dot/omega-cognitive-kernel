@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-12-20
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v5.0.0.md).
+
+### Breaking Changes & Pruning
+- **Orphan Module Removal & Feature Consolidation (`#498`):** Removed four frozen zero-caller modules (`src/body/`, `src/goals/`, `src/planning/`, `src/reactor/`, `-1,125` lines) and folded the standalone `reqwest` Cargo feature into `async`.
+
+### Added & Improved
+- **Frozen `v5.0` Contract Manifest & `EntropyWatchdog` Wiring (`#499`):** Added `src/contracts.rs` (`V5ContractManifest::current()`, fail-closed `is_compatible_with()`), `docs/CONTRACTS_v5.0.md`, and Python `v5_contract_manifest()`; wired `introspect::EntropyWatchdog` into `DualBrainRouter` for repetitive low-entropy fast-action dead-loop escalation (`zero` orphan modules remaining).
+- **Native Rust Sandbox Fleet & MCP Gateway (`#500`):** Folded `omega-sandbox-fleet` and `omega-sandbox-mcp` into native `omega-kernel sandbox` (`build`, `up`, `status`, `run`, `down`, `mcp`) backed directly by `V5ContractManifest`, `TokenBook` single-use HITL approval tokens, file kill switch, SHA-256 artifact hashing, and hash-chained Akashic JSONL audit logs.
+- **Unified Tailscale Mobile Console & One-Tap HITL (`#501`):** Upgraded `scripts/omega-sandbox-preview.py` with one-tap emergency kill-switch abort/resume (`/api/kill-switch/*`), one-tap HITL ticket approve/deny (`/api/approvals/*`), and unified `/api/status`, wired into `omega-kernel sandbox console`.
+
 ## [4.5.0] - 2026-12-19
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v4.5.0.md).
