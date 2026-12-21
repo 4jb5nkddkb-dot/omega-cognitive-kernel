@@ -1,14 +1,12 @@
-//! Native Rust `omega-kernel sandbox` fleet and MCP gateway subcommands (`v5.0` Phase 3).
+//! Native Rust `omega-kernel sandbox` fleet, MCP gateway, and embedded Tailscale mobile console (`v5.0.1`).
 
+pub(crate) mod console;
 pub(crate) mod fleet;
 pub(crate) mod mcp;
 
 use anyhow::Result;
 use serde_json::json;
-use std::env;
 use std::io;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::cli::args::SandboxAction;
 
@@ -132,75 +130,21 @@ pub(crate) fn handle(action: &SandboxAction) -> Result<()> {
             manifest,
             bind,
             port,
-            repo_root,
+            repo_root: _repo_root,
             dry_run,
         } => {
-            let cwd = env::current_dir().ok();
-            let exe = env::current_exe().ok();
-            let script = find_console_script(repo_root.as_deref(), cwd.as_deref(), exe.as_deref())?;
-            let python = crate::cli::panel::detect_python_binary().map_err(anyhow::Error::msg)?;
-            let mut cmd = Command::new(&python);
-            cmd.arg(&script)
-                .arg("--dir")
-                .arg(dir)
-                .arg("--state-dir")
-                .arg(state_dir)
-                .arg("--manifest")
-                .arg(manifest)
-                .arg("--bind")
-                .arg(bind)
-                .arg("--port")
-                .arg(port.to_string());
-            if let Some(ks) = kill_switch {
-                cmd.arg("--kill-switch").arg(ks);
-            }
-            if *dry_run {
-                cmd.arg("--dry-run");
-            }
-            let status = cmd
-                .status()
-                .map_err(|err| anyhow::anyhow!("failed to launch '{python}': {err}"))?;
-            if !status.success() {
-                anyhow::bail!("Tailscale console exited with status {status}");
-            }
-            Ok(())
+            let kill_switch_path = kill_switch
+                .clone()
+                .unwrap_or_else(|| state_dir.join("KILL_SWITCH"));
+            console::run_console(console::ConsoleConfig {
+                artifact_dir: dir.clone(),
+                state_dir: state_dir.clone(),
+                kill_switch_path,
+                fleet_manifest: manifest.clone(),
+                bind: bind.clone(),
+                port: *port,
+                dry_run: *dry_run,
+            })
         }
     }
-}
-
-fn find_console_script(
-    explicit_repo_root: Option<&Path>,
-    cwd: Option<&Path>,
-    exe_path: Option<&Path>,
-) -> Result<PathBuf> {
-    const REL: &str = "scripts/omega-sandbox-preview.py";
-    if let Some(root) = explicit_repo_root {
-        let candidate = root.join(REL);
-        if candidate.is_file() {
-            return Ok(candidate);
-        }
-        anyhow::bail!(
-            "Tailscale console script not found under --repo-root '{}': expected '{}'",
-            root.display(),
-            candidate.display()
-        );
-    }
-    if let Ok(env_root) = env::var("OMEGA_REPO_ROOT") {
-        let root = PathBuf::from(env_root.trim());
-        if !root.as_os_str().is_empty() {
-            let candidate = root.join(REL);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-    for start in [cwd, exe_path.and_then(Path::parent)].into_iter().flatten() {
-        for ancestor in start.ancestors() {
-            let candidate = ancestor.join(REL);
-            if candidate.is_file() {
-                return Ok(candidate);
-            }
-        }
-    }
-    anyhow::bail!("could not locate '{REL}'; run inside an omega-cognitive-kernel checkout or pass --repo-root <PATH>")
 }
