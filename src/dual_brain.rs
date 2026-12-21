@@ -12,9 +12,13 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
+use crate::introspect::{EntropyReport, EntropyWatchdog};
 use crate::l0::{
     AttributionSnapshot, AttributionTracker, AttributionTrackerConfig, HealthRegime, WitnessReceipt,
 };
+
+const ENTROPY_WINDOW_CAP: usize = 8;
+const ENTROPY_MIN_SAMPLES: usize = 4;
 
 /// Which cognitive tier produced or executed a computer-use step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +246,8 @@ pub struct DualBrainStats {
 pub struct DualBrainRouter {
     config: DualBrainConfig,
     tracker: AttributionTracker,
+    entropy_watchdog: EntropyWatchdog,
+    recent_fast_actions: Vec<String>,
     halted_reason: Option<String>,
     fast_steps: u64,
     slow_escalations: u64,
@@ -262,6 +268,8 @@ impl DualBrainRouter {
         Self {
             config,
             tracker,
+            entropy_watchdog: EntropyWatchdog::default(),
+            recent_fast_actions: Vec::new(),
             halted_reason: None,
             fast_steps: 0,
             slow_escalations: 0,
@@ -293,6 +301,29 @@ impl DualBrainRouter {
     /// Returns the append-only [`WitnessReceipt`] history collected across `ShanAgain` cycles.
     pub fn witness_history(&self) -> &[WitnessReceipt] {
         &self.witness_history
+    }
+
+    /// Inspects the Shannon entropy of the sliding window of recent fast actions.
+    ///
+    /// Returns `None` until at least `4` fast actions have been observed.
+    pub fn action_entropy_report(&self) -> Option<EntropyReport> {
+        if self.recent_fast_actions.len() < ENTROPY_MIN_SAMPLES {
+            return None;
+        }
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for key in &self.recent_fast_actions {
+            *counts.entry(key.as_str()).or_insert(0) += 1;
+        }
+        let probs: Vec<f64> = counts.values().map(|&c| c as f64).collect();
+        Some(self.entropy_watchdog.inspect(&probs))
+    }
+
+    fn record_fast_action_key(&mut self, action: &ComputerAction) {
+        let key = format!("{}:{}", action.name, action.target);
+        if self.recent_fast_actions.len() >= ENTROPY_WINDOW_CAP {
+            self.recent_fast_actions.remove(0);
+        }
+        self.recent_fast_actions.push(key);
     }
 
     /// Returns current operational counters.
@@ -380,6 +411,23 @@ impl DualBrainRouter {
             };
         }
 
+        self.record_fast_action_key(&proposal.action);
+        if let Some(report) = self.action_entropy_report() {
+            if report.dead_loop_detected {
+                self.slow_escalations = self.slow_escalations.saturating_add(1);
+                self.tracker
+                    .record_wall_hit("fast_action_entropy_dead_loop");
+                return RouteDecision::EscalateSlow {
+                    reason: format!(
+                        "fast-action entropy dead-loop detected (H={:.3} bits); escalating to slow planner",
+                        report.shannon_entropy
+                    ),
+                    regime: self.tracker.regime(),
+                    anchor: anchor.clone(),
+                };
+            }
+        }
+
         self.fast_steps = self.fast_steps.saturating_add(1);
         RouteDecision::ExecuteFast {
             action: proposal.action,
@@ -430,6 +478,7 @@ impl DualBrainRouter {
 
         self.tracker
             .mark_calibrated(plan.calibration_note, plan.verified);
+        self.recent_fast_actions.clear();
         RouteDecision::ExecuteSlow {
             action: plan.action,
             regime: self.tracker.regime(),
@@ -1089,5 +1138,57 @@ mod tests {
             approval_token: None,
         };
         assert_eq!(detect_action_corruption(&clean), None);
+    }
+
+    #[test]
+    fn entropy_watchdog_escalates_repetitive_fast_action_dead_loop() {
+        let mut router = DualBrainRouter::default();
+        let anchor = ScreenAnchor {
+            domain: "demo.local".to_string(),
+            state_hash: "state-1".to_string(),
+            summary: "loop page".to_string(),
+        };
+        let repeated = || FastProposal {
+            action: ComputerAction {
+                name: "click".to_string(),
+                target: "#stuck-btn".to_string(),
+                risk_tier: ActionRiskTier::ClickSafe,
+                expected_state_hash: None,
+                approval_token: None,
+            },
+            confidence: 0.95,
+            rationale: "retry click".to_string(),
+        };
+
+        for _ in 0..3 {
+            let decision = router.route_fast_proposal(&anchor, repeated());
+            assert!(matches!(decision, RouteDecision::ExecuteFast { .. }));
+        }
+
+        let fourth = router.route_fast_proposal(&anchor, repeated());
+        assert!(matches!(
+            fourth,
+            RouteDecision::EscalateSlow { ref reason, .. } if reason.contains("entropy dead-loop")
+        ));
+        let report = router
+            .action_entropy_report()
+            .expect("entropy report present");
+        assert!(report.dead_loop_detected);
+        assert!(!report.write_authorized);
+
+        // Slow recovery clears the dead-loop sliding window.
+        let slow = router.apply_slow_plan(SlowPlan {
+            action: ComputerAction {
+                name: "navigate".to_string(),
+                target: "https://demo.local/reset".to_string(),
+                risk_tier: ActionRiskTier::ClickSafe,
+                expected_state_hash: None,
+                approval_token: None,
+            },
+            calibration_note: "break click loop".to_string(),
+            verified: true,
+        });
+        assert!(matches!(slow, RouteDecision::ExecuteSlow { .. }));
+        assert!(router.action_entropy_report().is_none());
     }
 }
