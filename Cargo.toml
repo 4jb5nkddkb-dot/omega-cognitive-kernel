@@ -1,6 +1,6 @@
 [package]
 name = "omega-cognitive-kernel"
-version = "5.0.2"
+version = "5.0.3"
 edition = "2021"
 rust-version = "1.89"
 default-run = "omega-kernel"
@@ -24,6 +24,7 @@ include = [
   "CHANGELOG.md",
   "ARCHITECTURE.md",
   "docs/**/*",
+  "deploy/sandbox/**/*",
 ]
 
 [features]
