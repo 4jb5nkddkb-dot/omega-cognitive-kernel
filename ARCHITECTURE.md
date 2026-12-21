@@ -160,7 +160,6 @@ Public Rust fields and adapter signatures that expose string-keyed maps use `all
 
 ## Body bus, hybrid prediction, weights, and safety primitives
 
-- **`BodyBus` (`src/body/mod.rs`)**: `no_std` sensor and actuator channel (`ChannelKind`, `BodyPacket`) that enforces `write_authorized = false` by default so embodiment telemetry and actuator traffic remain decoupled from unauthorized kernel state mutation.
 - **Hybrid predictor and weight management**: `hybrid_predictor` (`src/l0/hybrid_predictor.rs`, exporting `HybridWorldPredictor`) provides hybrid world-model prediction, while `weights` (`src/memory/weights.rs`, exporting `export_weights`, `verify_weights`, `migrate_payload`, and `squash_delta_history`) handles weight snapshot verification, payload schema migration, and incremental delta compression.
 - **L1/L2 collaborative safety boundaries**:
   - `l1_shadow_mode` runs dry-run validation of proposed L1 changes without mutating committed state.

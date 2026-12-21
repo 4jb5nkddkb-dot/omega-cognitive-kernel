@@ -13,7 +13,7 @@
 | L1 Shadow mode | ✅ | `l1_shadow_mode = false` by default; dry-run validation without mutating `RuleEffect` |
 | L1/L2 write-mutex arbitration | ✅ | `L2MetaLayer::blocks_l1_write()` enforces L2 priority during active gate, defensive mode, committed policy, or cooldown |
 | L1 auto-rollback | ✅ | `OmegaOrchestrator::run_once` observes `error_delta > 0.05` and restores `previous_effect` |
-| BodyBus | ✅ | `src/body/mod.rs`: `no_std` sensor/actuator channels, `write_authorized` always `false` |
+| BodyBus | 🗄️ Removed (`v5.0` Phase 1) | Removed in `v5.0` Phase 1 (zero downstream callers; see [ROADMAP_v5.0.md](ROADMAP_v5.0.md)) |
 | Trajectory dump | ✅ | `trajectory.jsonl` when `dump_trajectory=true` |
 | CLI status shows switch | ✅ | `omega-kernel status` |
 | Weekly runtime report | ✅ | `.github/workflows/weekly-runtime-report.yml` |

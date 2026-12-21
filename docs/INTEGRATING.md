@@ -33,12 +33,11 @@ The default feature set is `std`, `cli`, `ureq`, and `toml`. These features cove
 | `ureq` | Adds the synchronous HTTP transport used by the built-in HTTP adapters and tool gate. It is included by default and is independent of the async `reqwest` path. |
 | `wasm` | Enables `getrandom`'s JavaScript backend for browser-style `wasm32-unknown-unknown` targets. It is a target integration switch, not a replacement for `std` and not a guarantee that every optional dependency supports every WASM target. |
 | `async` | Adds asynchronous adapter/runtime dependencies (`tokio` and `futures`) and includes the async HTTP transport (`reqwest`). Use it when the host needs async I/O; it is not part of the default feature set. |
-| `reqwest` | Adds the optional async HTTP transport. Enable it directly only when using an async HTTP adapter; it is also enabled by `async`. |
 | `gui` | Adds the `eframe`, `egui`, and `rfd` desktop UI dependencies and implies `toml`. The dashboard binary additionally requires `std`. |
 | `msrv` | Focused `std` subset used by the Rust `1.89` minimum-toolchain CI job (earlier `v0.14.x` releases supported Rust `1.74`). |
 | `docsrs` | Internal documentation-build marker for rendering feature availability with `doc_cfg`; applications normally should not enable it. |
 
-To use only the portable core, set `default-features = false`. Add `std` when the application needs filesystem-backed state or the product `Kernel`; add `toml`, `ureq`, `async`/`reqwest`, or `gui` only for the corresponding integration.
+To use only the portable core, set `default-features = false`. Add `std` when the application needs filesystem-backed state or the product `Kernel`; add `toml`, `ureq`, `async`, or `gui` only for the corresponding integration.
 
 ---
 
@@ -254,8 +253,8 @@ Full list and quick-start path: [examples/README.md](../examples/README.md).
 # Async file/directory/HTTP observers demo
 cargo run --example async_observer_demo --features async
 
-# With HTTP support (requires reqwest feature)
-cargo run --example async_observer_demo --features "async,reqwest"
+# With async HTTP support (included in the async feature)
+cargo run --example async_observer_demo --features async
 ```
 
 ### 7c. Quick-start: async executors
