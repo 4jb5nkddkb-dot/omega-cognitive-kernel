@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [5.0.3] - 2026-12-21
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v5.0.3.md).
+
+### Fixed
+- **Crate Packaging for Embedded Sandbox Assets:** Added `deploy/sandbox/**/*` to `Cargo.toml` `package.include` so `crates.io` and `cargo install` builds compile the embedded `sandbox build` Dockerfiles cleanly.
+
 ## [5.0.2] - 2026-12-21
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v5.0.2.md).
