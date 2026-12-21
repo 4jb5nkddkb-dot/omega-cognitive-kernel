@@ -16,6 +16,7 @@
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use omega_cognitive_kernel::contracts::{V5ContractManifest, MCP_SANDBOX_GATEWAY_VERSION};
+use omega_cognitive_kernel::runtime::approvals::ApprovalStore;
 use omega_cognitive_kernel::safety::crypto::{hex_encode, sha256};
 #[cfg(test)]
 use omega_cognitive_kernel::safety::token_book::AuthorizationToken;
@@ -26,6 +27,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use uuid::Uuid;
 
 /// Container prefix enforced for all sandbox MCP targets.
 pub(crate) const CONTAINER_PREFIX: &str = "omega-sandbox-";
@@ -134,6 +136,7 @@ else:
 pub(crate) struct SandboxMcpConfig {
     pub(crate) artifacts_dir: PathBuf,
     pub(crate) videos_dir: PathBuf,
+    pub(crate) state_dir: PathBuf,
     pub(crate) audit_log: Option<PathBuf>,
     pub(crate) kill_switch_path: Option<PathBuf>,
     pub(crate) require_hitl_token: bool,
@@ -142,11 +145,16 @@ pub(crate) struct SandboxMcpConfig {
 
 impl Default for SandboxMcpConfig {
     fn default() -> Self {
+        let state_dir = PathBuf::from(".omega-runtime");
+        let kill_switch_path = std::env::var_os("OMEGA_KILL_SWITCH_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| state_dir.join("KILL_SWITCH"));
         Self {
             artifacts_dir: PathBuf::from("reports/sandbox-artifacts"),
             videos_dir: PathBuf::from("reports/sandbox-videos"),
+            state_dir,
             audit_log: None,
-            kill_switch_path: std::env::var_os("OMEGA_KILL_SWITCH_FILE").map(PathBuf::from),
+            kill_switch_path: Some(kill_switch_path),
             require_hitl_token: false,
             token_secret: std::env::var("OMEGA_SANDBOX_TOKEN_SECRET")
                 .map(|s| s.into_bytes())
@@ -429,7 +437,12 @@ impl SandboxMcpGateway {
             || contains_blocked_shell_pattern(value);
 
         if requires_approval {
-            let token_valid = if let Some(tok_id) = approval_token {
+            let args_json = json!({
+                "container": name,
+                "action": act,
+                "value": value,
+            });
+            let mut token_valid = if let Some(tok_id) = approval_token {
                 let args_hash = gui_args_hash(&name, &act, value);
                 self.token_book.consume(
                     &self.config.token_secret,
@@ -445,6 +458,32 @@ impl SandboxMcpGateway {
                 false
             };
 
+            // Also accept single-use persistent `ApprovalStore` tickets approved via the
+            // mobile Tailscale console (`<state-dir>/approvals.json`).
+            if !token_valid {
+                if let Some(tok_id) = approval_token {
+                    if let Ok(ticket_uuid) = Uuid::parse_str(tok_id.trim()) {
+                        let approvals_path = self.config.state_dir.join("approvals.json");
+                        if let Ok(store) = ApprovalStore::open(&approvals_path) {
+                            if let Ok(Some(ticket)) = store.get(ticket_uuid) {
+                                if ticket.server == "sandbox-mcp"
+                                    && ticket.tool == "sandbox_gui_action"
+                                    && ticket.arguments == args_json
+                                {
+                                    if let Ok(Some(_)) = store.consume_approved_for_call(
+                                        ticket.task_id,
+                                        "sandbox-mcp",
+                                        "sandbox_gui_action",
+                                    ) {
+                                        token_valid = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             let authorized = if self.config.require_hitl_token {
                 token_valid
             } else {
@@ -452,13 +491,32 @@ impl SandboxMcpGateway {
             };
 
             if !authorized {
+                let reason = format!(
+                    "High-risk GUI action ({act}: {value:?}) on {name} paused for human approval."
+                );
+                let approvals_path = self.config.state_dir.join("approvals.json");
+                let approval_ticket_id = ApprovalStore::open(&approvals_path)
+                    .ok()
+                    .and_then(|store| {
+                        store
+                            .create_ticket(
+                                omega_cognitive_kernel::new_uuid(),
+                                omega_cognitive_kernel::new_uuid(),
+                                "sandbox-mcp",
+                                "sandbox_gui_action",
+                                args_json,
+                                reason.clone(),
+                                600,
+                            )
+                            .ok()
+                    })
+                    .map(|t| t.ticket_id.to_string());
                 return Ok(json!({
                     "ok": false,
                     "approval_required": true,
                     "token_required": self.config.require_hitl_token,
-                    "reason": format!(
-                        "High-risk GUI action ({act}: {value:?}) paused for human approval."
-                    ),
+                    "approval_ticket_id": approval_ticket_id,
+                    "reason": reason,
                 }));
             }
         }
@@ -1539,6 +1597,77 @@ mod tests {
         assert_eq!(lines[0]["ok"], json!(true));
         assert_eq!(lines[1]["ok"], json!(false));
         assert_eq!(lines[1]["prev_hash"], lines[0]["entry_hash"]);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn gui_action_creates_and_consumes_persistent_mobile_console_approval_ticket() {
+        let tmp = std::env::temp_dir().join(format!(
+            "omega-mcp-hitl-store-{}",
+            omega_cognitive_kernel::new_uuid()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let mut gw = SandboxMcpGateway::new(SandboxMcpConfig {
+            state_dir: tmp.clone(),
+            kill_switch_path: Some(tmp.join("KILL_SWITCH")),
+            require_hitl_token: true,
+            ..Default::default()
+        });
+
+        let blocked = gw
+            .tool_sandbox_gui_action(
+                "omega-sandbox-w1-9222",
+                "key",
+                "ctrl+alt+del",
+                false,
+                None,
+                "owner",
+                true,
+            )
+            .unwrap();
+        assert_eq!(blocked["ok"], json!(false));
+        assert_eq!(blocked["approval_required"], json!(true));
+        let ticket_id = blocked["approval_ticket_id"]
+            .as_str()
+            .expect("approval_ticket_id must be created")
+            .to_string();
+
+        let store = ApprovalStore::open(tmp.join("approvals.json")).unwrap();
+        store
+            .approve(
+                Uuid::parse_str(&ticket_id).unwrap(),
+                "mobile-console",
+                Some("approved on iPhone".to_string()),
+            )
+            .unwrap();
+
+        let allowed = gw
+            .tool_sandbox_gui_action(
+                "omega-sandbox-w1-9222",
+                "key",
+                "ctrl+alt+del",
+                false,
+                Some(&ticket_id),
+                "owner",
+                true,
+            )
+            .unwrap();
+        assert_eq!(allowed["ok"], json!(true));
+
+        let replay = gw
+            .tool_sandbox_gui_action(
+                "omega-sandbox-w1-9222",
+                "key",
+                "ctrl+alt+del",
+                false,
+                Some(&ticket_id),
+                "owner",
+                true,
+            )
+            .unwrap();
+        assert_eq!(replay["ok"], json!(false));
+        assert_eq!(replay["approval_required"], json!(true));
 
         let _ = fs::remove_dir_all(&tmp);
     }

@@ -563,7 +563,7 @@ fn render_console_html(cfg: &ConsoleConfig, host: &str, port: u16, bind_source: 
 <style>
   :root {{ --bg:#0b1020; --card:#141b33; --border:#253055; --text:#eef2ff; --muted:#9aa7cc; --accent:#5b8cff; --cad:#38bdf8; --pcb:#34d399; --video:#f472b6; --danger:#ef4444; --ok:#10b981; --warn:#f59e0b; }}
   * {{ box-sizing:border-box; }}
-  body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:14px 14px 40px; }}
+  body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:calc(14px + env(safe-area-inset-top)) 14px calc(96px + env(safe-area-inset-bottom)); }}
   header,.panel-box {{ max-width:960px; margin:0 auto 14px; background:var(--card); border:1px solid var(--border); border-radius:16px; padding:16px; }}
   .top-row {{ display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }}
   h1 {{ margin:0; font-size:1.2rem; }} h2 {{ margin:0 0 10px; font-size:1rem; }}
@@ -613,7 +613,10 @@ fn render_console_html(cfg: &ConsoleConfig, host: &str, port: u16, bind_source: 
 <header>
   <div class="top-row">
     <h1>Omega v5 原生移动控制台与成品预览</h1>
-    <button class="refresh-btn" onclick="location.reload()">刷新状态</button>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+      <button class="pill" id="auto-refresh-btn" onclick="toggleAutoRefresh()">自动刷新: 关</button>
+      <button class="refresh-btn" onclick="location.reload()">刷新状态</button>
+    </div>
   </div>
   <div class="sub">访问地址：{access_url}（{bind_source} · Rust 单二进制内嵌） · 成品目录：{root_label}</div>
   <div class="stats">
@@ -666,6 +669,28 @@ function openLightbox(url, name, lightBg) {{
   lb.classList.add('open');
 }}
 function closeLightbox() {{ document.getElementById('lightbox').classList.remove('open'); }}
+let autoRefreshTimer = null;
+function applyAutoRefresh() {{
+  const enabled = localStorage.getItem('omega_console_auto_refresh') === '1';
+  const btn = document.getElementById('auto-refresh-btn');
+  if (btn) {{
+    btn.textContent = enabled ? '自动刷新: 开 (5s)' : '自动刷新: 关';
+    btn.classList.toggle('active', enabled);
+  }}
+  if (autoRefreshTimer) {{ clearInterval(autoRefreshTimer); autoRefreshTimer = null; }}
+  if (enabled) {{
+    autoRefreshTimer = setInterval(() => {{
+      const lb = document.getElementById('lightbox');
+      if (!lb || !lb.classList.contains('open')) location.reload();
+    }}, 5000);
+  }}
+}}
+function toggleAutoRefresh() {{
+  const cur = localStorage.getItem('omega_console_auto_refresh') === '1';
+  localStorage.setItem('omega_console_auto_refresh', cur ? '0' : '1');
+  applyAutoRefresh();
+}}
+applyAutoRefresh();
 </script>
 </body>
 </html>"#,

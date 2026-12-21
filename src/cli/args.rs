@@ -888,7 +888,10 @@ pub(crate) enum SandboxAction {
         /// Optional path to append SHA-256 hash-chained Akashic JSONL audit records.
         #[arg(long)]
         audit_log: Option<PathBuf>,
-        /// Optional emergency kill-switch file path (fails closed if file exists).
+        /// Runtime state directory containing `approvals.json` and default `KILL_SWITCH` (default: `.omega-runtime`).
+        #[arg(long, default_value = ".omega-runtime")]
+        state_dir: PathBuf,
+        /// Optional emergency kill-switch file path (default: `$OMEGA_KILL_SWITCH_FILE` or `<state-dir>/KILL_SWITCH`).
         #[arg(long)]
         kill_switch: Option<PathBuf>,
         /// Enforce single-use `TokenBook` HITL tokens for high-risk GUI actions (disables legacy `approved: true`).

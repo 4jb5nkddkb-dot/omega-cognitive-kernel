@@ -20,6 +20,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+const EMBEDDED_DOCKERFILE_BROWSER: &str = include_str!("../../../deploy/sandbox/Dockerfile");
+const EMBEDDED_DOCKERFILE_DESKTOP_ENG: &str =
+    include_str!("../../../deploy/sandbox/Dockerfile.desktop-eng");
+const EMBEDDED_WORKER_ENTRYPOINT: &str =
+    include_str!("../../../deploy/sandbox/worker-entrypoint.sh");
+
 /// Default browser-isolation Docker image tag (matches deployed ARM64 image).
 pub(crate) const DEFAULT_IMAGE: &str = "omega-sandbox:v4.4.0";
 
@@ -283,6 +289,42 @@ pub(crate) fn resolve_profile_image(
     (image, dockerfile)
 }
 
+/// Ensures `deploy/sandbox` build context files exist in `docker_dir`,
+/// materializing the embedded assets when running from a standalone binary outside a repo.
+pub(crate) fn ensure_embedded_sandbox_assets(
+    docker_dir: &Path,
+    profile: SandboxProfile,
+) -> Result<bool> {
+    let target_dockerfile = docker_dir.join(profile.dockerfile_name());
+    let entrypoint = docker_dir.join("worker-entrypoint.sh");
+    if target_dockerfile.is_file() && entrypoint.is_file() {
+        return Ok(false);
+    }
+    fs::create_dir_all(docker_dir).with_context(|| {
+        format!(
+            "failed to create sandbox docker context directory {}",
+            docker_dir.display()
+        )
+    })?;
+    let browser_df = docker_dir.join("Dockerfile");
+    if !browser_df.is_file() {
+        fs::write(&browser_df, EMBEDDED_DOCKERFILE_BROWSER)?;
+    }
+    let eng_df = docker_dir.join("Dockerfile.desktop-eng");
+    if !eng_df.is_file() {
+        fs::write(&eng_df, EMBEDDED_DOCKERFILE_DESKTOP_ENG)?;
+    }
+    if !entrypoint.is_file() {
+        fs::write(&entrypoint, EMBEDDED_WORKER_ENTRYPOINT)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o755));
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) fn cmd_build(
     profile_raw: &str,
     explicit_image: Option<&str>,
@@ -291,6 +333,8 @@ pub(crate) fn cmd_build(
 ) -> Result<()> {
     let profile = SandboxProfile::parse(profile_raw)?;
     let (image, dockerfile) = resolve_profile_image(profile, explicit_image, docker_dir);
+    let needs_embedded =
+        !dockerfile.is_file() || !docker_dir.join("worker-entrypoint.sh").is_file();
     let cmd = vec![
         "docker".to_string(),
         "build".to_string(),
@@ -308,10 +352,14 @@ pub(crate) fn cmd_build(
                 "dry_run": true,
                 "profile": profile.as_str(),
                 "image": image,
+                "embedded_fallback": needs_embedded,
                 "command": cmd,
             }))?
         );
         return Ok(());
+    }
+    if needs_embedded {
+        let _ = ensure_embedded_sandbox_assets(docker_dir, profile)?;
     }
     let status = Command::new(&cmd[0])
         .args(&cmd[1..])
@@ -721,5 +769,20 @@ mod tests {
         assert!(cmd.contains(&"127.0.0.1:19222:9222".to_string()));
         assert!(cmd.contains(&"omega.managed=true".to_string()));
         assert!(cmd.contains(&"OMEGA_RECORD_VIDEO=1".to_string()));
+    }
+
+    #[test]
+    fn ensure_embedded_sandbox_assets_materializes_standalone_dockerfiles() {
+        let tmp = std::env::temp_dir().join(format!("omega-fleet-embedded-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let materialized =
+            ensure_embedded_sandbox_assets(&tmp, SandboxProfile::DesktopEng).unwrap();
+        assert!(materialized);
+        assert!(tmp.join("Dockerfile").is_file());
+        assert!(tmp.join("Dockerfile.desktop-eng").is_file());
+        assert!(tmp.join("worker-entrypoint.sh").is_file());
+        let second = ensure_embedded_sandbox_assets(&tmp, SandboxProfile::DesktopEng).unwrap();
+        assert!(!second);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }
