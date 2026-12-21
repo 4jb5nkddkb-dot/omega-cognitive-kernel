@@ -131,11 +131,20 @@ fn cli_sandbox_mcp_list_tools_preset_and_stdio_roundtrip() {
 }
 
 #[test]
-fn cli_sandbox_console_dry_run_reports_tailscale_or_loopback_status() {
+fn cli_sandbox_console_dry_run_works_standalone_outside_repo() {
+    let isolated_dir = std::env::temp_dir().join(format!(
+        "omega-console-standalone-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&isolated_dir);
+
     let out = Command::new(omega_bin())
+        .current_dir(&isolated_dir)
         .args(["sandbox", "console", "--dry-run"])
         .output()
         .expect("run sandbox console --dry-run");
+    let _ = std::fs::remove_dir_all(&isolated_dir);
+
     assert!(
         out.status.success(),
         "stderr: {}",
@@ -143,6 +152,7 @@ fn cli_sandbox_console_dry_run_reports_tailscale_or_loopback_status() {
     );
     let parsed: Value = serde_json::from_slice(&out.stdout).expect("parse console json");
     assert_eq!(parsed["ok"], json!(true));
+    assert_eq!(parsed["engine"], json!("rust-native"));
     assert_eq!(parsed["public_exposure"], json!(false));
     assert!(parsed.get("kill_switch_active").is_some());
     assert!(parsed.get("pending_approvals").is_some());
