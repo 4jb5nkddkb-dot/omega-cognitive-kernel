@@ -1,5 +1,7 @@
 # Omega Cognitive Kernel Roadmap
 
+> **Active Major Milestone (`v5.0.0`):** See the **[v5.0 Subtraction & Contract Roadmap](docs/ROADMAP_v5.0.md)** for the `v5.0` debt-removal checklist, 39-script consolidation matrix, 4 frozen contracts, and 4-phase execution plan.
+
 This roadmap describes the next development sequence for Omega Cognitive Kernel based on the current source tree, Memory Bank, changelog, benchmarks, and the existing 0.5 roadmap.
 
 The project is on the `v3.2.0` (`MIT OR Apache-2.0`) stable release line across GitHub Releases, crates.io, and PyPI (on-disk schema `7`; Adaptive Kernel Protocol v1 promoted to Stable v1; Omega Agent Runtime shipped in `v3.0.0`–`v3.2.0`). It provides the core L0/L1/L2 loop, structured `RuleEffect` and bounded `PolicySchema` adaptation, pluggable `StateStore` (`File`, `Memory`, optional `sqlite`, `AsyncStateStore`), audit/replay, checkpoints/rollback, Prometheus metrics export, Python bindings with PEP 561 stubs, `no_std` / `wasm32` targets, and an optional dashboard.

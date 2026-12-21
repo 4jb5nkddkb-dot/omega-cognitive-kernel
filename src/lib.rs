@@ -70,8 +70,6 @@ pub mod api;
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod audit;
-#[doc(hidden)]
-pub mod body;
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod checkpoint;
@@ -90,8 +88,6 @@ pub mod critic;
 pub mod dual_brain;
 #[doc(hidden)]
 pub mod error;
-#[doc(hidden)]
-pub mod goals;
 /// High-availability single-active leader lease management.
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
@@ -113,12 +109,8 @@ pub mod orchestrator;
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod persist;
-#[doc(hidden)]
-pub mod planning;
 #[cfg(feature = "std")]
 mod private_fs;
-#[doc(hidden)]
-pub mod reactor;
 /// Autonomous agent runtime contracts, async event bus, durable task queue, and budget guardrails.
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
@@ -202,13 +194,6 @@ pub use telemetry::{init_otel, OtelConfig, OtelError, OtelExporter};
 pub use types::*;
 
 // Public adapter surface — implement these to plug real world I/O into the kernel.
-pub use body::{
-    BodyBus, BodyChannelInfo, BodyCommandProposal, BodyPacket, BodyPacketStatus, BodySummary,
-    ChannelKind,
-};
-pub use goals::{
-    GoalNode, GoalStatus, GoalTree, GoalTreeSummary, IntrinsicMotivation, IntrinsicSignal,
-};
 pub use introspect::{EntropyReport, EntropyWatchdog};
 pub use l0::bandit_decision::{BanditUcbDecisionMaker, BanditUcbSnapshot};
 pub use l0::decision::{ConstrainedDecisionMaker, DecisionMaker};
@@ -238,8 +223,6 @@ pub use memory::{
     export_weights, migrate_payload, squash_delta_history, verify_weights, WeightsPayload,
     WEIGHTS_MAGIC, WEIGHTS_VERSION,
 };
-pub use planning::{Plan, PlanStep, ShortHorizonPlanner};
-pub use reactor::{PriorityReactor, ReactorTask};
 pub use safety::{ActionBoundary, AuthorizationToken, TokenBook};
 #[cfg(feature = "std")]
 pub use safety::{StorageLock, Vault};

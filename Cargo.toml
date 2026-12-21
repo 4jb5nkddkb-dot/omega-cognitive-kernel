@@ -54,9 +54,8 @@ sqlite-bundled = ["sqlite", "rusqlite/bundled"]
 # Network deps remain separate from std so consumers can opt into transports.
 # ureq/reqwest pull in idna_adapter requiring Rust 2024 edition.
 ureq = ["dep:ureq", "dep:url", "dep:rustls"]
-reqwest = ["dep:reqwest", "dep:url"]
 gui = ["dep:eframe", "dep:egui", "dep:rfd", "toml"]
-async = ["dep:tokio", "dep:futures", "reqwest"]
+async = ["dep:tokio", "dep:futures", "dep:reqwest", "dep:url"]
 # Autonomous agent runtime (async EventBus + durable task queue).
 runtime = ["std", "dep:tokio"]
 # Optional structured Computer Use runner, file kill switch, and JSONL step trace.

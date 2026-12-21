@@ -23,7 +23,7 @@ Ideas that are interesting or ambitious, but **paused** under [`POSITIONING.md`]
 - **Why Parked:** Explicitly violates Non-Goal #1 in `POSITIONING.md`; Cline, Claude Code, and Cursor already own the front-line UI surface.
 - **Unfreeze Trigger:** Never inside `omega-cognitive-kernel` (would require a separate downstream product repo).
 
-### 4. Legacy Conceptual Edge Modules (`src/body/`, `src/goals/`, `src/planning/`, `src/reactor/`)
+### 4. Legacy Conceptual Edge Modules (`src/body/`, `src/goals/`, `src/planning/`, `src/reactor/`) — Removed in `v5.0` Phase 1
 - **Idea:** Wire the standalone edge-bus, goal-tree, short-horizon planner, and priority-reactor modules (1,125 lines total; 0 internal callers in `src/`, `tests/`, `examples/`, or `bindings/`) into the active runtime, or extract them into a separate experimental crate.
 - **Why Parked:** Scored 0/3 on the `POSITIONING.md` 3-Question Admission Gate (`v4.2.0` Phase 3 audit in [`docs/MODULE_AND_FEATURE_AUDIT.md`](./MODULE_AND_FEATURE_AUDIT.md)); retained in `v4.x` strictly for SemVer compatibility.
 - **Unfreeze Trigger:** Evaluate removal or extraction in `v5.0.0`, or unfreeze individually only if a real external Track A/Track B workflow requires it.

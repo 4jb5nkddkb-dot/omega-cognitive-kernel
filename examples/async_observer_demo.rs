@@ -64,7 +64,7 @@ async fn main() -> omega_cognitive_kernel::Result<()> {
         Err(e) => println!("   ✗ Error: {}", e),
     }
 
-    println!("\n3. AsyncHttpObserver - HTTP request asynchronously (requires 'reqwest' feature)");
+    println!("\n3. AsyncHttpObserver - HTTP request asynchronously (included in 'async' feature)");
     println!("   For demo purposes, this is commented out to avoid network dependency:");
     println!("   ```rust");
     println!(

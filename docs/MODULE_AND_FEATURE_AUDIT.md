@@ -66,4 +66,4 @@
 
 1. **Feature 零随意膨胀**：新增 Cargo Feature 必须先通过 [POSITIONING.md](../POSITIONING.md) 三问门槛，并在 CI 中绑定对应的编译/测试任务。
 2. **模块零孤儿合入**：任何新增 `src/<module>/` 必须在同一 PR 中具备真实主线调用方与端到端测试。
-3. **`v5.0.0` 减熵清单**：在下一主版本窗口，统一评估移除或拆出 `body/`、`goals/`、`planning/`、`reactor/` 及独立 `reqwest` Feature。
+3. **`v5.0.0` 减熵清单（Phase 1 已执行）**：已移除 `body/`、`goals/`、`planning/`、`reactor/` 四个零调用冻结模块（1,125 行），并将独立 `reqwest` Feature 收编进 `async`（详见 [ROADMAP_v5.0.md](./ROADMAP_v5.0.md)）。

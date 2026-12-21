@@ -7,10 +7,7 @@ use crate::error::Result;
 use crate::types::{Modality, Observation};
 #[cfg(all(feature = "std", feature = "async"))]
 use std::future::Future;
-#[cfg(all(
-    feature = "std",
-    any(feature = "ureq", all(feature = "async", feature = "reqwest"))
-))]
+#[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 #[cfg(feature = "std")]
 use std::path::{Path, PathBuf};
@@ -18,15 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 #[cfg(feature = "std")]
 use std::time::Duration;
-#[cfg(all(
-    feature = "std",
-    any(feature = "ureq", all(feature = "async", feature = "reqwest"))
-))]
+#[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 use std::time::Instant;
-#[cfg(all(
-    feature = "std",
-    any(feature = "ureq", all(feature = "async", feature = "reqwest"))
-))]
+#[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 use url::Url;
 
 /// External world observation interface (synchronous).
@@ -271,16 +262,10 @@ impl Observer for DirSnapshotObserver {
     }
 }
 
-#[cfg(all(
-    feature = "std",
-    any(feature = "ureq", all(feature = "async", feature = "reqwest"))
-))]
+#[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 const MAX_HTTP_REDIRECTS: usize = 5;
 
-#[cfg(all(
-    feature = "std",
-    any(feature = "ureq", all(feature = "async", feature = "reqwest"))
-))]
+#[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 pub(crate) fn parse_http_url(raw: &str) -> Result<Url> {
     let url = Url::parse(raw)
         .map_err(|_| OmegaError::ExecutionBlocked("HttpObserver URL is invalid".into()))?;
@@ -296,10 +281,7 @@ pub(crate) fn parse_http_url(raw: &str) -> Result<Url> {
     Ok(url)
 }
 
-#[cfg(all(
-    feature = "std",
-    any(feature = "ureq", all(feature = "async", feature = "reqwest"))
-))]
+#[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 fn is_public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(address) => {
@@ -333,28 +315,16 @@ fn is_public_ip(ip: IpAddr) -> bool {
     }
 }
 
-#[cfg(all(
-    feature = "std",
-    any(feature = "ureq", all(feature = "async", feature = "reqwest"))
-))]
+#[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 static ACTIVE_HTTP_DNS_LOOKUPS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
-#[cfg(all(
-    feature = "std",
-    any(feature = "ureq", all(feature = "async", feature = "reqwest"))
-))]
+#[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 const MAX_ACTIVE_HTTP_DNS_LOOKUPS: usize = 8;
 
-#[cfg(all(
-    feature = "std",
-    any(feature = "ureq", all(feature = "async", feature = "reqwest"))
-))]
+#[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 struct HttpDnsLookupSlot;
 
-#[cfg(all(
-    feature = "std",
-    any(feature = "ureq", all(feature = "async", feature = "reqwest"))
-))]
+#[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 impl Drop for HttpDnsLookupSlot {
     fn drop(&mut self) {
         use std::sync::atomic::Ordering;
@@ -364,10 +334,7 @@ impl Drop for HttpDnsLookupSlot {
 
 /// Run the platform resolver off-thread, enforce its share of the request
 /// deadline, and cap abandoned lookups if the OS resolver stalls.
-#[cfg(all(
-    feature = "std",
-    any(feature = "ureq", all(feature = "async", feature = "reqwest"))
-))]
+#[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 fn bounded_http_dns_lookup<F>(timeout: Duration, lookup: F) -> Result<Vec<SocketAddr>>
 where
     F: FnOnce() -> std::io::Result<Vec<SocketAddr>> + Send + 'static,
@@ -424,10 +391,7 @@ where
 
 /// Resolve once, reject the whole answer set if any address is non-public, and
 /// pass this exact vetted set to the HTTP client's resolver to prevent rebinding.
-#[cfg(all(
-    feature = "std",
-    any(feature = "ureq", all(feature = "async", feature = "reqwest"))
-))]
+#[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 fn resolve_public_http_target(url: &Url, dns_timeout: Duration) -> Result<Vec<SocketAddr>> {
     let host = url
         .host_str()
@@ -463,10 +427,7 @@ fn resolve_public_http_target(url: &Url, dns_timeout: Duration) -> Result<Vec<So
     Ok(addresses)
 }
 
-#[cfg(all(
-    feature = "std",
-    any(feature = "ureq", all(feature = "async", feature = "reqwest"))
-))]
+#[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 fn redirected_http_url(current: &Url, status: u16, location: Option<&str>) -> Result<Option<Url>> {
     if !(300..400).contains(&status) {
         return Ok(None);
@@ -911,7 +872,7 @@ impl AsyncObserver for AsyncDirSnapshotObserver {
     }
 }
 
-#[cfg(all(feature = "std", feature = "async", feature = "reqwest"))]
+#[cfg(all(feature = "std", feature = "async"))]
 async fn fetch_http_async_with_resolver<F>(
     mut current: Url,
     timeout: Duration,
@@ -1018,7 +979,7 @@ where
     ))
 }
 
-#[cfg(all(feature = "std", feature = "async", feature = "reqwest"))]
+#[cfg(all(feature = "std", feature = "async"))]
 async fn fetch_http_async(
     url: Url,
     timeout: Duration,
@@ -1125,7 +1086,7 @@ mod tests {
     use super::*;
     use std::env::temp_dir;
 
-    #[cfg(any(feature = "ureq", all(feature = "async", feature = "reqwest")))]
+    #[cfg(any(feature = "ureq", feature = "async"))]
     fn test_response(
         status: &str,
         headers: &str,
@@ -1141,7 +1102,7 @@ mod tests {
         )
     }
 
-    #[cfg(any(feature = "ureq", all(feature = "async", feature = "reqwest")))]
+    #[cfg(any(feature = "ureq", feature = "async"))]
     fn start_test_http_server(
         responses: Vec<(String, Duration)>,
     ) -> (SocketAddr, std::thread::JoinHandle<()>) {
@@ -1169,7 +1130,7 @@ mod tests {
         (address, thread)
     }
 
-    #[cfg(any(feature = "ureq", all(feature = "async", feature = "reqwest")))]
+    #[cfg(any(feature = "ureq", feature = "async"))]
     fn chunked_test_response(body: &str) -> (String, Duration) {
         (
             format!(
@@ -1220,7 +1181,7 @@ mod tests {
         assert!(parse_http_url("http://user:password@example.com/").is_err());
     }
 
-    #[cfg(any(feature = "ureq", all(feature = "async", feature = "reqwest")))]
+    #[cfg(any(feature = "ureq", feature = "async"))]
     #[test]
     fn http_dns_lookup_obeys_deadline_and_releases_bounded_worker() {
         use std::sync::atomic::Ordering;
@@ -1246,7 +1207,7 @@ mod tests {
         assert_eq!(ACTIVE_HTTP_DNS_LOOKUPS.load(Ordering::Acquire), baseline);
     }
 
-    #[cfg(all(feature = "std", feature = "async", feature = "reqwest"))]
+    #[cfg(all(feature = "std", feature = "async"))]
     #[tokio::test(flavor = "current_thread")]
     async fn async_http_dns_lookup_does_not_block_runtime_timers() {
         let (address, server) =
@@ -1284,7 +1245,7 @@ mod tests {
         server.join().unwrap();
     }
 
-    #[cfg(any(feature = "ureq", all(feature = "async", feature = "reqwest")))]
+    #[cfg(any(feature = "ureq", feature = "async"))]
     #[test]
     fn http_redirect_refuses_https_downgrade() {
         let current = Url::parse("https://example.com/start").unwrap();
@@ -1381,7 +1342,7 @@ mod tests {
         server.join().unwrap();
     }
 
-    #[cfg(all(feature = "std", feature = "async", feature = "reqwest"))]
+    #[cfg(all(feature = "std", feature = "async"))]
     #[tokio::test]
     async fn async_http_redirect_and_streaming_body_limit_are_enforced() {
         let (address, server) = start_test_http_server(vec![test_response(
