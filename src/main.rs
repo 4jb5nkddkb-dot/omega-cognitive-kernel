@@ -619,6 +619,9 @@ fn main() -> anyhow::Result<()> {
                 json: *json,
             })?;
         }
+        Commands::Sandbox { action } => {
+            cli::sandbox::handle(action)?;
+        }
     }
     Ok(())
 }

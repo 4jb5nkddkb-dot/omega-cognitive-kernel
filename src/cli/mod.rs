@@ -12,4 +12,5 @@ pub(crate) mod mcp_tenant;
 pub(crate) mod mcp_view;
 pub(crate) mod panel;
 pub(crate) mod runtime;
+pub(crate) mod sandbox;
 pub(crate) mod top;
