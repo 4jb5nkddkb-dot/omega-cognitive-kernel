@@ -112,7 +112,7 @@ opentelemetry_sdk = { version = "0.33", default-features = false, features = ["m
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "metrics", "trace"], optional = true }
 tonic = { version = "0.14", default-features = false, features = ["transport"], optional = true }
 # Use the advisory-fixed rusqlite line and link system SQLite, not bundled SQLite.
-rusqlite = { version = "0.43", default-features = false, optional = true }
+rusqlite = { version = "0.44", default-features = false, optional = true }
 
 [dev-dependencies]
 tracing-subscriber = "0.3"
