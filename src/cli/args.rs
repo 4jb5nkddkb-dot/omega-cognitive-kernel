@@ -898,4 +898,31 @@ pub(crate) enum SandboxAction {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Launch the unified Tailscale mobile console (HITL approvals + kill switch + 3D/PCB gallery).
+    Console {
+        /// Artifact directory to serve (default: `reports/sandbox-artifacts`).
+        #[arg(long, default_value = "reports/sandbox-artifacts")]
+        dir: PathBuf,
+        /// Runtime state directory containing `approvals.json` (default: `.omega-runtime`).
+        #[arg(long, default_value = ".omega-runtime")]
+        state_dir: PathBuf,
+        /// Optional emergency kill-switch file path (default: `<state-dir>/KILL_SWITCH`).
+        #[arg(long)]
+        kill_switch: Option<PathBuf>,
+        /// Fleet manifest JSON path (default: `.omega-panel/fleet.json`).
+        #[arg(long, default_value = ".omega-panel/fleet.json")]
+        manifest: PathBuf,
+        /// Bind host (`auto` = Tailscale IPv4 or `127.0.0.1` fallback, or explicit IP).
+        #[arg(long, default_value = "auto")]
+        bind: String,
+        /// TCP port to listen on (default: `8787`).
+        #[arg(long, default_value_t = 8787)]
+        port: u16,
+        /// Optional repository root containing `scripts/omega-sandbox-preview.py`.
+        #[arg(long)]
+        repo_root: Option<PathBuf>,
+        /// Print resolved bind host, kill-switch, approval, and artifact summary without starting server.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
