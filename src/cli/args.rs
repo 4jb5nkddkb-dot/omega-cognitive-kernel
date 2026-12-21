@@ -594,6 +594,11 @@ pub(crate) enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Hard-isolated Docker sandbox fleet and model-neutral MCP gateway (`v5.0` Contract 2).
+    Sandbox {
+        #[command(subcommand)]
+        action: SandboxAction,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -753,5 +758,144 @@ pub(crate) enum McpPolicyAction {
         /// Directory storing versioned MCP policies.
         #[arg(long, default_value = ".omega/mcp-policies")]
         policy_dir: PathBuf,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum SandboxAction {
+    /// Build a hardened `omega-sandbox` Docker image (`browser` or `desktop-eng`).
+    Build {
+        /// Sandbox image profile (`browser` or `desktop-eng`).
+        #[arg(long, default_value = "browser")]
+        profile: String,
+        /// Optional explicit Docker image tag override.
+        #[arg(long)]
+        image: Option<String>,
+        /// Directory containing `Dockerfile` / `Dockerfile.desktop-eng`.
+        #[arg(long, default_value = "deploy/sandbox")]
+        docker_dir: PathBuf,
+        /// Validate and print command plan without invoking Docker.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Launch `1..=8` hard-isolated sandbox workers on loopback-only `127.0.0.1` ports.
+    Up {
+        /// Sandbox image profile (`browser` or `desktop-eng`).
+        #[arg(long, default_value = "browser")]
+        profile: String,
+        /// Number of isolated workers (`1..=8`).
+        #[arg(long, default_value_t = 4)]
+        workers: usize,
+        /// Optional fixed base port (`0` = ephemeral loopback allocation).
+        #[arg(long, default_value_t = 0)]
+        start_port: u16,
+        /// Optional explicit Docker image tag override.
+        #[arg(long)]
+        image: Option<String>,
+        /// Container memory cap (e.g. `1536m`).
+        #[arg(long, default_value = "1536m")]
+        memory: String,
+        /// Container CPU quota (e.g. `1.0`).
+        #[arg(long, default_value = "1.0")]
+        cpus: String,
+        /// Docker network mode (default `bridge`).
+        #[arg(long, default_value = "bridge")]
+        network: String,
+        /// Enable virtual X11 `ffmpeg` session video recording inside workers.
+        #[arg(long)]
+        record_video: bool,
+        /// Path to write the active fleet manifest JSON.
+        #[arg(long, default_value = ".omega-panel/fleet.json")]
+        manifest: PathBuf,
+        /// Directory containing sandbox Dockerfiles.
+        #[arg(long, default_value = "deploy/sandbox")]
+        docker_dir: PathBuf,
+        /// Validate and print plan without invoking Docker.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Show active Omega-managed sandbox workers.
+    Status {
+        /// Path to the fleet manifest JSON.
+        #[arg(long, default_value = ".omega-panel/fleet.json")]
+        manifest: PathBuf,
+        /// Check manifest presence without invoking Docker.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Force-remove all Omega-managed sandbox containers and clear the fleet manifest.
+    Down {
+        /// Path to the fleet manifest JSON.
+        #[arg(long, default_value = ".omega-panel/fleet.json")]
+        manifest: PathBuf,
+        /// Validate and print plan without invoking Docker.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Dispatch batch tasks concurrently across `1..=8` isolated sandboxes with guaranteed teardown.
+    Run {
+        /// Sandbox image profile (`browser` or `desktop-eng`).
+        #[arg(long, default_value = "browser")]
+        profile: String,
+        /// Optional JSON file containing an array of `{ "id": ..., "goal": ... }` tasks.
+        #[arg(long)]
+        tasks_json: Option<PathBuf>,
+        /// Maximum concurrent workers (`1..=8`).
+        #[arg(long, default_value_t = 4)]
+        workers: usize,
+        /// Optional explicit Docker image tag override.
+        #[arg(long)]
+        image: Option<String>,
+        /// Container memory cap.
+        #[arg(long, default_value = "1536m")]
+        memory: String,
+        /// Container CPU quota.
+        #[arg(long, default_value = "1.0")]
+        cpus: String,
+        /// Enable virtual X11 `ffmpeg` session video recording.
+        #[arg(long)]
+        record_video: bool,
+        /// Directory containing sandbox Dockerfiles.
+        #[arg(long, default_value = "deploy/sandbox")]
+        docker_dir: PathBuf,
+        /// Validate and print plan without invoking Docker.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Run the model-neutral MCP (JSON-RPC 2.0 stdio) sandbox gateway or engineering preset.
+    Mcp {
+        /// Run JSON-RPC 2.0 MCP server over stdio.
+        #[arg(long)]
+        serve_stdio: bool,
+        /// Print the 6-tool MCP catalog as JSON and exit.
+        #[arg(long)]
+        list_tools: bool,
+        /// Run a desktop-engineering preset (`cad_bracket_3d`, `pcb_led_board`, `geo_streetview_probe`).
+        #[arg(long)]
+        run_preset: Option<String>,
+        /// Target `omega-sandbox-*` container name (auto-selects first active worker if omitted).
+        #[arg(long)]
+        container: Option<String>,
+        /// Model-neutral host provider (`openai`, `deepseek`, `kimi`, `nvidia`, `openrouter`, `anthropic`, `gemini`, `ollama`, `mock`).
+        #[arg(long, default_value = "mock")]
+        provider: String,
+        /// Host output directory for exported CAD/PCB/screenshot artifacts.
+        #[arg(long, default_value = "reports/sandbox-artifacts")]
+        artifacts_dir: PathBuf,
+        /// Host output directory for exported session MP4 replays.
+        #[arg(long, default_value = "reports/sandbox-videos")]
+        videos_dir: PathBuf,
+        /// Optional path to append SHA-256 hash-chained Akashic JSONL audit records.
+        #[arg(long)]
+        audit_log: Option<PathBuf>,
+        /// Optional emergency kill-switch file path (fails closed if file exists).
+        #[arg(long)]
+        kill_switch: Option<PathBuf>,
+        /// Enforce single-use `TokenBook` HITL tokens for high-risk GUI actions (disables legacy `approved: true`).
+        #[arg(long)]
+        require_hitl_token: bool,
+        /// Validate and print plan without invoking Docker.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
