@@ -18,11 +18,18 @@ use chrono::{DateTime, Utc};
 use omega_cognitive_kernel::runtime::approvals::{ApprovalStatus, ApprovalStore, ApprovalTicket};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+
+const MAX_HEADER_LINE_BYTES: usize = 8192;
+const MAX_HEADER_COUNT: usize = 64;
+const MAX_CONCURRENT_CONNECTIONS: usize = 32;
+const CONSOLE_CSRF_HEADER: &str = "x-omega-console";
+const FILE_SANDBOX_CSP: &str = "Content-Security-Policy: default-src 'none'; sandbox";
 use std::time::{Duration, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -196,7 +203,10 @@ fn list_artifacts(root: &Path) -> Vec<ArtifactEntry> {
     let mut items = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
+        let Ok(canon) = fs::canonicalize(&path) else {
+            continue;
+        };
+        if !canon.starts_with(&root_canon) || !canon.is_file() {
             continue;
         }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -648,11 +658,17 @@ fn render_console_html(cfg: &ConsoleConfig, host: &str, port: u16, bind_source: 
 async function toggleKillSwitch(action) {{
   const msg = action === 'trip' ? '确认立即触发紧急熔断并冻结所有沙箱调用？' : '确认解除紧急熔断并恢复运行？';
   if (!confirm(msg)) return;
-  const resp = await fetch('/api/kill-switch/' + action, {{ method: 'POST' }});
+  const resp = await fetch('/api/kill-switch/' + action, {{
+    method: 'POST',
+    headers: {{ 'X-Omega-Console': '1' }},
+  }});
   if (resp.ok) location.reload();
 }}
 async function decideTicket(ticketId, action) {{
-  const resp = await fetch('/api/approvals/' + encodeURIComponent(ticketId) + '/' + action, {{ method: 'POST' }});
+  const resp = await fetch('/api/approvals/' + encodeURIComponent(ticketId) + '/' + action, {{
+    method: 'POST',
+    headers: {{ 'X-Omega-Console': '1' }},
+  }});
   if (resp.ok) location.reload();
   else alert('审批操作失败: ' + resp.status);
 }}
@@ -702,26 +718,58 @@ applyAutoRefresh();
     )
 }
 
+fn sanitize_disposition_filename(raw: &str) -> String {
+    let sanitized: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\\' | '\r' | '\n' | '\0') && !c.is_control())
+        .collect();
+    if sanitized.is_empty() {
+        "artifact".to_string()
+    } else {
+        sanitized
+    }
+}
+
+fn write_http_headers(
+    stream: &mut TcpStream,
+    status_code: u16,
+    reason: &str,
+    content_type: &str,
+    content_length: u64,
+    extra_headers: &[&str],
+) -> io::Result<()> {
+    let mut header = format!(
+        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {content_length}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n"
+    );
+    for extra in extra_headers {
+        header.push_str(extra);
+        header.push_str("\r\n");
+    }
+    header.push_str("\r\n");
+    stream.write_all(header.as_bytes())
+}
+
 fn write_http_response(
     stream: &mut TcpStream,
     status_code: u16,
     reason: &str,
     content_type: &str,
     body: &[u8],
-    extra_header: Option<&str>,
+    extra_headers: &[&str],
 ) {
-    let mut header = format!(
-        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nConnection: close\r\n",
-        body.len()
-    );
-    if let Some(extra) = extra_header {
-        header.push_str(extra);
-        header.push_str("\r\n");
+    if write_http_headers(
+        stream,
+        status_code,
+        reason,
+        content_type,
+        body.len() as u64,
+        extra_headers,
+    )
+    .is_ok()
+    {
+        let _ = stream.write_all(body);
+        let _ = stream.flush();
     }
-    header.push_str("\r\n");
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
 }
 
 fn write_json_response(stream: &mut TcpStream, status_code: u16, reason: &str, val: &Value) {
@@ -732,8 +780,66 @@ fn write_json_response(stream: &mut TcpStream, status_code: u16, reason: &str, v
         reason,
         "application/json; charset=utf-8",
         &body,
-        None,
+        &[],
     );
+}
+
+fn read_bounded_line(
+    reader: &mut BufReader<&TcpStream>,
+    max_bytes: usize,
+) -> Result<Option<String>, ()> {
+    let mut buf = Vec::new();
+    let n = reader
+        .take((max_bytes + 1) as u64)
+        .read_until(b'\n', &mut buf)
+        .map_err(|_| ())?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > max_bytes {
+        return Err(());
+    }
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+}
+
+struct ParsedRequestHead {
+    request_line: String,
+    has_console_csrf_header: bool,
+    is_cross_site: bool,
+}
+
+fn read_request_head(stream: &TcpStream) -> Result<Option<ParsedRequestHead>, ()> {
+    let mut reader = BufReader::new(stream);
+    let Some(request_line) = read_bounded_line(&mut reader, MAX_HEADER_LINE_BYTES)? else {
+        return Ok(None);
+    };
+    let mut has_console_csrf_header = false;
+    let mut is_cross_site = false;
+    let mut count = 0usize;
+    while let Some(hdr) = read_bounded_line(&mut reader, MAX_HEADER_LINE_BYTES)? {
+        if hdr == "\r\n" || hdr == "\n" {
+            break;
+        }
+        count += 1;
+        if count > MAX_HEADER_COUNT {
+            return Err(());
+        }
+        if let Some((name, val)) = hdr.split_once(':') {
+            let name_lc = name.trim().to_ascii_lowercase();
+            let val_trimmed = val.trim();
+            if name_lc == CONSOLE_CSRF_HEADER && val_trimmed == "1" {
+                has_console_csrf_header = true;
+            } else if name_lc == "sec-fetch-site" && val_trimmed.eq_ignore_ascii_case("cross-site")
+            {
+                is_cross_site = true;
+            }
+        }
+    }
+    Ok(Some(ParsedRequestHead {
+        request_line,
+        has_console_csrf_header,
+        is_cross_site,
+    }))
 }
 
 fn handle_connection(
@@ -746,27 +852,43 @@ fn handle_connection(
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 
-    let request_line = {
-        let mut reader = BufReader::new(&stream);
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+    let head = match read_request_head(&stream) {
+        Ok(Some(h)) => h,
+        Ok(None) => return,
+        Err(()) => {
+            write_http_response(
+                &mut stream,
+                431,
+                "Request Header Fields Too Large",
+                "text/plain; charset=utf-8",
+                b"Request Header Fields Too Large",
+                &[],
+            );
             return;
         }
-        // Drain request headers cleanly so keep-alive / POST clients do not see ECONNRESET.
-        let mut hdr = String::new();
-        while reader.read_line(&mut hdr).unwrap_or(0) > 0 {
-            if hdr == "\r\n" || hdr == "\n" {
-                break;
-            }
-            hdr.clear();
-        }
-        line
     };
 
-    let mut parts = request_line.split_whitespace();
+    let mut parts = head.request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_target = parts.next().unwrap_or("/");
     let (path, query) = raw_target.split_once('?').unwrap_or((raw_target, ""));
+
+    // Enforce CSRF protection on all state-changing POST API endpoints.
+    if method == "POST"
+        && path.starts_with("/api/")
+        && (head.is_cross_site || !head.has_console_csrf_header)
+    {
+        write_json_response(
+            &mut stream,
+            403,
+            "Forbidden",
+            &json!({
+                "ok": false,
+                "error": "CSRF check failed: missing X-Omega-Console: 1 header or cross-site request blocked"
+            }),
+        );
+        return;
+    }
 
     match (method, path) {
         ("GET", "/" | "/index.html") => {
@@ -777,7 +899,7 @@ fn handle_connection(
                 "OK",
                 "text/html; charset=utf-8",
                 html.as_bytes(),
-                None,
+                &[],
             );
         }
         ("GET", "/api/status") => {
@@ -898,7 +1020,7 @@ fn handle_connection(
                     "Not Found",
                     "text/plain; charset=utf-8",
                     b"Not Found",
-                    None,
+                    &[],
                 );
                 return;
             };
@@ -908,26 +1030,45 @@ fn handle_connection(
                 .map(|e| format!(".{}", e.to_ascii_lowercase()))
                 .unwrap_or_default();
             let ctype = content_type_for_ext(&ext).unwrap_or("application/octet-stream");
-            let Ok(bytes) = fs::read(&target) else {
+            let Ok(mut file) = fs::File::open(&target) else {
                 write_http_response(
                     &mut stream,
                     500,
                     "Internal Server Error",
                     "text/plain; charset=utf-8",
                     b"Read Error",
-                    None,
+                    &[],
                 );
                 return;
             };
-            let extra = if query.contains("download=1") {
-                target
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| format!("Content-Disposition: attachment; filename=\"{n}\""))
+            let Ok(meta) = file.metadata() else {
+                write_http_response(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    "text/plain; charset=utf-8",
+                    b"Read Error",
+                    &[],
+                );
+                return;
+            };
+            let disp_header = if query.contains("download=1") {
+                target.file_name().and_then(|n| n.to_str()).map(|n| {
+                    let safe = sanitize_disposition_filename(n);
+                    format!("Content-Disposition: attachment; filename=\"{safe}\"")
+                })
             } else {
                 None
             };
-            write_http_response(&mut stream, 200, "OK", ctype, &bytes, extra.as_deref());
+            let mut extra_headers: Vec<&str> = vec![FILE_SANDBOX_CSP];
+            if let Some(ref disp) = disp_header {
+                extra_headers.push(disp.as_str());
+            }
+            if write_http_headers(&mut stream, 200, "OK", ctype, meta.len(), &extra_headers).is_ok()
+            {
+                let _ = io::copy(&mut file, &mut stream);
+                let _ = stream.flush();
+            }
         }
         _ => {
             write_http_response(
@@ -936,7 +1077,7 @@ fn handle_connection(
                 "Not Found",
                 "text/plain; charset=utf-8",
                 b"Not Found",
-                None,
+                &[],
             );
         }
     }
@@ -980,16 +1121,38 @@ pub(crate) fn run_console(cfg: ConsoleConfig) -> Result<()> {
     let listener = TcpListener::bind((host.as_str(), cfg.port))
         .with_context(|| format!("failed to bind Tailscale console on {host}:{}", cfg.port))?;
     let actual_port = listener.local_addr()?.port();
+    struct ActiveConnGuard(Arc<AtomicUsize>);
+    impl Drop for ActiveConnGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
     let shared_cfg = Arc::new(cfg);
     let shared_host = Arc::new(host);
+    let active_conns = Arc::new(AtomicUsize::new(0));
 
     for incoming in listener.incoming() {
-        let Ok(stream) = incoming else {
+        let Ok(mut stream) = incoming else {
             continue;
         };
+        if active_conns.fetch_add(1, Ordering::AcqRel) >= MAX_CONCURRENT_CONNECTIONS {
+            active_conns.fetch_sub(1, Ordering::AcqRel);
+            write_http_response(
+                &mut stream,
+                503,
+                "Service Unavailable",
+                "text/plain; charset=utf-8",
+                b"Too many concurrent connections",
+                &[],
+            );
+            continue;
+        }
         let cfg_clone = Arc::clone(&shared_cfg);
         let host_clone = Arc::clone(&shared_host);
+        let active_clone = Arc::clone(&active_conns);
         std::thread::spawn(move || {
+            let _guard = ActiveConnGuard(active_clone);
             handle_connection(stream, &cfg_clone, &host_clone, actual_port, bind_source);
         });
     }
@@ -1001,10 +1164,16 @@ mod tests {
     use super::*;
     use std::io::Read;
 
-    fn http_request(port: u16, method: &str, path: &str) -> (u16, String) {
+    fn http_request_with_headers(
+        port: u16,
+        method: &str,
+        path: &str,
+        extra_headers: &str,
+    ) -> (u16, String, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect test server");
-        let req =
-            format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{extra_headers}Connection: close\r\n\r\n"
+        );
         stream.write_all(req.as_bytes()).expect("write request");
         let mut raw = String::new();
         stream.read_to_string(&mut raw).expect("read response");
@@ -1015,7 +1184,17 @@ mod tests {
             .and_then(|l| l.split_whitespace().nth(1))
             .and_then(|s| s.parse::<u16>().ok())
             .unwrap_or(0);
-        (code, body.to_string())
+        (code, head.to_string(), body.to_string())
+    }
+
+    fn http_request(port: u16, method: &str, path: &str) -> (u16, String) {
+        let extra = if method == "POST" {
+            "X-Omega-Console: 1\r\n"
+        } else {
+            ""
+        };
+        let (code, _head, body) = http_request_with_headers(port, method, path, extra);
+        (code, body)
     }
 
     #[test]
@@ -1119,9 +1298,33 @@ mod tests {
         let (code, _) = http_request(port, "GET", "/files/..%2Fetc%2Fpasswd");
         assert_eq!(code, 404);
 
-        let (code, svg) = http_request(port, "GET", "/files/led_demo.svg");
+        // CSRF protection: POST without X-Omega-Console: 1 or with Sec-Fetch-Site: cross-site must fail with 403.
+        let (code, _, _) = http_request_with_headers(port, "POST", "/api/kill-switch/trip", "");
+        assert_eq!(code, 403);
+        let (code, _, _) = http_request_with_headers(
+            port,
+            "POST",
+            "/api/kill-switch/trip",
+            "X-Omega-Console: 1\r\nSec-Fetch-Site: cross-site\r\n",
+        );
+        assert_eq!(code, 403);
+
+        // Oversized header line must be rejected with 431.
+        let huge = format!("X-Pad: {}\r\n", "a".repeat(MAX_HEADER_LINE_BYTES + 64));
+        let (code, _, _) = http_request_with_headers(port, "GET", "/api/status", &huge);
+        assert_eq!(code, 431);
+
+        // /files/* must emit CSP sandbox + nosniff headers.
+        let (code, head, svg) = http_request_with_headers(port, "GET", "/files/led_demo.svg", "");
         assert_eq!(code, 200);
         assert!(svg.contains("<svg>"));
+        assert!(head.contains("Content-Security-Policy: default-src 'none'; sandbox"));
+        assert!(head.contains("X-Content-Type-Options: nosniff"));
+
+        assert_eq!(
+            sanitize_disposition_filename("bad\"name\r\n.svg"),
+            "badname.svg"
+        );
 
         let _ = fs::remove_dir_all(&base);
     }
