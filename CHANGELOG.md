@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [5.0.4] - 2026-12-22
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v5.0.4.md).
+
+### Security & Reliability
+- **Sandbox Mobile Console & MCP Hardening (`#518`):** Added \`Content-Security-Policy: default-src 'none'; sandbox\` and \`Content-Disposition\` filename sanitization on \`/files/*\`, enforced \`X-Omega-Console: 1\` CSRF validation and \`Sec-Fetch-Site: cross-site\` rejection on \`POST /api/*\`, bounded HTTP header size/count and concurrent connections (32 max), switched \`/files/*\` serving to constant-memory \`io::copy\` streaming, deduplicated active \`Pending\` HITL approval tickets, guarded Akashic audit hash-chain advancement on successful writes, and excluded out-of-root symlinks from \`list_artifacts\`.
+- **CI Matrix Reliability (`#517`):** Ensured docs-only PRs emit the required \`Python bindings (3.10..3.15)\` status contexts under \`Protect main\`.
+
 ## [5.0.3] - 2026-12-21
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v5.0.3.md).
