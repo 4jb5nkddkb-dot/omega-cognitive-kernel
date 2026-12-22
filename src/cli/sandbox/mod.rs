@@ -75,6 +75,7 @@ pub(crate) fn handle(action: &SandboxAction) -> Result<()> {
             artifacts_dir,
             videos_dir,
             audit_log,
+            state_dir,
             kill_switch,
             require_hitl_token,
             dry_run,
@@ -90,13 +91,16 @@ pub(crate) fn handle(action: &SandboxAction) -> Result<()> {
                 );
                 return Ok(());
             }
+            let resolved_kill_switch = kill_switch
+                .clone()
+                .or_else(|| std::env::var_os("OMEGA_KILL_SWITCH_FILE").map(Into::into))
+                .unwrap_or_else(|| state_dir.join("KILL_SWITCH"));
             let cfg = mcp::SandboxMcpConfig {
                 artifacts_dir: artifacts_dir.clone(),
                 videos_dir: videos_dir.clone(),
+                state_dir: state_dir.clone(),
                 audit_log: audit_log.clone(),
-                kill_switch_path: kill_switch
-                    .clone()
-                    .or_else(|| std::env::var_os("OMEGA_KILL_SWITCH_FILE").map(Into::into)),
+                kill_switch_path: Some(resolved_kill_switch.clone()),
                 require_hitl_token: *require_hitl_token,
                 ..Default::default()
             };
@@ -107,6 +111,12 @@ pub(crate) fn handle(action: &SandboxAction) -> Result<()> {
                 return gateway.serve_stdio(stdin.lock(), stdout.lock());
             }
             if let Some(preset) = run_preset.as_deref() {
+                if !*dry_run && resolved_kill_switch.exists() {
+                    anyhow::bail!(
+                        "emergency kill switch active at {}; refusing sandbox preset '{preset}'",
+                        resolved_kill_switch.display()
+                    );
+                }
                 let res = mcp::tool_sandbox_run_engineering_task(
                     preset,
                     container.as_deref(),

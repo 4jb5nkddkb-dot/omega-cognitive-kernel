@@ -13,7 +13,7 @@ All external actions in `.github/workflows/` are pinned to immutable 40-characte
 | `Swatinem/rust-cache@v2` | `Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0` | Cache Rust build artifacts |
 | `EmbarkStudios/cargo-deny-action@v2` | `EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa` | Run dependency policy checks |
 | `peter-evans/create-pull-request@v7` | `peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676` | Create automation PRs |
-| `peter-evans/create-pull-request@v8` | `peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1` | Create scheduled quality PRs |
+| `peter-evans/create-pull-request@v8` | `peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03` | Create scheduled quality PRs |
 | `lycheeverse/lychee-action@v2` | `lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8` | Check documentation links |
 | `pypa/gh-action-pypi-publish@release/v1` | `pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086` | PyPI Trusted Publishing |
 

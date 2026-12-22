@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [5.0.3] - 2026-12-21
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v5.0.3.md).
+
+### Fixed
+- **Crate Packaging for Embedded Sandbox Assets:** Added `deploy/sandbox/**/*` to `Cargo.toml` `package.include` so `crates.io` and `cargo install` builds compile the embedded `sandbox build` Dockerfiles cleanly.
+
+## [5.0.2] - 2026-12-21
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v5.0.2.md).
+
+### Added & Improved
+- **Unified Kill Switch, Mobile HITL Bridge, Embedded Dockerfiles & iOS UX (`#513`):** Unified default kill-switch resolution (`.omega-runtime/KILL_SWITCH`) across `sandbox console` and `sandbox mcp` (including `--run-preset`), wired high-risk `sandbox_gui_action` calls directly into persistent `ApprovalStore` tickets for one-tap mobile console approval with replay protection, embedded `deploy/sandbox` Dockerfiles into `omega-kernel` for zero-clone standalone `sandbox build`, and added iOS Safari bottom safe-area inset + 5-second auto-refresh toggle.
+
 ## [5.0.1] - 2026-12-20
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v5.0.1.md).

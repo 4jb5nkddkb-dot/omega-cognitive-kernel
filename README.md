@@ -104,7 +104,7 @@ curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kern
 
 Adaptive systems often require retraining/fine-tuning or allow unrestricted code changes that are difficult to inspect and reverse. Omega takes a narrower approach: online adaptation is expressed as bounded `RuleEffect` data and validated `L2Policy` snapshots, persisted as cognitive state, and exposed through audit and replay surfaces.
 
-The latest release is `v5.0.1` (embedding the pure-Rust Tailscale mobile HITL/kill-switch console directly inside the standalone `omega-kernel` single binary, building on `v5.0.0`'s frozen contracts and native sandbox fleet — see [`docs/ROADMAP_v5.0.md`](docs/ROADMAP_v5.0.md) and [`docs/CONTRACTS_v5.0.md`](docs/CONTRACTS_v5.0.md)). Check the linked package registries and Releases page for published artifacts and checksums.
+The latest release is `v5.0.3` (unifying the mobile kill switch & persistent HITL approval loop with `sandbox mcp`, embedding sandbox Dockerfiles for zero-clone `sandbox build`, and polishing iOS Safari safe-area & auto-refresh UX — see [`docs/ROADMAP_v5.0.md`](docs/ROADMAP_v5.0.md) and [`docs/CONTRACTS_v5.0.md`](docs/CONTRACTS_v5.0.md)). Check the linked package registries and Releases page for published artifacts and checksums.
 
 ## Project roadmap
 

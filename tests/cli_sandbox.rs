@@ -157,3 +157,57 @@ fn cli_sandbox_console_dry_run_works_standalone_outside_repo() {
     assert!(parsed.get("kill_switch_active").is_some());
     assert!(parsed.get("pending_approvals").is_some());
 }
+
+#[test]
+fn cli_sandbox_build_reports_embedded_fallback_and_preset_honors_default_kill_switch() {
+    let isolated_dir =
+        std::env::temp_dir().join(format!("omega-v502-standalone-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&isolated_dir);
+    std::fs::create_dir_all(&isolated_dir).unwrap();
+
+    // 1. Standalone `sandbox build --dry-run` outside repo flags embedded_fallback = true.
+    let build = Command::new(omega_bin())
+        .current_dir(&isolated_dir)
+        .args(["sandbox", "build", "--profile", "desktop-eng", "--dry-run"])
+        .output()
+        .expect("run sandbox build --dry-run");
+    assert!(
+        build.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let build_json: Value = serde_json::from_slice(&build.stdout).expect("parse build json");
+    assert_eq!(build_json["ok"], json!(true));
+    assert_eq!(build_json["embedded_fallback"], json!(true));
+
+    // 2. Tripping default `.omega-runtime/KILL_SWITCH` blocks `sandbox mcp --run-preset`.
+    let state_dir = isolated_dir.join(".omega-runtime");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::write(
+        state_dir.join("KILL_SWITCH"),
+        "TRIPPED by test
+",
+    )
+    .unwrap();
+
+    let blocked = Command::new(omega_bin())
+        .current_dir(&isolated_dir)
+        .args([
+            "sandbox",
+            "mcp",
+            "--run-preset",
+            "cad_bracket_3d",
+            "--provider",
+            "mock",
+        ])
+        .output()
+        .expect("run sandbox mcp preset under kill switch");
+    let _ = std::fs::remove_dir_all(&isolated_dir);
+
+    assert!(!blocked.status.success());
+    let stderr = String::from_utf8_lossy(&blocked.stderr);
+    assert!(
+        stderr.contains("emergency kill switch active"),
+        "expected kill switch refusal, got: {stderr}"
+    );
+}
