@@ -84,7 +84,16 @@ def write_output(code_changed: bool) -> None:
 def main() -> int:
     event = os.environ.get("GITHUB_EVENT_NAME", "")
     base_ref = os.environ.get("GITHUB_BASE_REF", "")
+    workflow = os.environ.get("GITHUB_WORKFLOW", "")
     if event != "pull_request" or not base_ref:
+        write_output(True)
+        return 0
+    # The `CI` workflow owns the 6 required `Python bindings (3.10..3.15)` matrix
+    # checks in the `Protect main` ruleset. Skipping the matrix job at job level
+    # prevents GitHub from emitting those 6 expanded contexts, deadlocking
+    # docs-only PRs. Emit `code_changed=true` for `CI` while keeping fast-skip
+    # active for non-matrix workflows (`no_std portability`, `Security Audit`).
+    if workflow == "CI":
         write_output(True)
         return 0
     try:
