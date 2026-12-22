@@ -24,6 +24,7 @@ include = [
   "CHANGELOG.md",
   "ARCHITECTURE.md",
   "docs/**/*",
+  "deploy/sandbox/**/*",
 ]
 
 [features]
