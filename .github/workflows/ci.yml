@@ -62,6 +62,9 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Verify crate package contents
+        run: cargo package --locked --no-verify
+
       - name: Check std-only library dependency surface
         run: cargo check --locked --lib --no-default-features --features std
       - name: Check all feature combinations
