@@ -16,7 +16,7 @@
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use omega_cognitive_kernel::contracts::{V5ContractManifest, MCP_SANDBOX_GATEWAY_VERSION};
-use omega_cognitive_kernel::runtime::approvals::ApprovalStore;
+use omega_cognitive_kernel::runtime::approvals::{ApprovalStatus, ApprovalStore};
 use omega_cognitive_kernel::safety::crypto::{hex_encode, sha256};
 #[cfg(test)]
 use omega_cognitive_kernel::safety::token_book::AuthorizationToken;
@@ -250,8 +250,9 @@ impl SandboxMcpGateway {
             .append(true)
             .open(audit_path)
         {
-            let _ = writeln!(file, "{record}");
-            self.last_audit_hash = entry_hash;
+            if writeln!(file, "{record}").is_ok() {
+                self.last_audit_hash = entry_hash;
+            }
         }
     }
 
@@ -498,6 +499,16 @@ impl SandboxMcpGateway {
                 let approval_ticket_id = ApprovalStore::open(&approvals_path)
                     .ok()
                     .and_then(|store| {
+                        let _ = store.expire_stale();
+                        if let Ok(existing) = store.list(Some(ApprovalStatus::Pending)) {
+                            if let Some(found) = existing.into_iter().find(|t| {
+                                t.server == "sandbox-mcp"
+                                    && t.tool == "sandbox_gui_action"
+                                    && t.arguments == args_json
+                            }) {
+                                return Some(found);
+                            }
+                        }
                         store
                             .create_ticket(
                                 omega_cognitive_kernel::new_uuid(),
@@ -1670,5 +1681,50 @@ mod tests {
         assert_eq!(replay["approval_required"], json!(true));
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn high_risk_gui_action_deduplicates_pending_hitl_tickets() {
+        let dir = std::env::temp_dir().join(format!(
+            "omega-mcp-dedup-{}",
+            omega_cognitive_kernel::new_uuid()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let mut gw = SandboxMcpGateway::new(SandboxMcpConfig {
+            state_dir: dir.clone(),
+            kill_switch_path: Some(dir.join("KILL_SWITCH")),
+            ..SandboxMcpConfig::default()
+        });
+        let r1 = gw
+            .tool_sandbox_gui_action(
+                "omega-sandbox-w1",
+                "key",
+                "ctrl+alt+del",
+                false,
+                None,
+                "tester",
+                true,
+            )
+            .unwrap();
+        let r2 = gw
+            .tool_sandbox_gui_action(
+                "omega-sandbox-w1",
+                "key",
+                "ctrl+alt+del",
+                false,
+                None,
+                "tester",
+                true,
+            )
+            .unwrap();
+        assert_eq!(r1["approval_required"], json!(true));
+        assert_eq!(r2["approval_required"], json!(true));
+        assert!(r1["approval_ticket_id"].as_str().is_some());
+        assert_eq!(r1["approval_ticket_id"], r2["approval_ticket_id"]);
+
+        let store = ApprovalStore::open(dir.join("approvals.json")).unwrap();
+        let pending = store.list(Some(ApprovalStatus::Pending)).unwrap();
+        assert_eq!(pending.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
