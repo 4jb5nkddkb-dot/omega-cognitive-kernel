@@ -289,7 +289,7 @@ impl FileWatchSensor {
 }
 
 /// Configuration for [`WebhookSensor`] (authenticated local HTTP ingress).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebhookConfig {
     /// Logical endpoint path accepted by this sensor (e.g. `"/hooks/ingest"`).
     pub endpoint: String,
@@ -299,6 +299,17 @@ pub struct WebhookConfig {
     pub api_key: String,
     /// Maximum accepted HTTP body size in bytes.
     pub max_body_bytes: usize,
+}
+
+impl std::fmt::Debug for WebhookConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebhookConfig")
+            .field("endpoint", &self.endpoint)
+            .field("topic", &self.topic)
+            .field("api_key", &"<redacted>")
+            .field("max_body_bytes", &self.max_body_bytes)
+            .finish()
+    }
 }
 
 impl WebhookConfig {
@@ -832,5 +843,18 @@ mod tests {
 
         let outcome = handle.join().expect("thread").expect("outcome");
         assert_eq!(outcome.status_code, 400);
+    }
+
+    #[test]
+    fn webhook_config_redacts_api_key_in_debug() {
+        let cfg = WebhookConfig {
+            endpoint: "/hooks/test".into(),
+            topic: "webhook.test".into(),
+            api_key: "whsec-ultra-secret-token".into(),
+            max_body_bytes: DEFAULT_MAX_WEBHOOK_BODY_BYTES,
+        };
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("whsec-ultra-secret-token"));
+        assert!(dbg.contains("<redacted>"));
     }
 }

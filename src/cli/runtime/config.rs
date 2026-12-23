@@ -44,7 +44,7 @@ pub(crate) struct DaemonFileWatchSpec {
 }
 
 /// Declarative authenticated HTTP webhook ingress in `daemon.toml` / JSON.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct DaemonWebhookSpec {
     pub(crate) bind_addr: String,
     pub(crate) endpoint: String,
@@ -52,6 +52,18 @@ pub(crate) struct DaemonWebhookSpec {
     pub(crate) api_key: String,
     #[serde(default = "default_max_webhook_body_bytes")]
     pub(crate) max_body_bytes: usize,
+}
+
+impl std::fmt::Debug for DaemonWebhookSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonWebhookSpec")
+            .field("bind_addr", &self.bind_addr)
+            .field("endpoint", &self.endpoint)
+            .field("topic", &self.topic)
+            .field("api_key", &"<redacted>")
+            .field("max_body_bytes", &self.max_body_bytes)
+            .finish()
+    }
 }
 
 /// Nested `[budget]` table supported by `omega-runtime.toml` scaffolds.
