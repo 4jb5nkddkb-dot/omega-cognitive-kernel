@@ -487,7 +487,9 @@ impl ResidentController {
             .map(|p| -p * libm::log(*p))
             .sum::<f64>()
             / libm::log(2.0);
-        self.entropy_sum += entropy;
+        // Cap entropy_sum to prevent unbounded growth if finish_cycle is not called.
+        const MAX_ENTROPY_SUM: f64 = 100.0;
+        self.entropy_sum = (self.entropy_sum + entropy).min(MAX_ENTROPY_SUM);
         let probabilities = policy.expert_probabilities;
         let policy = policy.effective();
         let expert = policy.expert;
@@ -604,8 +606,11 @@ impl ResidentController {
         } else if spectral_weighting {
             self.beta_max.max(0.0)
         } else {
-            self.beta_max * self.trust.alpha / self.trust.alpha_max.max(1.0e-9)
-                * self.model_confidence
+            // Clamp model_confidence to prevent near-zero beta when gate is active
+            // but confidence is low. Minimum 1e-6 ensures regularization budget
+            // remains meaningful even under uncertain model estimates.
+            let confidence = self.model_confidence.max(1.0e-6);
+            self.beta_max * self.trust.alpha / self.trust.alpha_max.max(1.0e-9) * confidence
         }
     }
     /// Predict one relaxation step from the current frozen target, then add
@@ -617,15 +622,30 @@ impl ResidentController {
     /// control the environment. For a frozen target, STABILIZE (which makes no
     /// additional perturbation in this model) recovers exactly the contraction
     /// `r+ = (1 - lambda) r`; EXPLORE/OBSERVE pay a transparent risk budget.
-    pub fn predicted_residual(&self, error: f64, alpha: f64, expert: usize) -> f64 {
+    ///
+    /// Returns an error if `expert` is not a valid intervention expert (1, 2, or 3),
+    /// if `error` is non-finite, or if the prediction is non-finite.
+    pub fn predicted_residual(
+        &self,
+        error: f64,
+        alpha: f64,
+        expert: usize,
+    ) -> crate::error::Result<f64> {
         let disturbance = match expert {
             1 => 0.0,
             2 => libm::fabs(self.residual_control_gain),
             3 => 0.35 * libm::fabs(self.residual_control_gain),
-            _ => return f64::INFINITY,
+            _ => {
+                return Err(crate::error::OmegaError::L2PredictionError(format!(
+                    "invalid expert {}: must be 1 (STABILIZE), 2 (EXPLORE), or 3 (OBSERVE)",
+                    expert
+                )))
+            }
         };
         if !error.is_finite() {
-            return f64::INFINITY;
+            return Err(crate::error::OmegaError::L2PredictionError(
+                "non-finite error input".into(),
+            ));
         }
         let lambda = self.dayan_relaxation.clamp(0.01, 1.0);
         let innovation =
@@ -633,9 +653,11 @@ impl ResidentController {
         let disturbance_term = 0.2 * lambda * innovation + alpha.clamp(0.0, 1.0) * disturbance;
         let predicted = (1.0 - lambda) * self.residual + disturbance_term;
         if predicted.is_finite() {
-            predicted
+            Ok(predicted)
         } else {
-            f64::INFINITY
+            Err(crate::error::OmegaError::L2PredictionError(
+                "predicted residual is non-finite".into(),
+            ))
         }
     }
     /// One explicit fixed-point iteration on the residual:
@@ -756,15 +778,13 @@ mod tests {
             ema_error: 0.2,
             ..ResidentController::default()
         };
-        let predicted = controller.predicted_residual(0.2, 0.2, 1);
+        let predicted = controller.predicted_residual(0.2, 0.2, 1).unwrap();
         assert!((predicted - 0.65 * 0.4).abs() < 1e-12);
         assert!(!controller.certificate.check(0.4, predicted).lyapunov_veto);
-        let risky = controller.predicted_residual(0.2, 1.0, 2);
+        let risky = controller.predicted_residual(0.2, 1.0, 2).unwrap();
         assert!(risky > predicted);
         assert!(controller.certificate.check(0.4, risky).lyapunov_veto);
-        assert!(controller
-            .predicted_residual(0.2, 0.2, KEEP_L0)
-            .is_infinite());
+        assert!(controller.predicted_residual(0.2, 0.2, KEEP_L0).is_err());
     }
 
     #[test]
