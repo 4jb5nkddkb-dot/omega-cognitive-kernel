@@ -459,9 +459,10 @@ fn matches_any_pattern(name: &str, patterns: &[String]) -> bool {
 }
 
 fn normalize_lexical_path(raw: &str) -> PathBuf {
+    let normalized = raw.replace('\\', "/");
     let mut out = PathBuf::new();
     let mut is_abs = false;
-    for comp in Path::new(raw).components() {
+    for comp in Path::new(&normalized).components() {
         match comp {
             Component::CurDir => {}
             Component::Prefix(p) => {
@@ -490,7 +491,11 @@ fn normalize_lexical_path(raw: &str) -> PathBuf {
     out
 }
 
-fn collect_path_candidates(val: &Value, depth: usize, out: &mut Vec<String>) {
+fn collect_path_candidates(
+    val: &Value,
+    depth: usize,
+    out: &mut Vec<String>,
+) -> std::result::Result<(), ()> {
     const MAX_JSON_DEPTH: usize = 16;
     const PATH_KEYS: &[&str] = &[
         "path",
@@ -505,7 +510,7 @@ fn collect_path_candidates(val: &Value, depth: usize, out: &mut Vec<String>) {
         "target",
     ];
     if depth > MAX_JSON_DEPTH {
-        return;
+        return Err(());
     }
     match val {
         Value::Object(map) => {
@@ -518,37 +523,42 @@ fn collect_path_candidates(val: &Value, depth: usize, out: &mut Vec<String>) {
                             if let Some(s) = item.as_str() {
                                 out.push(s.to_string());
                             } else {
-                                collect_path_candidates(item, depth + 1, out);
+                                collect_path_candidates(item, depth + 1, out)?;
                             }
                         }
                     } else {
-                        collect_path_candidates(v, depth + 1, out);
+                        collect_path_candidates(v, depth + 1, out)?;
                     }
                 } else {
-                    collect_path_candidates(v, depth + 1, out);
+                    collect_path_candidates(v, depth + 1, out)?;
                 }
             }
         }
         Value::Array(arr) => {
             for item in arr {
-                collect_path_candidates(item, depth + 1, out);
+                collect_path_candidates(item, depth + 1, out)?;
             }
         }
         _ => {}
     }
+    Ok(())
 }
 
-fn extract_path_candidates(arguments: Option<&Value>) -> Vec<String> {
+fn extract_path_candidates(arguments: Option<&Value>) -> std::result::Result<Vec<String>, ()> {
     let Some(val) = arguments else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut out = Vec::new();
-    collect_path_candidates(val, 0, &mut out);
-    out
+    collect_path_candidates(val, 0, &mut out)?;
+    Ok(out)
 }
 
 fn check_path_arguments(arguments: Option<&Value>, allowed_prefixes: &[String]) -> Option<String> {
-    let candidates = extract_path_candidates(arguments);
+    let Ok(candidates) = extract_path_candidates(arguments) else {
+        return Some(
+            "tool arguments exceeded maximum JSON nesting depth (fail-closed)".to_string(),
+        );
+    };
     let normalized_prefixes: Vec<PathBuf> = allowed_prefixes
         .iter()
         .map(|p| normalize_lexical_path(p))

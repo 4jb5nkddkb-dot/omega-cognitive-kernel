@@ -260,6 +260,21 @@ impl McpProxyServer {
     }
 
     pub(crate) fn handle_request(&mut self, request: &Value) -> Option<Value> {
+        if !request.is_object() {
+            let reason = if request.is_array() {
+                "Omega MCP Guard rejects JSON-RPC batch requests (fail-closed)"
+            } else {
+                "Omega MCP Guard requires a JSON-RPC request object"
+            };
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": {
+                    "code": -32600,
+                    "message": reason
+                }
+            }));
+        }
         let id = request.get("id").cloned();
         let is_notification = id.is_none();
         let method = request.get("method").and_then(Value::as_str).unwrap_or("");

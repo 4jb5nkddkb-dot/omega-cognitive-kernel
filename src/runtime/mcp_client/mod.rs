@@ -194,11 +194,25 @@ pub fn parse_mcp_tools_list_result(server: &str, result: &Value) -> Result<Vec<T
 
 /// Streamable HTTP JSON-RPC 2.0 [`McpTransport`] using `ureq`.
 #[cfg(feature = "ureq")]
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpMcpTransport {
     url: String,
     authorization: Option<String>,
     timeout_secs: u64,
+}
+
+#[cfg(feature = "ureq")]
+impl std::fmt::Debug for HttpMcpTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpMcpTransport")
+            .field("url", &self.url)
+            .field(
+                "authorization",
+                &self.authorization.as_ref().map(|_| "<redacted>"),
+            )
+            .field("timeout_secs", &self.timeout_secs)
+            .finish()
+    }
 }
 
 #[cfg(feature = "ureq")]
@@ -216,6 +230,22 @@ impl HttpMcpTransport {
 #[cfg(feature = "ureq")]
 impl HttpMcpTransport {
     fn send_jsonrpc(&self, method: &str, params: Value) -> Result<Value> {
+        let parsed = url::Url::parse(self.url.trim()).map_err(|_| {
+            OmegaError::Config(
+                "HttpMcpTransport URL must be a valid http:// or https:// URL".into(),
+            )
+        })?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(OmegaError::Config(
+                "HttpMcpTransport URL must use http:// or https:// with a host".into(),
+            ));
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(OmegaError::Config(
+                "HttpMcpTransport URL must not embed credentials in userinfo".into(),
+            ));
+        }
+        let is_https = parsed.scheme() == "https";
         let payload = json!({
             "jsonrpc": "2.0",
             "id": crate::new_uuid().to_string(),
@@ -225,6 +255,8 @@ impl HttpMcpTransport {
         crate::ensure_ureq_tls_provider();
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(self.timeout_secs)))
+            .https_only(is_https)
+            .max_redirects(0)
             .build()
             .new_agent();
         let mut req = agent
