@@ -240,12 +240,18 @@ fn verify_hs256_jwt(token: &str, oidc: &OidcConfig, now_secs: u64) -> Result<Cal
             bail!("JWT audience mismatch");
         }
     }
-    if let Some(nbf) = claims.get("nbf").and_then(Value::as_u64) {
+    if let Some(nbf_val) = claims.get("nbf") {
+        let nbf = nbf_val
+            .as_u64()
+            .ok_or_else(|| anyhow::anyhow!("JWT has malformed nbf claim"))?;
         if now_secs < nbf {
             bail!("JWT is not yet valid (nbf)");
         }
     }
-    if let Some(exp) = claims.get("exp").and_then(Value::as_u64) {
+    if let Some(exp_val) = claims.get("exp") {
+        let exp = exp_val
+            .as_u64()
+            .ok_or_else(|| anyhow::anyhow!("JWT has malformed exp claim"))?;
         if now_secs >= exp {
             bail!("JWT expired");
         }
@@ -274,13 +280,38 @@ fn verify_hs256_jwt(token: &str, oidc: &OidcConfig, now_secs: u64) -> Result<Cal
     })
 }
 
-fn validate_oidc_userinfo_url(url: &str) -> Result<()> {
+fn validate_oidc_userinfo_url(url: &str) -> Result<bool> {
     let trimmed = url.trim();
-    if trimmed.starts_with("https://") {
-        return Ok(());
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_ascii_whitespace())
+    {
+        bail!("invalid OIDC userinfo_url {url:?}: contains control or whitespace characters");
+    }
+    if let Some(rest) = trimmed.strip_prefix("https://") {
+        let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') {
+            bail!("invalid HTTPS OIDC userinfo_url {url:?}: empty host or embedded credentials");
+        }
+        let host = if authority.starts_with('[') {
+            authority
+                .split(']')
+                .next()
+                .map(|h| format!("{h}]"))
+                .unwrap_or_default()
+        } else {
+            authority.split(':').next().unwrap_or("").to_string()
+        };
+        if host.is_empty() {
+            bail!("invalid HTTPS OIDC userinfo_url {url:?}: empty host");
+        }
+        return Ok(true);
     }
     if let Some(rest) = trimmed.strip_prefix("http://") {
         let authority = rest.split(['/', '?', '#', '\\']).next().unwrap_or("");
+        if authority.contains('@') {
+            bail!("invalid HTTP OIDC userinfo_url {url:?}: embedded credentials are not permitted");
+        }
         let host = if authority.starts_with('[') {
             authority
                 .split(']')
@@ -294,7 +325,7 @@ fn validate_oidc_userinfo_url(url: &str) -> Result<()> {
             host.to_ascii_lowercase().as_str(),
             "127.0.0.1" | "localhost" | "[::1]"
         ) {
-            return Ok(());
+            return Ok(false);
         }
     }
     bail!(
@@ -305,10 +336,12 @@ fn validate_oidc_userinfo_url(url: &str) -> Result<()> {
 #[cfg(feature = "ureq")]
 fn verify_oidc_userinfo(token: &str, url: &str) -> Result<CallerIdentity> {
     const MAX_USERINFO_BYTES: u64 = 1024 * 1024;
-    validate_oidc_userinfo_url(url)?;
+    let is_https = validate_oidc_userinfo_url(url)?;
     omega_cognitive_kernel::ensure_ureq_tls_provider();
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(5)))
+        .https_only(is_https)
+        .max_redirects(0)
         .http_status_as_error(false)
         .build()
         .new_agent();
@@ -542,14 +575,32 @@ mod tests {
         assert!(
             authenticate_credential(&cfg, &PresentedCredential::Bearer(future_nbf), 1500).is_err()
         );
+
+        for malformed in [
+            json!({"iss": "https://auth.omega.local", "aud": "omega-mcp-guard", "sub": "user-alice", "exp": "9999"}),
+            json!({"iss": "https://auth.omega.local", "aud": "omega-mcp-guard", "sub": "user-alice", "exp": -1}),
+            json!({"iss": "https://auth.omega.local", "aud": "omega-mcp-guard", "sub": "user-alice", "exp": null}),
+            json!({"iss": "https://auth.omega.local", "aud": "omega-mcp-guard", "sub": "user-alice", "nbf": "100", "exp": 2000}),
+            json!({"iss": "https://auth.omega.local", "aud": "omega-mcp-guard", "sub": "user-alice", "nbf": null, "exp": 2000}),
+        ] {
+            let tok = sign_hs256_jwt_for_test(&malformed, secret);
+            assert!(
+                authenticate_credential(&cfg, &PresentedCredential::Bearer(tok), 1500).is_err(),
+                "malformed claim must be rejected: {malformed}"
+            );
+        }
     }
 
     #[test]
     fn oidc_userinfo_url_enforces_https_except_loopback() {
-        assert!(validate_oidc_userinfo_url("https://idp.example.com/userinfo").is_ok());
-        assert!(validate_oidc_userinfo_url("http://127.0.0.1:8080/userinfo").is_ok());
-        assert!(validate_oidc_userinfo_url("http://localhost:8080/userinfo").is_ok());
+        assert!(validate_oidc_userinfo_url("https://idp.example.com/userinfo").expect("https"));
+        assert!(!validate_oidc_userinfo_url("http://127.0.0.1:8080/userinfo").expect("loopback"));
+        assert!(!validate_oidc_userinfo_url("http://localhost:8080/userinfo").expect("localhost"));
         assert!(validate_oidc_userinfo_url("http://idp.example.com/userinfo").is_err());
         assert!(validate_oidc_userinfo_url("file:///etc/passwd").is_err());
+        assert!(validate_oidc_userinfo_url("https://").is_err());
+        assert!(validate_oidc_userinfo_url("https://user:pass@idp.example.com/userinfo").is_err());
+        assert!(validate_oidc_userinfo_url("http://user@127.0.0.1:8080/userinfo").is_err());
+        assert!(validate_oidc_userinfo_url("https://idp.example.com/user info").is_err());
     }
 }

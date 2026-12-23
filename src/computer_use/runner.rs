@@ -6,8 +6,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use chrono::Utc;
-
 use crate::dual_brain::{
     ActionRiskTier, ActionVerification, ActorTier, AlayaMacroStore, AnchoredMacro, ComputerAction,
     DualBrainRouter, FastActor, RouteDecision, SlowPlanner,
@@ -231,7 +229,7 @@ impl<F: FastActor, S: SlowPlanner, T: StructuredTarget> DualBrainRunner<F, S, T>
     ) -> ComputerUseStepTrace {
         ComputerUseStepTrace {
             step_index: self.step_index,
-            timestamp_utc: Utc::now().to_rfc3339(),
+            timestamp_utc: crate::types::UtcTimestamp::now().to_rfc3339(),
             actor_tier,
             regime: self.router.regime(),
             decision,
