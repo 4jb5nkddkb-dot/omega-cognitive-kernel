@@ -2,6 +2,7 @@
 //! freezing, and bounded local [`PlanPatch`] replanning (`v6.0`).
 
 use crate::autonomy::ActionRiskTier;
+use crate::world::StatePredicate;
 use omega_core::{AutonomyLevel, OmegaError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -49,7 +50,7 @@ pub enum PlanNodeStatus {
 }
 
 /// Single step inside a [`PlanGraph`] DAG.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanNode {
     /// Unique identifier within the parent [`PlanGraph`].
     pub node_id: String,
@@ -65,6 +66,12 @@ pub struct PlanNode {
     /// Optional checkpoint UUID captured prior to a reversible write for rollback.
     #[serde(default)]
     pub rollback_checkpoint_id: Option<Uuid>,
+    /// Optional declarative [`StatePredicate`] checked against [`crate::world::WorldState`] after execution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_state_predicate: Option<StatePredicate>,
+    /// Optional allowlist of [`crate::world::WorldState`] fact keys this node is expected to mutate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_mutated_keys: Vec<String>,
     /// Current node execution state.
     #[serde(default = "default_pending")]
     pub status: PlanNodeStatus,
@@ -78,7 +85,7 @@ fn default_pending() -> PlanNodeStatus {
 }
 
 /// Bounded local patch applied to a [`PlanGraph`] after a node failure or state drift.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanPatch {
     /// Unique patch identifier for audit correlation.
     pub patch_id: String,
@@ -95,7 +102,7 @@ pub struct PlanPatch {
 }
 
 /// Directed acyclic execution graph for a [`GoalSpec`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanGraph {
     /// Goal metadata and budget/replan limits.
     pub goal: GoalSpec,
@@ -390,26 +397,31 @@ impl PlanGraph {
             target.depends_on = new_deps;
         }
 
-        // Unblock downstream nodes whose upstream failures have all been replanned.
-        let unblocked: Vec<String> = candidate
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.status == PlanNodeStatus::BlockedByUpstream)
-            .filter(|(_, node)| {
-                node.depends_on.iter().all(|dep| {
-                    candidate.nodes.get(dep).is_some_and(|d| {
-                        !matches!(
-                            d.status,
-                            PlanNodeStatus::Failed | PlanNodeStatus::BlockedByUpstream
-                        )
+        // Transitively unblock downstream nodes whose upstream failures have all been replanned.
+        loop {
+            let unblocked: Vec<String> = candidate
+                .nodes
+                .iter()
+                .filter(|(_, node)| node.status == PlanNodeStatus::BlockedByUpstream)
+                .filter(|(_, node)| {
+                    node.depends_on.iter().all(|dep| {
+                        candidate.nodes.get(dep).is_some_and(|d| {
+                            !matches!(
+                                d.status,
+                                PlanNodeStatus::Failed | PlanNodeStatus::BlockedByUpstream
+                            )
+                        })
                     })
                 })
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in unblocked {
-            if let Some(node) = candidate.nodes.get_mut(&id) {
-                node.status = PlanNodeStatus::Pending;
+                .map(|(id, _)| id.clone())
+                .collect();
+            if unblocked.is_empty() {
+                break;
+            }
+            for id in unblocked {
+                if let Some(node) = candidate.nodes.get_mut(&id) {
+                    node.status = PlanNodeStatus::Pending;
+                }
             }
         }
 
@@ -454,6 +466,8 @@ mod tests {
             expected_postcondition: format!("{id} ok"),
             risk_tier: tier,
             rollback_checkpoint_id: None,
+            expected_state_predicate: None,
+            allowed_mutated_keys: Vec::new(),
             status: PlanNodeStatus::Pending,
             attempts: 0,
         }

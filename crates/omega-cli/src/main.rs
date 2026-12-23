@@ -3,8 +3,8 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use omega_cli::{
-    evaluate_autonomy, parse_autonomy_level, parse_risk_tier, render_v6_contract_json,
-    run_repo_fix_plan, validate_plan_file,
+    evaluate_autonomy, inspect_repo_world_json, parse_autonomy_level, parse_risk_tier,
+    render_v6_contract_json, run_repo_fix_plan, validate_plan_file,
 };
 use omega_core::AutonomyLevel;
 use std::path::PathBuf;
@@ -66,6 +66,15 @@ enum Command {
         #[arg(long, default_value = "l2_bounded_reversible")]
         level: String,
     },
+    /// Inspect live WorldState and SHA-256 fingerprint for a Git repository.
+    WorldInspect {
+        /// Path to the target Git repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Optional repository-relative files to hash and track for drift.
+        #[arg(long = "watch")]
+        watch: Vec<String>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -105,6 +114,9 @@ fn main() -> Result<()> {
             let level = parse_autonomy_level(&level)?;
             let report = run_repo_fix_plan(&repo, &plan, &state, level)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::WorldInspect { repo, watch } => {
+            println!("{}", inspect_repo_world_json(&repo, watch)?);
         }
     }
     Ok(())

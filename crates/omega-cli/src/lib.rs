@@ -5,8 +5,9 @@
 
 use anyhow::{bail, Context, Result};
 use omega_agent::{
-    ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy, GitRepoHandler,
-    PlanExecutor, PlanFileStore, PlanGraph, PlanRunReport, ReasoningRouter,
+    ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy, CompositePerception,
+    GitRepoHandler, PlanExecutor, PlanFileStore, PlanGraph, PlanRunReport, ReasoningRouter,
+    RepoPerceptionAdapter, WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
 };
 use omega_core::{AutonomyLevel, V6ContractManifest};
 use std::path::Path;
@@ -75,7 +76,8 @@ pub fn validate_plan_file(path: &Path) -> Result<(Vec<String>, Vec<String>)> {
 }
 
 /// Executes a serialized [`PlanGraph`] against a real Git repository on disk using
-/// [`PlanExecutor`] + [`GitRepoHandler`] and persists state atomically to `state_path`.
+/// [`PlanExecutor`] + [`GitRepoHandler`] + [`RepoPerceptionAdapter`] and persists
+/// state atomically to `state_path`.
 pub fn run_repo_fix_plan(
     repo_root: &Path,
     plan_path: &Path,
@@ -88,10 +90,31 @@ pub fn run_repo_fix_plan(
         .with_context(|| format!("failed to parse PlanGraph JSON '{}'", plan_path.display()))?;
     let store = Arc::new(PlanFileStore::new(state_path));
     let handler = Arc::new(GitRepoHandler::new(repo_root).map_err(|e| anyhow::anyhow!("{e}"))?);
+    let perception = Arc::new(CompositePerception::new().add_adapter(Arc::new(
+        RepoPerceptionAdapter::new(repo_root, Vec::new()).map_err(|e| anyhow::anyhow!("{e}"))?,
+    )));
     let router = Arc::new(ReasoningRouter::new());
     let policy = AutonomyPolicy::with_level(level);
-    let mut executor = PlanExecutor::new(store, handler, router, policy);
+    let mut executor =
+        PlanExecutor::new(store, handler, router, policy).with_perception(perception);
     executor.run(graph).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Captures a live [`WorldState`] snapshot and SHA-256 fingerprint for a Git repository.
+pub fn inspect_repo_world_json(repo_root: &Path, watched_files: Vec<String>) -> Result<String> {
+    let adapter =
+        RepoPerceptionAdapter::new(repo_root, watched_files).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let perception = CompositePerception::new().add_adapter(Arc::new(adapter));
+    let mut state = WorldState::new();
+    let _ = perception
+        .refresh_world(&mut state, DEFAULT_MIN_SENSOR_CONFIDENCE)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let payload = serde_json::json!({
+        "revision": state.revision,
+        "fingerprint": state.fingerprint(),
+        "facts": state.facts,
+    });
+    serde_json::to_string_pretty(&payload).context("failed to serialize WorldState JSON")
 }
 
 /// Returns the current [`V6ContractManifest`] as pretty JSON.
