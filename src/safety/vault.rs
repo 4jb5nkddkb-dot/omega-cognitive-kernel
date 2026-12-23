@@ -5,6 +5,7 @@ use std::fs;
 #[cfg(any(unix, windows))]
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
@@ -15,61 +16,222 @@ use super::crypto::{ct_eq, hmac_sha256, pbkdf2_hmac_sha256};
 
 const VAULT_MAGIC: &[u8; 8] = b"OMEGAVLT";
 const LEGACY_VERSION: u8 = 1;
-const CURRENT_VERSION: u8 = 2;
+const V2_VERSION: u8 = 2;
+const CURRENT_VERSION: u8 = 3;
 const VERSION_HEADER_LEN: usize = 8 + 1;
 const XNONCE_LEN: usize = 24;
 const V2_HEADER_LEN: usize = VERSION_HEADER_LEN + XNONCE_LEN;
+const V3_ITERATIONS_LEN: usize = 4;
+const V3_SALT_LEN: usize = 16;
+const V3_SALT_START: usize = VERSION_HEADER_LEN + V3_ITERATIONS_LEN;
+const V3_NONCE_START: usize = V3_SALT_START + V3_SALT_LEN;
+const V3_HEADER_LEN: usize = V3_NONCE_START + XNONCE_LEN;
 const LEGACY_NONCE_LEN: usize = 16;
 const LEGACY_HEADER_LEN: usize = VERSION_HEADER_LEN + LEGACY_NONCE_LEN;
 const LEGACY_TAG_LEN: usize = 32;
 const AEAD_TAG_LEN: usize = 16;
 
+/// Legacy PBKDF2 floor preserved for decrypting version-1 and version-2 blobs.
+const LEGACY_MIN_KDF_ITERATIONS: u32 = 10_000;
+/// Minimum PBKDF2-HMAC-SHA256 iterations accepted for version-3 blobs.
+pub const MIN_V3_KDF_ITERATIONS: u32 = 100_000;
+/// Default PBKDF2-HMAC-SHA256 iterations used when sealing version-3 blobs.
+pub const DEFAULT_V3_KDF_ITERATIONS: u32 = 210_000;
+/// Maximum PBKDF2-HMAC-SHA256 iterations accepted for version-3 blobs (bounds KDF CPU work).
+pub const MAX_V3_KDF_ITERATIONS: u32 = 2_000_000;
+
+fn zeroize_bytes(bytes: &mut [u8]) {
+    for b in bytes.iter_mut() {
+        *b = 0;
+    }
+    core::hint::black_box(bytes);
+}
+
+#[derive(Clone)]
+struct LegacyKeys {
+    v2_aead_key: [u8; 32],
+    v1_enc_key: [u8; 32],
+    v1_mac_key: [u8; 32],
+}
+
+impl Drop for LegacyKeys {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.v2_aead_key);
+        zeroize_bytes(&mut self.v1_enc_key);
+        zeroize_bytes(&mut self.v1_mac_key);
+    }
+}
+
+#[derive(Clone)]
+struct V3KeySlot {
+    salt: [u8; V3_SALT_LEN],
+    iterations: u32,
+    aead_key: [u8; 32],
+}
+
+impl Drop for V3KeySlot {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.aead_key);
+    }
+}
+
 /// Authenticated encrypted storage for Vault payloads.
 ///
-/// New blobs use XChaCha20-Poly1305 (format version 2) with a random nonce
-/// generated internally. Version-1 blobs are accepted for read-only migration.
-#[derive(Debug, Clone)]
+/// New blobs use XChaCha20-Poly1305 (format version 3) with a CSPRNG salt,
+/// domain-separated PBKDF2-HMAC-SHA256 (>= 100,000 iterations, default 210,000),
+/// and a per-blob random nonce, all authenticated as AAD. Version-1 and
+/// version-2 blobs are accepted for read-only migration.
 pub struct Vault {
-    aead_key: [u8; 32],
-    // These keys are retained only to decrypt authenticated version-1 blobs.
-    legacy_enc_key: [u8; 32],
-    legacy_mac_key: [u8; 32],
+    secret: Vec<u8>,
+    domain_salt: Vec<u8>,
+    legacy_iterations: u32,
+    v3_iterations: u32,
+    write_slot: OnceLock<V3KeySlot>,
+    last_read_slot: Mutex<Option<V3KeySlot>>,
+    legacy_keys: OnceLock<LegacyKeys>,
+}
+
+impl std::fmt::Debug for Vault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Vault")
+            .field("version", &CURRENT_VERSION)
+            .field("v3_iterations", &self.v3_iterations)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Clone for Vault {
+    fn clone(&self) -> Self {
+        let write_slot = OnceLock::new();
+        if let Some(slot) = self.write_slot.get() {
+            let _ = write_slot.set(slot.clone());
+        }
+        let cached_read = self
+            .last_read_slot
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        let legacy_keys = OnceLock::new();
+        if let Some(keys) = self.legacy_keys.get() {
+            let _ = legacy_keys.set(keys.clone());
+        }
+        Self {
+            secret: self.secret.clone(),
+            domain_salt: self.domain_salt.clone(),
+            legacy_iterations: self.legacy_iterations,
+            v3_iterations: self.v3_iterations,
+            write_slot,
+            last_read_slot: Mutex::new(cached_read),
+            legacy_keys,
+        }
+    }
+}
+
+impl Drop for Vault {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.secret);
+    }
 }
 
 impl Vault {
     /// Creates a value from secret.
+    ///
+    /// `salt` acts as the domain-separation context (and legacy v1/v2 salt).
+    /// Newly sealed v3 blobs combine `salt` with a CSPRNG per-vault random salt
+    /// and at least [`MIN_V3_KDF_ITERATIONS`] PBKDF2-HMAC-SHA256 iterations
+    /// (defaulting to [`DEFAULT_V3_KDF_ITERATIONS`] when `iterations` is below
+    /// that floor). Legacy v1/v2 blobs remain readable using `iterations.max(10_000)`.
     pub fn from_secret(secret: &str, salt: &[u8], iterations: u32) -> Result<Self> {
         if secret.len() < 16 {
             return Err(OmegaError::Config(
                 "vault secret must be at least 16 bytes".into(),
             ));
         }
-        let master = pbkdf2_hmac_sha256(secret.as_bytes(), salt, iterations.max(10_000));
-        let aead_key = hmac_sha256(&master, b"omega-vault-aead-xchacha20poly1305-v2");
-        let legacy_enc_key = hmac_sha256(&master, b"omega-vault-enc-v1");
-        let legacy_mac_key = hmac_sha256(&master, b"omega-vault-mac-v1");
+        if iterations > MAX_V3_KDF_ITERATIONS {
+            return Err(OmegaError::Config(format!(
+                "vault KDF iterations exceed maximum ({MAX_V3_KDF_ITERATIONS})"
+            )));
+        }
+        let legacy_iterations = iterations.max(LEGACY_MIN_KDF_ITERATIONS);
+        let v3_iterations = if iterations >= MIN_V3_KDF_ITERATIONS {
+            iterations
+        } else {
+            DEFAULT_V3_KDF_ITERATIONS
+        };
         Ok(Self {
-            aead_key,
-            legacy_enc_key,
-            legacy_mac_key,
+            secret: secret.as_bytes().to_vec(),
+            domain_salt: salt.to_vec(),
+            legacy_iterations,
+            v3_iterations,
+            write_slot: OnceLock::new(),
+            last_read_slot: Mutex::new(None),
+            legacy_keys: OnceLock::new(),
         })
     }
 
-    /// Encrypts plaintext and returns a version-2 blob containing its nonce.
-    /// The nonce is generated by the operating system CSPRNG and is never
-    /// supplied by the caller.
+    fn legacy_keys(&self) -> &LegacyKeys {
+        self.legacy_keys.get_or_init(|| {
+            let mut master =
+                pbkdf2_hmac_sha256(&self.secret, &self.domain_salt, self.legacy_iterations);
+            let v2_aead_key = hmac_sha256(&master, b"omega-vault-aead-xchacha20poly1305-v2");
+            let v1_enc_key = hmac_sha256(&master, b"omega-vault-enc-v1");
+            let v1_mac_key = hmac_sha256(&master, b"omega-vault-mac-v1");
+            zeroize_bytes(&mut master);
+            LegacyKeys {
+                v2_aead_key,
+                v1_enc_key,
+                v1_mac_key,
+            }
+        })
+    }
+
+    fn derive_v3_key(&self, blob_salt: &[u8; V3_SALT_LEN], iterations: u32) -> [u8; 32] {
+        let mut kdf_salt = Vec::with_capacity(self.domain_salt.len() + 1 + blob_salt.len());
+        kdf_salt.extend_from_slice(&self.domain_salt);
+        kdf_salt.push(0x00);
+        kdf_salt.extend_from_slice(blob_salt);
+        let mut master = pbkdf2_hmac_sha256(&self.secret, &kdf_salt, iterations);
+        let aead_key = hmac_sha256(&master, b"omega-vault-aead-xchacha20poly1305-v3");
+        zeroize_bytes(&mut master);
+        aead_key
+    }
+
+    fn write_slot(&self) -> Result<V3KeySlot> {
+        if let Some(existing) = self.write_slot.get() {
+            return Ok(existing.clone());
+        }
+        let mut salt = [0u8; V3_SALT_LEN];
+        getrandom::getrandom(&mut salt).map_err(|error| {
+            OmegaError::Persist(format!("vault salt generation failed: {error}"))
+        })?;
+        let aead_key = self.derive_v3_key(&salt, self.v3_iterations);
+        let fresh = V3KeySlot {
+            salt,
+            iterations: self.v3_iterations,
+            aead_key,
+        };
+        let _ = self.write_slot.set(fresh.clone());
+        Ok(self.write_slot.get().cloned().unwrap_or(fresh))
+    }
+
+    /// Encrypts plaintext and returns a version-3 blob containing its KDF
+    /// parameters, random salt, and random nonce. Both salt and nonce are
+    /// generated by the operating system CSPRNG and never supplied by the caller.
     pub fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>> {
+        let slot = self.write_slot()?;
         let mut nonce = [0u8; XNONCE_LEN];
         getrandom::getrandom(&mut nonce).map_err(|error| {
             OmegaError::Persist(format!("vault nonce generation failed: {error}"))
         })?;
 
-        let mut header = Vec::with_capacity(V2_HEADER_LEN);
+        let mut header = Vec::with_capacity(V3_HEADER_LEN);
         header.extend_from_slice(VAULT_MAGIC);
         header.push(CURRENT_VERSION);
+        header.extend_from_slice(&slot.iterations.to_be_bytes());
+        header.extend_from_slice(&slot.salt);
         header.extend_from_slice(&nonce);
 
-        let cipher = XChaCha20Poly1305::new_from_slice(&self.aead_key)
+        let cipher = XChaCha20Poly1305::new_from_slice(&slot.aead_key)
             .map_err(|_| OmegaError::Persist("invalid vault encryption key".into()))?;
         let ciphertext = cipher
             .encrypt(
@@ -85,10 +247,10 @@ impl Vault {
         Ok(header)
     }
 
-    /// Opens a version-2 blob or a legacy version-1 blob.
+    /// Opens a version-3 blob or a legacy version-1 / version-2 blob.
     ///
-    /// Version 1 is read-only compatibility support for migration. All calls to
-    /// `seal` and `save_sealed` produce version 2.
+    /// Versions 1 and 2 are read-only compatibility support for migration. All
+    /// calls to `seal` and `save_sealed` produce version 3.
     pub fn open(&self, blob: &[u8]) -> Result<Vec<u8>> {
         if blob.len() < VERSION_HEADER_LEN {
             return Err(OmegaError::Persist("vault blob truncated".into()));
@@ -99,9 +261,72 @@ impl Vault {
 
         match blob[8] {
             LEGACY_VERSION => self.open_legacy_v1(blob),
-            CURRENT_VERSION => self.open_v2(blob),
+            V2_VERSION => self.open_v2(blob),
+            CURRENT_VERSION => self.open_v3(blob),
             _ => Err(OmegaError::Persist("unsupported vault version".into())),
         }
+    }
+
+    fn open_v3(&self, blob: &[u8]) -> Result<Vec<u8>> {
+        if blob.len() < V3_HEADER_LEN + AEAD_TAG_LEN {
+            return Err(OmegaError::Persist("vault blob truncated".into()));
+        }
+        let iter_bytes: [u8; 4] = blob[VERSION_HEADER_LEN..V3_SALT_START]
+            .try_into()
+            .map_err(|_| OmegaError::Persist("invalid vault KDF iteration header".into()))?;
+        let iterations = u32::from_be_bytes(iter_bytes);
+        if !(MIN_V3_KDF_ITERATIONS..=MAX_V3_KDF_ITERATIONS).contains(&iterations) {
+            return Err(OmegaError::Persist(format!(
+                "unsupported vault KDF iteration count: {iterations}"
+            )));
+        }
+        let salt: [u8; V3_SALT_LEN] = blob[V3_SALT_START..V3_NONCE_START]
+            .try_into()
+            .map_err(|_| OmegaError::Persist("invalid vault salt length".into()))?;
+        let nonce = <&XNonce>::try_from(&blob[V3_NONCE_START..V3_HEADER_LEN])
+            .map_err(|_| OmegaError::Persist("invalid vault nonce length".into()))?;
+
+        let (mut aead_key, from_cache) = if let Some(slot) = self
+            .write_slot
+            .get()
+            .filter(|s| s.salt == salt && s.iterations == iterations)
+        {
+            (slot.aead_key, true)
+        } else if let Some(slot) = self
+            .last_read_slot
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .filter(|s| s.salt == salt && s.iterations == iterations)
+        {
+            (slot.aead_key, true)
+        } else {
+            (self.derive_v3_key(&salt, iterations), false)
+        };
+
+        let cipher = XChaCha20Poly1305::new_from_slice(&aead_key)
+            .map_err(|_| OmegaError::Persist("invalid vault encryption key".into()))?;
+        let result = cipher
+            .decrypt(
+                nonce,
+                Payload {
+                    msg: &blob[V3_HEADER_LEN..],
+                    aad: &blob[..V3_HEADER_LEN],
+                },
+            )
+            .map_err(|_| OmegaError::Persist("vault AEAD authentication failed".into()));
+
+        if result.is_ok() && !from_cache {
+            if let Ok(mut guard) = self.last_read_slot.lock() {
+                *guard = Some(V3KeySlot {
+                    salt,
+                    iterations,
+                    aead_key,
+                });
+            }
+        }
+        zeroize_bytes(&mut aead_key);
+        result
     }
 
     fn open_v2(&self, blob: &[u8]) -> Result<Vec<u8>> {
@@ -110,7 +335,7 @@ impl Vault {
         }
         let nonce = <&XNonce>::try_from(&blob[VERSION_HEADER_LEN..V2_HEADER_LEN])
             .map_err(|_| OmegaError::Persist("invalid vault nonce length".into()))?;
-        let cipher = XChaCha20Poly1305::new_from_slice(&self.aead_key)
+        let cipher = XChaCha20Poly1305::new_from_slice(&self.legacy_keys().v2_aead_key)
             .map_err(|_| OmegaError::Persist("invalid vault encryption key".into()))?;
         cipher
             .decrypt(
@@ -129,7 +354,7 @@ impl Vault {
         }
         let split = blob.len() - LEGACY_TAG_LEN;
         let (body, tag) = blob.split_at(split);
-        let expected_tag = hmac_sha256(&self.legacy_mac_key, body);
+        let expected_tag = hmac_sha256(&self.legacy_keys().v1_mac_key, body);
         if !ct_eq(tag, &expected_tag) {
             return Err(OmegaError::Persist(
                 "legacy vault MAC verification failed".into(),
@@ -144,13 +369,14 @@ impl Vault {
     // Kept only for decrypting authenticated v1 blobs. New encryption must use
     // the AEAD implementation above.
     fn legacy_keystream_xor(&self, nonce: &[u8; LEGACY_NONCE_LEN], data: &[u8]) -> Vec<u8> {
+        let legacy_enc_key = &self.legacy_keys().v1_enc_key;
         let mut out = Vec::with_capacity(data.len());
         let mut counter: u32 = 0;
         for chunk in data.chunks(32) {
             let mut input = [0u8; LEGACY_NONCE_LEN + 4];
             input[..LEGACY_NONCE_LEN].copy_from_slice(nonce);
             input[LEGACY_NONCE_LEN..].copy_from_slice(&counter.to_be_bytes());
-            let block = hmac_sha256(&self.legacy_enc_key, &input);
+            let block = hmac_sha256(legacy_enc_key, &input);
             for (byte, key_byte) in chunk.iter().zip(block.iter()) {
                 out.push(*byte ^ *key_byte);
             }
@@ -170,6 +396,21 @@ impl Vault {
         let blob = fs::read(path).map_err(|e| OmegaError::Persist(e.to_string()))?;
         self.open(&blob)
     }
+}
+
+fn sync_parent_dir(parent: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let dir = fs::File::open(parent)
+            .map_err(|e| OmegaError::Persist(format!("vault directory open: {e}")))?;
+        dir.sync_all()
+            .map_err(|e| OmegaError::Persist(format!("vault directory sync: {e}")))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = parent;
+    }
+    Ok(())
 }
 
 fn write_blob_atomically(path: &Path, blob: &[u8]) -> Result<()> {
@@ -204,6 +445,7 @@ where
             .map_err(|e| OmegaError::Persist(format!("vault temp write: {e}")))?;
         replace(&temp_path, path)
             .map_err(|e| OmegaError::Persist(format!("vault atomic replace: {e}")))?;
+        sync_parent_dir(parent)?;
         Ok(())
     })();
     if result.is_err() {
@@ -398,13 +640,30 @@ mod tests {
     fn vault_roundtrip_and_tamper_detection() {
         let vault = Vault::from_secret("super-secret-passphrase-2026", b"omega-salt", 10_000)
             .expect("vault init");
-        let mut blob = vault.seal(b"omega-state-payload").expect("seal");
+        let blob = vault.seal(b"omega-state-payload").expect("seal");
         assert_eq!(blob[8], CURRENT_VERSION);
+        let stored_iters = u32::from_be_bytes(
+            blob[VERSION_HEADER_LEN..V3_SALT_START]
+                .try_into()
+                .expect("iters"),
+        );
+        assert_eq!(stored_iters, DEFAULT_V3_KDF_ITERATIONS);
         assert_eq!(vault.open(&blob).expect("open"), b"omega-state-payload");
 
-        // The first byte after the v2 header is ciphertext, not metadata.
-        blob[V2_HEADER_LEN] ^= 0x01;
-        assert!(vault.open(&blob).is_err());
+        // Flip ciphertext byte.
+        let mut tampered_ct = blob.clone();
+        tampered_ct[V3_HEADER_LEN] ^= 0x01;
+        assert!(vault.open(&tampered_ct).is_err());
+
+        // Flip salt byte (header is authenticated as AAD and changes KDF input).
+        let mut tampered_salt = blob.clone();
+        tampered_salt[V3_SALT_START] ^= 0x01;
+        assert!(vault.open(&tampered_salt).is_err());
+
+        // Flip nonce byte.
+        let mut tampered_nonce = blob.clone();
+        tampered_nonce[V3_NONCE_START] ^= 0x01;
+        assert!(vault.open(&tampered_nonce).is_err());
     }
 
     #[test]
@@ -424,8 +683,8 @@ mod tests {
         let second = fs::read(&second_path).expect("read second blob");
 
         assert_ne!(
-            &first[VERSION_HEADER_LEN..V2_HEADER_LEN],
-            &second[VERSION_HEADER_LEN..V2_HEADER_LEN]
+            &first[V3_NONCE_START..V3_HEADER_LEN],
+            &second[V3_NONCE_START..V3_HEADER_LEN]
         );
         assert_ne!(first, second);
         assert_eq!(vault.open(&first).expect("open first"), b"same plaintext");
@@ -433,6 +692,72 @@ mod tests {
 
         let _ = fs::remove_file(first_path);
         let _ = fs::remove_file(second_path);
+    }
+
+    #[test]
+    fn v3_cross_instance_domain_separation_and_debug_redaction() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Vault>();
+
+        let secret = "super-secret-passphrase-2026";
+        let writer =
+            Vault::from_secret(secret, b"domain-a", MIN_V3_KDF_ITERATIONS).expect("writer init");
+        let reader = Vault::from_secret(secret, b"domain-a", 10_000).expect("reader init");
+        let other_domain =
+            Vault::from_secret(secret, b"domain-b", 10_000).expect("other domain init");
+        let wrong_secret = Vault::from_secret("wrong-secret-passphrase-2026", b"domain-a", 10_000)
+            .expect("wrong secret init");
+
+        let dbg = format!("{writer:?}");
+        assert!(!dbg.contains(secret), "Debug output must redact secret");
+
+        let blob_a = writer.seal(b"cross-instance payload").expect("seal a");
+        let blob_b = reader.seal(b"cross-instance payload").expect("seal b");
+        // Separate Vault instances must draw distinct random 16-byte salts.
+        assert_ne!(
+            &blob_a[V3_SALT_START..V3_NONCE_START],
+            &blob_b[V3_SALT_START..V3_NONCE_START]
+        );
+
+        assert_eq!(
+            reader.open(&blob_a).expect("reader opens writer blob"),
+            b"cross-instance payload"
+        );
+        // Second open exercises the verified read cache.
+        assert_eq!(
+            reader.open(&blob_a).expect("cached read opens writer blob"),
+            b"cross-instance payload"
+        );
+        assert!(other_domain.open(&blob_a).is_err());
+        assert!(wrong_secret.open(&blob_a).is_err());
+    }
+
+    #[test]
+    fn v3_rejects_out_of_bounds_kdf_iterations() {
+        assert!(Vault::from_secret(
+            "super-secret-passphrase-2026",
+            b"omega-salt",
+            MAX_V3_KDF_ITERATIONS + 1
+        )
+        .is_err());
+
+        let vault = Vault::from_secret(
+            "super-secret-passphrase-2026",
+            b"omega-salt",
+            MIN_V3_KDF_ITERATIONS,
+        )
+        .expect("vault init");
+        let blob = vault.seal(b"bounded-kdf").expect("seal");
+
+        let mut below_min = blob.clone();
+        below_min[VERSION_HEADER_LEN..V3_SALT_START]
+            .copy_from_slice(&(MIN_V3_KDF_ITERATIONS - 1).to_be_bytes());
+        assert!(vault.open(&below_min).is_err());
+
+        let mut above_max = blob;
+        above_max[VERSION_HEADER_LEN..V3_SALT_START]
+            .copy_from_slice(&(MAX_V3_KDF_ITERATIONS + 1).to_be_bytes());
+        assert!(vault.open(&above_max).is_err());
     }
 
     #[test]
@@ -475,7 +800,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_v1_blob_can_be_read_and_migrated_by_saving_as_v2() {
+    fn legacy_v1_blob_can_be_read_and_migrated_by_saving_as_v3() {
         let vault = Vault::from_secret("super-secret-passphrase-2026", b"omega-salt", 10_000)
             .expect("vault init");
         let plaintext = b"legacy omega state";
@@ -491,7 +816,7 @@ mod tests {
         assert_eq!(old_blob[8], LEGACY_VERSION);
         assert_eq!(vault.open(&old_blob).expect("open legacy"), plaintext);
 
-        let path = temp_path("migration");
+        let path = temp_path("migration-v1");
         fs::write(&path, old_blob).expect("write legacy blob");
         let migrated_plaintext = vault.load_sealed(&path).expect("read legacy blob");
         vault
@@ -500,6 +825,52 @@ mod tests {
         let migrated_blob = fs::read(&path).expect("read migrated blob");
         assert_eq!(migrated_blob[8], CURRENT_VERSION);
         assert_eq!(vault.load_sealed(&path).expect("open migrated"), plaintext);
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn legacy_v2_blob_can_be_read_and_migrated_by_saving_as_v3() {
+        let secret = "super-secret-passphrase-2026";
+        let salt = b"omega-salt";
+        let plaintext = b"legacy v2 omega state";
+
+        // Construct a genuine v2 blob using the legacy fixed-salt 10k PBKDF2 scheme.
+        let master = pbkdf2_hmac_sha256(secret.as_bytes(), salt, LEGACY_MIN_KDF_ITERATIONS);
+        let v2_key = hmac_sha256(&master, b"omega-vault-aead-xchacha20poly1305-v2");
+        let nonce = [0x42u8; XNONCE_LEN];
+        let mut v2_blob = Vec::with_capacity(V2_HEADER_LEN);
+        v2_blob.extend_from_slice(VAULT_MAGIC);
+        v2_blob.push(V2_VERSION);
+        v2_blob.extend_from_slice(&nonce);
+        let cipher = XChaCha20Poly1305::new_from_slice(&v2_key).expect("v2 cipher");
+        let ct = cipher
+            .encrypt(
+                (&nonce).into(),
+                Payload {
+                    msg: plaintext,
+                    aad: &v2_blob,
+                },
+            )
+            .expect("v2 encrypt");
+        v2_blob.extend_from_slice(&ct);
+
+        let vault = Vault::from_secret(secret, salt, 10_000).expect("vault init");
+        assert_eq!(v2_blob[8], V2_VERSION);
+        assert_eq!(vault.open(&v2_blob).expect("open v2"), plaintext);
+
+        let path = temp_path("migration-v2");
+        fs::write(&path, &v2_blob).expect("write v2 blob");
+        let loaded = vault.load_sealed(&path).expect("load v2");
+        vault.save_sealed(&path, &loaded).expect("save as v3");
+        let migrated = fs::read(&path).expect("read migrated");
+        assert_eq!(migrated[8], CURRENT_VERSION);
+
+        // A brand-new Vault instance must also open the migrated v3 blob.
+        let fresh_vault = Vault::from_secret(secret, salt, 10_000).expect("fresh vault");
+        assert_eq!(
+            fresh_vault.load_sealed(&path).expect("fresh open v3"),
+            plaintext
+        );
         let _ = fs::remove_file(path);
     }
 
