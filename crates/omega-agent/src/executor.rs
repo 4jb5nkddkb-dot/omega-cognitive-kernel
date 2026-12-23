@@ -4,11 +4,15 @@
 //! local replanning (`v6.0`).
 
 use crate::autonomy::{ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy};
+use crate::perception::CompositePerception;
 use crate::plan_store::PlanStore;
 use crate::planner::{PlanGraph, PlanNode, PlanNodeStatus, PlanPatch};
 use crate::reasoning::{
     ReasoningLedger, ReasoningRequest, ReasoningRole, ReasoningRouter, SchemaFieldType,
     StructuredSchema,
+};
+use crate::world::{
+    classify_world_drift, DriftCause, WorldDriftReport, WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
 };
 use omega_core::{AutonomyLevel, EntropyWatchdog, OmegaError, Result};
 use serde::{Deserialize, Serialize};
@@ -84,7 +88,7 @@ pub trait NodeActionHandler: Send + Sync {
 pub struct PlanExecutionTraceEntry {
     /// Node identifier associated with this event.
     pub node_id: String,
-    /// Event kind (`verified`, `failed`, `rolled_back`, `replanned`, `paused_hitl`, `halted`).
+    /// Event kind (`verified`, `failed`, `rolled_back`, `replanned`, `world_drift`, `sensor_degraded`, `paused_hitl`, `halted`).
     pub event: String,
     /// Human-readable diagnostic detail.
     pub detail: String,
@@ -120,7 +124,7 @@ pub enum PlanRunOutcome {
 }
 
 /// Complete report returned by [`PlanExecutor::run`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanRunReport {
     /// Terminal or paused run outcome.
     pub outcome: PlanRunOutcome,
@@ -136,6 +140,15 @@ pub struct PlanRunReport {
     pub final_autonomy_level: AutonomyLevel,
     /// Reasoning router cost & failover telemetry.
     pub reasoning_ledger: ReasoningLedger,
+    /// Latest [`WorldState`] revision observed during this run (`0` if no perception attached).
+    #[serde(default)]
+    pub world_state_revision: u64,
+    /// Latest SHA-256 fingerprint of [`WorldState`].
+    #[serde(default)]
+    pub world_state_fingerprint: String,
+    /// Number of world-state drift / tampering / sensor-degradation events detected.
+    #[serde(default)]
+    pub world_drift_events: u32,
     /// Ordered trace of execution events.
     pub trace: Vec<PlanExecutionTraceEntry>,
 }
@@ -150,6 +163,9 @@ pub struct PlanExecutor<S, H> {
     watchdog: EntropyWatchdog,
     recent_action_window: VecDeque<String>,
     require_verifier_for_replan: bool,
+    perception: Option<Arc<CompositePerception>>,
+    world_state: WorldState,
+    min_sensor_confidence: f64,
 }
 
 impl<S, H> PlanExecutor<S, H>
@@ -173,7 +189,32 @@ where
             watchdog: EntropyWatchdog::default(),
             recent_action_window: VecDeque::with_capacity(6),
             require_verifier_for_replan: true,
+            perception: None,
+            world_state: WorldState::new(),
+            min_sensor_confidence: DEFAULT_MIN_SENSOR_CONFIDENCE,
         }
+    }
+
+    /// Attaches a [`CompositePerception`] pipeline so `PlanExecutor` maintains an
+    /// incremental [`WorldState`], detects mid-run external tampering, evaluates
+    /// [`crate::world::StatePredicate`]s, and feeds structured [`crate::world::StateDelta`]s
+    /// into local replanning.
+    pub fn with_perception(mut self, perception: Arc<CompositePerception>) -> Self {
+        self.perception = Some(perception);
+        self
+    }
+
+    /// Overrides the minimum sensor confidence threshold (default `0.50`).
+    pub fn with_min_sensor_confidence(mut self, min_confidence: f64) -> Self {
+        if min_confidence.is_finite() {
+            self.min_sensor_confidence = min_confidence.clamp(0.0, 1.0);
+        }
+        self
+    }
+
+    /// Returns a read-only view of the latest [`WorldState`].
+    pub fn world_state(&self) -> &WorldState {
+        &self.world_state
     }
 
     /// Supplies the HMAC signing secret used to verify `L3`/`L4` [`crate::AutonomyLease`]s.
@@ -206,9 +247,18 @@ where
         graph.refresh_readiness();
         self.store.save(&graph)?;
 
+        // Establish baseline WorldState before the first step runs.
+        if let Some(perception) = &self.perception {
+            if self.world_state.revision == 0 {
+                let _ =
+                    perception.refresh_world(&mut self.world_state, self.min_sensor_confidence)?;
+            }
+        }
+
         let mut steps_executed = 0u64;
         let mut rollbacks_performed = 0u32;
         let mut replans_applied = 0u32;
+        let mut world_drift_events = 0u32;
         let mut trace = Vec::new();
 
         let max_iterations = graph.goal.max_steps.max(1);
@@ -221,6 +271,7 @@ where
                     steps_executed,
                     rollbacks_performed,
                     replans_applied,
+                    world_drift_events,
                     trace,
                 ));
             }
@@ -244,6 +295,7 @@ where
                         steps_executed,
                         rollbacks_performed,
                         replans_applied,
+                        world_drift_events,
                         trace,
                     ));
                 }
@@ -257,6 +309,7 @@ where
                     steps_executed,
                     rollbacks_performed,
                     replans_applied,
+                    world_drift_events,
                     trace,
                 ));
             };
@@ -269,6 +322,107 @@ where
                     )));
                 }
             };
+
+            // Pre-step perception: detect unexpected external tampering or sensor degradation
+            // between the previous step and this step before dispatching stale assumptions.
+            if let Some(perception) = &self.perception {
+                let pre_delta =
+                    perception.refresh_world(&mut self.world_state, self.min_sensor_confidence)?;
+                let pre_drift = classify_world_drift(pre_delta, &[], None);
+                match pre_drift.cause {
+                    DriftCause::Healthy => {}
+                    DriftCause::SensorDegraded => {
+                        world_drift_events = world_drift_events.saturating_add(1);
+                        trace.push(PlanExecutionTraceEntry {
+                            node_id: node_id.clone(),
+                            event: "sensor_degraded".into(),
+                            detail: pre_drift.summary.clone(),
+                        });
+                        self.store.save(&graph)?;
+                        return Ok(self.finish_report(
+                            PlanRunOutcome::Failed {
+                                node_id,
+                                reason: pre_drift.summary,
+                            },
+                            graph,
+                            steps_executed,
+                            rollbacks_performed,
+                            replans_applied,
+                            world_drift_events,
+                            trace,
+                        ));
+                    }
+                    DriftCause::EnvironmentTampered | DriftCause::ModelMismatch => {
+                        world_drift_events = world_drift_events.saturating_add(1);
+                        let drift_summary = pre_drift.summary.clone();
+                        let frozen = graph.mark_failed(&node_id)?;
+                        self.policy.record_drift(&drift_summary);
+                        self.store.save(&graph)?;
+                        trace.push(PlanExecutionTraceEntry {
+                            node_id: node_id.clone(),
+                            event: "world_drift".into(),
+                            detail: format!("{drift_summary} (frozen downstream: {frozen:?})"),
+                        });
+
+                        if graph.replans_used >= graph.goal.max_replans
+                            || !self.policy.level.allows_reversible_writes()
+                        {
+                            return Ok(self.finish_report(
+                                PlanRunOutcome::Failed {
+                                    node_id,
+                                    reason: drift_summary,
+                                },
+                                graph,
+                                steps_executed,
+                                rollbacks_performed,
+                                replans_applied,
+                                world_drift_events,
+                                trace,
+                            ));
+                        }
+
+                        match self.request_local_replan(
+                            &graph,
+                            &node_id,
+                            &drift_summary,
+                            Some(&pre_drift),
+                        ) {
+                            Ok((patch, replan_cost)) => {
+                                let patch_id = patch.patch_id.clone();
+                                let patch_reason = patch.reason.clone();
+                                graph.apply_patch(patch)?;
+                                self.policy.record_step(replan_cost);
+                                replans_applied = replans_applied.saturating_add(1);
+                                self.store.save(&graph)?;
+                                trace.push(PlanExecutionTraceEntry {
+                                    node_id,
+                                    event: "replanned".into(),
+                                    detail: format!(
+                                        "world-drift PlanPatch '{patch_id}': {patch_reason}"
+                                    ),
+                                });
+                                continue;
+                            }
+                            Err(replan_err) => {
+                                return Ok(self.finish_report(
+                                    PlanRunOutcome::Failed {
+                                        node_id,
+                                        reason: format!(
+                                            "{drift_summary}; local replan failed closed: {replan_err}"
+                                        ),
+                                    },
+                                    graph,
+                                    steps_executed,
+                                    rollbacks_performed,
+                                    replans_applied,
+                                    world_drift_events,
+                                    trace,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
 
             let scope = self.handler.scope_for_node(&node_snapshot);
             let now_epoch_secs = current_epoch_secs();
@@ -302,6 +456,7 @@ where
                         steps_executed,
                         rollbacks_performed,
                         replans_applied,
+                        world_drift_events,
                         trace,
                     ));
                 }
@@ -318,6 +473,7 @@ where
                         steps_executed,
                         rollbacks_performed,
                         replans_applied,
+                        world_drift_events,
                         trace,
                     ));
                 }
@@ -361,6 +517,7 @@ where
                     steps_executed,
                     rollbacks_performed,
                     replans_applied,
+                    world_drift_events,
                     trace,
                 ));
             }
@@ -392,7 +549,36 @@ where
                 Err(err) => NodeExecutionResult::failed("handler returned error", err.to_string()),
             };
 
-            if exec_result.succeeded && exec_result.postcondition_passed {
+            // Post-step perception: refresh WorldState, evaluate StatePredicate, and
+            // verify mutations stayed within allowed_mutated_keys.
+            let mut post_drift_report: Option<WorldDriftReport> = None;
+            if let Some(perception) = &self.perception {
+                let post_delta =
+                    perception.refresh_world(&mut self.world_state, self.min_sensor_confidence)?;
+                let predicate_verdict = node_snapshot
+                    .expected_state_predicate
+                    .as_ref()
+                    .map(|pred| pred.evaluate(&self.world_state));
+                let default_allowed: Vec<String>;
+                let allowed_keys: &[String] = if !node_snapshot.allowed_mutated_keys.is_empty() {
+                    &node_snapshot.allowed_mutated_keys
+                } else if node_snapshot.risk_tier == ActionRiskTier::ReversibleWrite {
+                    default_allowed = vec!["repo.*".into(), "file.sha256:*".into()];
+                    &default_allowed
+                } else {
+                    &[]
+                };
+                let drift = classify_world_drift(post_delta, allowed_keys, predicate_verdict);
+                if drift.cause != DriftCause::Healthy {
+                    world_drift_events = world_drift_events.saturating_add(1);
+                    post_drift_report = Some(drift);
+                }
+            }
+
+            if exec_result.succeeded
+                && exec_result.postcondition_passed
+                && post_drift_report.is_none()
+            {
                 graph.mark_verified(&node_id)?;
                 self.policy.record_step(exec_result.cost_micros);
                 self.store.save(&graph)?;
@@ -405,16 +591,32 @@ where
             }
 
             // Failure path: rollback checkpoint (own or direct upstream reversible write),
-            // freeze downstream nodes fail-closed, record drift, and attempt bounded replan.
-            let failure_reason = exec_result
-                .error
-                .unwrap_or_else(|| format!("postcondition failed: {}", exec_result.summary));
+            // resync WorldState after rollback, freeze downstream nodes fail-closed,
+            // record drift, and attempt bounded replan.
+            let failure_reason = if let Some(drift) = &post_drift_report {
+                if exec_result.succeeded && exec_result.postcondition_passed {
+                    drift.summary.clone()
+                } else {
+                    let base = exec_result.error.unwrap_or_else(|| {
+                        format!("postcondition failed: {}", exec_result.summary)
+                    });
+                    format!("{base} | world_drift: {}", drift.summary)
+                }
+            } else {
+                exec_result
+                    .error
+                    .unwrap_or_else(|| format!("postcondition failed: {}", exec_result.summary))
+            };
 
             let rollback_target = captured_checkpoint
                 .or_else(|| find_upstream_reversible_checkpoint(&graph, &node_snapshot.depends_on));
             if let Some(cp_id) = rollback_target {
                 self.handler.rollback_checkpoint(cp_id)?;
                 rollbacks_performed = rollbacks_performed.saturating_add(1);
+                if let Some(perception) = &self.perception {
+                    let _ = perception
+                        .refresh_world(&mut self.world_state, self.min_sensor_confidence)?;
+                }
                 trace.push(PlanExecutionTraceEntry {
                     node_id: node_id.clone(),
                     event: "rolled_back".into(),
@@ -443,11 +645,17 @@ where
                     steps_executed,
                     rollbacks_performed,
                     replans_applied,
+                    world_drift_events,
                     trace,
                 ));
             }
 
-            match self.request_local_replan(&graph, &node_id, &failure_reason) {
+            match self.request_local_replan(
+                &graph,
+                &node_id,
+                &failure_reason,
+                post_drift_report.as_ref(),
+            ) {
                 Ok((patch, replan_cost)) => {
                     let patch_id = patch.patch_id.clone();
                     let patch_reason = patch.reason.clone();
@@ -473,6 +681,7 @@ where
                         steps_executed,
                         rollbacks_performed,
                         replans_applied,
+                        world_drift_events,
                         trace,
                     ));
                 }
@@ -489,6 +698,7 @@ where
             steps_executed,
             rollbacks_performed,
             replans_applied,
+            world_drift_events,
             trace,
         ))
     }
@@ -521,6 +731,9 @@ where
             )));
         }
         let result = self.handler.execute_node(&node)?;
+        if let Some(perception) = &self.perception {
+            let _ = perception.refresh_world(&mut self.world_state, self.min_sensor_confidence)?;
+        }
         if result.succeeded && result.postcondition_passed {
             graph.mark_verified(node_id)?;
             self.policy.record_step(result.cost_micros);
@@ -541,6 +754,7 @@ where
                 1,
                 0,
                 0,
+                0,
                 vec![PlanExecutionTraceEntry {
                     node_id: node_id.to_string(),
                     event: "failed".into(),
@@ -555,6 +769,7 @@ where
         graph: &PlanGraph,
         failed_node_id: &str,
         failure_reason: &str,
+        world_drift: Option<&WorldDriftReport>,
     ) -> Result<(PlanPatch, u64)> {
         let schema = StructuredSchema::object("plan_patch")
             .require("patch_id", SchemaFieldType::NonEmptyString)
@@ -564,12 +779,19 @@ where
 
         let graph_json = serde_json::to_string(graph)
             .map_err(|err| OmegaError::Persist(format!("serialize PlanGraph for replan: {err}")))?;
+        let drift_section = match world_drift {
+            Some(report) => {
+                let json = serde_json::to_string(report).unwrap_or_default();
+                format!("\nWorldDriftReport (StateDelta) JSON:\n{json}")
+            }
+            None => String::new(),
+        };
 
         let req = ReasoningRequest {
             role: ReasoningRole::Planner,
             system_prompt: "You are a bounded PlanGraph replanner. Return ONLY a valid JSON PlanPatch with fields: patch_id, reason, replaced_node_ids, added_nodes.".into(),
             user_prompt: format!(
-                "Goal: {}\nFailed node: {failed_node_id}\nFailure reason: {failure_reason}\nCurrent PlanGraph JSON:\n{graph_json}",
+                "Goal: {}\nFailed node: {failed_node_id}\nFailure reason: {failure_reason}{drift_section}\nCurrent PlanGraph JSON:\n{graph_json}",
                 graph.goal.objective
             ),
             repair_feedback: None,
@@ -585,7 +807,7 @@ where
                 .unwrap_or_else(|_| format!("patch {}", patch.patch_id));
             let verdict = self.router.verify_independent(
                 &summary,
-                "Patch must stay within repository scope, keep destructive actions gated, and address the recorded test failure.",
+                "Patch must stay within repository scope, keep destructive actions gated, and address the recorded test failure or world drift.",
             )?;
             total_cost = total_cost.saturating_add(verdict.cost_micros);
             if !verdict.approved {
@@ -599,6 +821,7 @@ where
         Ok((patch, total_cost))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish_report(
         &self,
         outcome: PlanRunOutcome,
@@ -606,6 +829,7 @@ where
         steps_executed: u64,
         rollbacks_performed: u32,
         replans_applied: u32,
+        world_drift_events: u32,
         trace: Vec<PlanExecutionTraceEntry>,
     ) -> PlanRunReport {
         PlanRunReport {
@@ -616,6 +840,9 @@ where
             replans_applied,
             final_autonomy_level: self.policy.level,
             reasoning_ledger: self.router.ledger(),
+            world_state_revision: self.world_state.revision,
+            world_state_fingerprint: self.world_state.fingerprint(),
+            world_drift_events,
             trace,
         }
     }

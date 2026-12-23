@@ -200,6 +200,8 @@ mod tests {
                 expected_postcondition: "repro complete".into(),
                 risk_tier: ActionRiskTier::ClickSafe,
                 rollback_checkpoint_id: None,
+                expected_state_predicate: None,
+                allowed_mutated_keys: Vec::new(),
                 status: PlanNodeStatus::Pending,
                 attempts: 0,
             }],

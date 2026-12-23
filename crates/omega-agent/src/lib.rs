@@ -12,8 +12,12 @@
 //! - [`reasoning`]: Multi-tier [`reasoning::ReasoningRouter`] (`Fast` / `Planner`
 //!   / `Verifier`) with automatic failover and JSON schema validation + repair.
 //! - [`plan_store`]: Crash-safe atomic persistence for [`planner::PlanGraph`].
+//! - [`world`] & [`perception`]: Explicit incremental [`world::WorldState`],
+//!   [`world::StateDelta`] differencing, [`world::StatePredicate`] checks, and
+//!   multimodal [`perception::PerceptionAdapter`]s (Git repo + DOM/vision).
 //! - [`executor`]: Autonomous [`executor::PlanExecutor`] wiring policy,
-//!   `EntropyWatchdog`, checkpoints, and Verifier-checked local replanning.
+//!   `EntropyWatchdog`, `WorldState` drift detection, checkpoints, and
+//!   Verifier-checked local replanning.
 //! - [`repo_fix`]: Real Git repository bug-fixing handler & North Star benchmark.
 
 #![forbid(unsafe_code)]
@@ -23,6 +27,8 @@
 pub mod autonomy;
 /// End-to-end bounded autonomous `PlanGraph` executor with checkpoint rollback & replanning.
 pub mod executor;
+/// Multimodal perception adapters (real Git repo + browser DOM / vision summaries).
+pub mod perception;
 /// Durable atomic persistence for `PlanGraph` execution and HITL resume.
 pub mod plan_store;
 /// Durable `GoalSpec`, `PlanGraph` DAG scheduling, and bounded `PlanPatch` replanning.
@@ -31,6 +37,8 @@ pub mod planner;
 pub mod reasoning;
 /// Real Git repository bug-fixing handler (`v6.0` North Star Benchmark).
 pub mod repo_fix;
+/// Explicit incremental `WorldState`, `StateDelta`, `StatePredicate`, and drift attribution.
+pub mod world;
 
 pub use autonomy::{
     ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyLease, AutonomyPolicy,
@@ -40,6 +48,10 @@ pub use executor::{
     PlanRunReport,
 };
 pub use omega_core::contracts::{AutonomyLevel, V6ContractManifest};
+pub use perception::{
+    CompositePerception, MultimodalSnapshot, MultimodalSummaryAdapter, PerceptionAdapter,
+    RepoPerceptionAdapter,
+};
 pub use plan_store::{InMemoryPlanStore, PlanFileStore, PlanStore};
 pub use planner::{GoalSpec, PlanGraph, PlanNode, PlanNodeStatus, PlanPatch};
 pub use reasoning::{
@@ -47,3 +59,8 @@ pub use reasoning::{
     ReasoningRouter, SchemaFieldType, StructuredSchema, VerificationVerdict,
 };
 pub use repo_fix::{build_repo_bugfix_plan, GitRepoHandler, RepoFixAction};
+pub use world::{
+    classify_world_drift, DriftCause, FactChange, Modality, PredicateVerdict, StateDelta,
+    StatePredicate, WorldDriftReport, WorldFact, WorldObservation, WorldState,
+    DEFAULT_MIN_SENSOR_CONFIDENCE,
+};
