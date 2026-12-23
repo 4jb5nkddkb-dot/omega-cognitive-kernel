@@ -33,10 +33,58 @@ fn v5_contract_manifest(py: Python<'_>) -> PyResult<Py<pyo3::types::PyDict>> {
     Ok(dict.unbind())
 }
 
+/// Returns the frozen `v6.0` Bounded Autonomous Agent contract manifest as a dictionary.
+#[pyfunction]
+fn v6_contract_manifest(py: Python<'_>) -> PyResult<Py<pyo3::types::PyDict>> {
+    let manifest = omega_cognitive_kernel::contracts::V6ContractManifest::current();
+    let dict = pyo3::types::PyDict::new(py);
+    dict.set_item("series", manifest.series)?;
+    dict.set_item("policy_version", manifest.policy_version)?;
+    dict.set_item(
+        "mcp_sandbox_gateway_version",
+        manifest.mcp_sandbox_gateway_version,
+    )?;
+    dict.set_item("akashic_ledger_version", manifest.akashic_ledger_version)?;
+    dict.set_item("core_surface_version", manifest.core_surface_version)?;
+    dict.set_item(
+        "autonomy_contract_version",
+        manifest.autonomy_contract_version,
+    )?;
+    dict.set_item(
+        "default_autonomy_level",
+        manifest.default_autonomy_level.as_str(),
+    )?;
+    dict.set_item(
+        "plan_graph_contract_version",
+        manifest.plan_graph_contract_version,
+    )?;
+    dict.set_item(
+        "reasoning_router_version",
+        manifest.reasoning_router_version,
+    )?;
+    dict.set_item(
+        "world_state_contract_version",
+        manifest.world_state_contract_version,
+    )?;
+    dict.set_item("skill_schema_version", manifest.skill_schema_version)?;
+    dict.set_item(
+        "tool_orchestrator_version",
+        manifest.tool_orchestrator_version,
+    )?;
+    dict.set_item(
+        "workspace_layout_version",
+        manifest.workspace_layout_version,
+    )?;
+    dict.set_item("snapshot_schema_version", manifest.snapshot_schema_version)?;
+    dict.set_item("weights_payload_version", manifest.weights_payload_version)?;
+    Ok(dict.unbind())
+}
+
 /// Python module for omega-cognitive-kernel
 #[pymodule]
 fn omega_cognitive_kernel_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(v5_contract_manifest, m)?)?;
+    m.add_function(wrap_pyfunction!(v6_contract_manifest, m)?)?;
     m.add_class::<Kernel>()?;
     m.add_class::<ClosedLoopSession>()?;
     m.add_class::<AdaptiveSession>()?;

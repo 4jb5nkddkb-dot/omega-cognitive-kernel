@@ -1,6 +1,8 @@
 # Omega Cognitive Kernel Roadmap
 
-> **Active Major Milestone (`v5.0.0`):** See the **[v5.0 Subtraction & Contract Roadmap](docs/ROADMAP_v5.0.md)** for the `v5.0` debt-removal checklist, 39-script consolidation matrix, 4 frozen contracts, and 4-phase execution plan.
+> **Active Major Milestone (`v6.0.0`):** See the **[v6.0 Bounded Autonomous Agent Roadmap](docs/ROADMAP_v6.0.md)** and **[v6.0 Frozen Contracts](docs/CONTRACTS_v6.0.md)** for the Cargo Workspace architecture, default `L2 BoundedReversible` autonomy ladder, `PlanGraph` dynamic replanning, and the autonomous code repository bug-fixing benchmark.
+>
+> **Completed Baseline (`v5.0.x`):** See the **[v5.0 Subtraction & Contract Roadmap](docs/ROADMAP_v5.0.md)** and **[v5.0 Frozen Contracts](docs/CONTRACTS_v5.0.md)**.
 
 This roadmap describes the next development sequence for Omega Cognitive Kernel based on the current source tree, Memory Bank, changelog, benchmarks, and the existing 0.5 roadmap.
 
