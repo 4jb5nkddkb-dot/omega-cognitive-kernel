@@ -95,8 +95,6 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
-        with:
-          targets: aarch64-apple-darwin
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
@@ -106,8 +104,8 @@ jobs:
 
       - name: Build CLI binaries
         run: |
-          cargo build --release --locked --target aarch64-apple-darwin --bin omega-kernel
-          cargo build --release --locked --target aarch64-apple-darwin --bin omega-audit-panel
+          cargo build --release --locked --bin omega-kernel
+          cargo build --release --locked --bin omega-audit-panel
 
       - name: Build GUI dashboard
         run: cargo build --release --features gui --bin omega-dashboard --locked
@@ -202,14 +200,16 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          targets: aarch64-apple-darwin
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
       - name: Build CLI binaries
         run: |
-          cargo build --release --locked --bin omega-kernel
-          cargo build --release --locked --bin omega-audit-panel
+          cargo build --release --locked --target aarch64-apple-darwin --bin omega-kernel
+          cargo build --release --locked --target aarch64-apple-darwin --bin omega-audit-panel
 
       - name: Package artifacts
         env:
