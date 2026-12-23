@@ -59,6 +59,7 @@ fn escape_prom_label(value: &str) -> String {
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
+        .replace('\r', "\\r")
 }
 
 /// Aggregates Prometheus text exposition across multiple scopes, deduplicating

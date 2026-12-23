@@ -229,6 +229,71 @@ pub(crate) fn open_state_store(cli: &Cli) -> anyhow::Result<Box<dyn StateStore>>
     Ok(Box::new(FileStateStore::new(resolved)))
 }
 
+/// Hard safety cap (4 MiB) for a single newline-delimited JSON-RPC stdio message.
+pub(crate) const MAX_STDIO_JSONRPC_BYTES: usize = 4 * 1024 * 1024;
+
+pub(crate) enum StdioLine {
+    Eof,
+    Line(String),
+    TooLarge,
+}
+
+/// Reads one newline-delimited UTF-8 line capped at `max_bytes`.
+///
+/// If a line exceeds `max_bytes`, the remaining bytes through the next `\n` (or EOF)
+/// are discarded so the framing stays synchronized for subsequent requests.
+pub(crate) fn read_bounded_stdio_line<R: std::io::BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<StdioLine> {
+    let mut buf = Vec::new();
+    let mut oversized = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if oversized {
+                return Ok(StdioLine::TooLarge);
+            }
+            if buf.is_empty() {
+                return Ok(StdioLine::Eof);
+            }
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            if !oversized {
+                let slice = &available[..pos];
+                if buf.len().saturating_add(slice.len()) > max_bytes {
+                    oversized = true;
+                } else {
+                    buf.extend_from_slice(slice);
+                }
+            }
+            reader.consume(pos + 1);
+            if oversized {
+                return Ok(StdioLine::TooLarge);
+            }
+            break;
+        } else {
+            let len = available.len();
+            if !oversized {
+                if buf.len().saturating_add(len) > max_bytes {
+                    oversized = true;
+                    buf.clear();
+                } else {
+                    buf.extend_from_slice(available);
+                }
+            }
+            reader.consume(len);
+        }
+    }
+    if buf.ends_with(b"\r") {
+        buf.pop();
+    }
+    String::from_utf8(buf)
+        .map(StdioLine::Line)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,5 +312,27 @@ mod tests {
     fn cli_parses_adaptive_eval_subcommand() {
         let cli = Cli::try_parse_from(["omega-kernel", "adaptive-eval", "--json"]).unwrap();
         assert!(matches!(cli.command, Commands::AdaptiveEval { json: true }));
+    }
+
+    #[test]
+    fn bounded_stdio_line_rejects_oversize_and_resyncs_on_next_line() {
+        let data = b"ok-line\n0123456789abcdef\nnext-ok\r\n";
+        let mut cursor = std::io::Cursor::new(&data[..]);
+        assert!(matches!(
+            read_bounded_stdio_line(&mut cursor, 10).unwrap(),
+            StdioLine::Line(ref s) if s == "ok-line"
+        ));
+        assert!(matches!(
+            read_bounded_stdio_line(&mut cursor, 10).unwrap(),
+            StdioLine::TooLarge
+        ));
+        assert!(matches!(
+            read_bounded_stdio_line(&mut cursor, 10).unwrap(),
+            StdioLine::Line(ref s) if s == "next-ok"
+        ));
+        assert!(matches!(
+            read_bounded_stdio_line(&mut cursor, 10).unwrap(),
+            StdioLine::Eof
+        ));
     }
 }
