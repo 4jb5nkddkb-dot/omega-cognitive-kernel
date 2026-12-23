@@ -364,11 +364,22 @@ impl L2MetaLayer {
             self.controller.last_selected_expert = selected;
             modulation_proposed = selected != KEEP_L0;
             if selected != KEEP_L0 {
-                let predicted_residual = self.controller.predicted_residual(
+                let predicted_residual = match self.controller.predicted_residual(
                     state.avg_prediction_error,
                     self.controller.trust.alpha,
                     selected,
-                );
+                ) {
+                    Ok(residual) => residual,
+                    Err(e) => {
+                        // Prediction failed (invalid expert, non-finite input/output).
+                        // Treat as a veto and fall back to KEEP_L0.
+                        tracing::warn!(error = %e, "L2 prediction failed, vetoing intervention");
+                        self.controller.veto_count = self.controller.veto_count.saturating_add(1);
+                        selected = KEEP_L0;
+                        modulation_proposed = false;
+                        0.0 // dummy value, not used when selected == KEEP_L0
+                    }
+                };
                 self.controller.certificate = self
                     .controller
                     .certificate

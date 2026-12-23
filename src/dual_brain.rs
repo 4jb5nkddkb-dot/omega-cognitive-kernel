@@ -31,10 +31,11 @@ pub enum ActorTier {
 }
 
 /// Four-tier risk classification for desktop/browser actions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionRiskTier {
     /// Pure observation (DOM read, accessibility tree snapshot, screenshot).
+    #[default]
     Read,
     /// Reversible navigation, focus, scroll, or safe click.
     ClickSafe,
@@ -65,13 +66,16 @@ pub struct ScreenAnchor {
 }
 
 /// Structured desktop/browser action proposed by either [`FastActor`] or [`SlowPlanner`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ComputerAction {
     /// Canonical action verb (e.g. `"click"`, `"type"`, `"read_dom"`, `"rm_file"`).
+    #[serde(default)]
     pub name: String,
     /// Structured target identifier (CSS selector, AT-SPI node path, or CLI command).
+    #[serde(default)]
     pub target: String,
     /// Risk tier enforced fail-closed by [`DualBrainRouter`].
+    #[serde(default)]
     pub risk_tier: ActionRiskTier,
     /// Optional expected post-action state hash for verification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,6 +180,8 @@ pub enum RouteDecision {
         /// Explanation of why HITL approval is required.
         reason: String,
         /// Blocked destructive action awaiting single-use approval token.
+        /// Skipped in serialization to prevent leaking sensitive action details in audit logs.
+        #[serde(skip)]
         action: ComputerAction,
     },
     /// Fail-closed kill switch engaged: all execution is frozen.

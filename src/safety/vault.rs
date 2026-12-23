@@ -44,6 +44,10 @@ impl Vault {
                 "vault secret must be at least 16 bytes".into(),
             ));
         }
+        // Minimum 10,000 iterations for backward compatibility with existing v1 blobs.
+        // OWASP 2024 recommends 600,000+ for PBKDF2-HMAC-SHA256; callers should use
+        // 100,000+ for new secrets. The minimum is kept at 10,000 to allow decryption
+        // of legacy v1 blobs created with the original default.
         let master = pbkdf2_hmac_sha256(secret.as_bytes(), salt, iterations.max(10_000));
         let aead_key = hmac_sha256(&master, b"omega-vault-aead-xchacha20poly1305-v2");
         let legacy_enc_key = hmac_sha256(&master, b"omega-vault-enc-v1");

@@ -71,6 +71,8 @@ pub enum OmegaError {
     },
     /// Kernel configuration was invalid or could not be loaded.
     Config(String),
+    /// L2 meta-controller prediction failed (e.g., invalid expert, non-finite output).
+    L2PredictionError(String),
     /// An underlying error that does not have a more specific kernel variant.
     Other(anyhow::Error),
 }
@@ -107,6 +109,7 @@ impl fmt::Display for OmegaError {
                 "Step ID {step_id} was already used with a different goal"
             ),
             Self::Config(value) => write!(f, "Config error: {value}"),
+            Self::L2PredictionError(value) => write!(f, "L2 prediction error: {value}"),
             Self::Other(error) => error.fmt(f),
         }
     }
