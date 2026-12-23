@@ -1,3 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+  ".",
+  "crates/omega-core",
+  "crates/omega-agent",
+  "crates/omega-cli",
+]
+exclude = [
+  "bindings/python",
+  "portable/no_std_probe",
+]
+
 [package]
 name = "omega-cognitive-kernel"
 version = "5.0.5"
@@ -32,6 +45,8 @@ default = ["std", "cli", "ureq", "toml"]
 # std feature: enables std support + core deps (serde, jiff, etc.).
 # Does NOT include toml (which pulls indexmap 2.x / Rust 2024).
 std = [
+  "omega-core/std",
+  "dep:omega-agent",
   "serde/std",
   "serde_json/std",
   "jiff/std",
@@ -82,6 +97,8 @@ docsrs = []
 msrv = ["std"]
 
 [dependencies]
+omega-core = { version = "5.0.5", path = "crates/omega-core", default-features = false }
+omega-agent = { version = "5.0.5", path = "crates/omega-agent", optional = true }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 uuid = { version = "1.29", default-features = false, features = ["serde"] }

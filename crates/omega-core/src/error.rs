@@ -13,7 +13,7 @@ use uuid::Uuid;
 /// # Examples
 ///
 /// ```
-/// use omega_cognitive_kernel::OmegaError;
+/// use omega_core::OmegaError;
 ///
 /// let error = OmegaError::ConstraintViolation("risk limit exceeded".into());
 /// assert_eq!(error.to_string(), "Constraint violation: risk limit exceeded");

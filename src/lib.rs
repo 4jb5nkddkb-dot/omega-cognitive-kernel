@@ -82,20 +82,24 @@ pub mod config;
 #[cfg(all(feature = "std", feature = "toml"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "toml"))))]
 pub mod config_toml;
+/// Bounded Autonomous Agent engine (`v6.0`: `AutonomyPolicy`, signed `AutonomyLease`, `PlanGraph`).
+#[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
+pub use omega_agent as agent;
 /// Frozen `v5.0` and `v6.0` compatibility contract manifests (`no_std + alloc`).
-pub mod contracts;
+pub use omega_core::contracts;
 #[doc(hidden)]
 pub mod critic;
 /// Dual-brain Computer Use routing protocol (`FastActor` + `SlowPlanner` + risk gate).
 pub mod dual_brain;
 #[doc(hidden)]
-pub mod error;
+pub use omega_core::error;
 /// High-availability single-active leader lease management.
 #[cfg(feature = "std")]
 #[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub mod ha;
 /// Shannon-entropy dead-loop and attractor watchdog wired into [`dual_brain::DualBrainRouter`].
-pub mod introspect;
+pub use omega_core::introspect;
 /// World-interaction layer for observation, prediction, decision-making, and execution.
 pub mod l0;
 /// Cognitive reflection, learning, and safely bounded policy-patching layer.

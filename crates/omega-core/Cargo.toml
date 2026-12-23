@@ -1,0 +1,24 @@
+[package]
+name = "omega-core"
+version = "5.0.5"
+edition = "2021"
+rust-version = "1.89"
+description = "Portable no_std + alloc safety, contract, crypto, and anti-drift core for Omega Cognitive Kernel"
+license = "MIT OR Apache-2.0"
+authors = ["Omega Core Contributors"]
+repository = "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel"
+keywords = ["cognitive", "agent", "no-std", "safety", "kernel"]
+categories = ["algorithms", "no-std"]
+
+[features]
+default = []
+std = ["serde/std", "uuid/std", "anyhow/std"]
+
+[dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+uuid = { version = "1.29", default-features = false, features = ["serde"] }
+anyhow = { version = "1", default-features = false }
+libm = "0.2"
+
+[dev-dependencies]
+serde_json = { version = "1", default-features = false, features = ["alloc"] }

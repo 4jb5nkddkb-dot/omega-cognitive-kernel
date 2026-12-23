@@ -310,6 +310,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "omega-agent"
+version = "5.0.5"
+dependencies = [
+ "omega-core",
+ "serde",
+ "uuid",
+]
+
+[[package]]
 name = "omega-cognitive-kernel"
 version = "5.0.5"
 dependencies = [
@@ -320,6 +329,8 @@ dependencies = [
  "hashbrown 0.14.5",
  "jiff",
  "libm",
+ "omega-agent",
+ "omega-core",
  "serde",
  "serde_json",
  "toml",
@@ -336,6 +347,16 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "omega-core"
+version = "5.0.5"
+dependencies = [
+ "anyhow",
+ "libm",
+ "serde",
  "uuid",
 ]
 

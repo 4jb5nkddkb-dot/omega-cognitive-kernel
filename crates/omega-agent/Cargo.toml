@@ -1,0 +1,16 @@
+[package]
+name = "omega-agent"
+version = "5.0.5"
+edition = "2021"
+rust-version = "1.89"
+description = "v6.0 Bounded Autonomous Agent engine (AutonomyPolicy, signed AutonomyLease, PlanGraph) for Omega Cognitive Kernel"
+license = "MIT OR Apache-2.0"
+authors = ["Omega Core Contributors"]
+repository = "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel"
+keywords = ["agent", "autonomy", "planner", "dag", "safety"]
+categories = ["algorithms"]
+
+[dependencies]
+omega-core = { version = "5.0.5", path = "../omega-core", features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+uuid = { version = "1.29", features = ["serde"] }
