@@ -63,19 +63,21 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Verify crate package contents
-        run: cargo package --locked --no-verify
+        run: cargo package --workspace --locked --no-verify
 
       - name: Check std-only library dependency surface
         run: cargo check --locked --lib --no-default-features --features std
+      - name: Check omega-core no_std crate boundary
+        run: cargo check --locked -p omega-core --no-default-features
       - name: Check all feature combinations
         run: cargo check --locked --all-features
       - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run tests
-        run: cargo test --locked --verbose
+        run: cargo test --locked --workspace --verbose
       - name: Run doc tests
-        run: cargo test --doc --locked
+        run: cargo test --doc --locked --workspace
         
       - name: Build release binary
         run: cargo build --locked --release --bin omega-kernel

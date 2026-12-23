@@ -60,7 +60,13 @@ jobs:
               sys.exit(f"Version is already {new_ver}")
           print(f"Bumping {old_ver} -> {new_ver}")
 
-          for path in ["Cargo.toml", "bindings/python/Cargo.toml"]:
+          for path in [
+              "Cargo.toml",
+              "crates/omega-core/Cargo.toml",
+              "crates/omega-agent/Cargo.toml",
+              "crates/omega-cli/Cargo.toml",
+              "bindings/python/Cargo.toml",
+          ]:
               text = read(path)
               updated, n = re.subn(
                   r'(?m)^version\s*=\s*"' + re.escape(old_ver) + r'"',
@@ -69,6 +75,13 @@ jobs:
                   count=1,
               )
               assert n == 1, f"Failed to bump {path}"
+              updated = re.sub(
+                  r'(omega-(?:core|agent|cli)\s*=\s*\{\s*version\s*=\s*")'
+                  + re.escape(old_ver)
+                  + r'"',
+                  rf'\g<1>{new_ver}"',
+                  updated,
+              )
               write(path, updated)
 
           def bump_lock(path, pkg_names):
@@ -85,10 +98,18 @@ jobs:
                   assert n == 1, f"Failed to bump {pkg} in {path}"
               write(path, text)
 
-          bump_lock("Cargo.lock", ["omega-cognitive-kernel"])
+          bump_lock(
+              "Cargo.lock",
+              ["omega-cognitive-kernel", "omega-core", "omega-agent", "omega-cli"],
+          )
           bump_lock(
               "bindings/python/Cargo.lock",
-              ["omega-cognitive-kernel", "omega-cognitive-kernel-python"],
+              [
+                  "omega-cognitive-kernel",
+                  "omega-cognitive-kernel-python",
+                  "omega-core",
+                  "omega-agent",
+              ],
           )
 
           for path in ["README.md", "bindings/python/PYTHON_README.md", "docs/PRODUCT.md"]:
@@ -120,6 +141,9 @@ jobs:
           add-paths: |
             Cargo.toml
             Cargo.lock
+            crates/omega-core/Cargo.toml
+            crates/omega-agent/Cargo.toml
+            crates/omega-cli/Cargo.toml
             bindings/python/Cargo.toml
             bindings/python/Cargo.lock
             README.md
