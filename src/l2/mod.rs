@@ -364,74 +364,76 @@ impl L2MetaLayer {
             self.controller.last_selected_expert = selected;
             modulation_proposed = selected != KEEP_L0;
             if selected != KEEP_L0 {
-                let predicted_residual = match self.controller.predicted_residual(
+                match self.controller.predicted_residual(
                     state.avg_prediction_error,
                     self.controller.trust.alpha,
                     selected,
                 ) {
-                    Ok(residual) => residual,
                     Err(e) => {
                         // Prediction failed (invalid expert, non-finite input/output).
-                        // Treat as a veto and fall back to KEEP_L0.
+                        // Treat as a veto and skip certificate/commit.
                         tracing::warn!(error = %e, "L2 prediction failed, vetoing intervention");
                         self.controller.veto_count = self.controller.veto_count.saturating_add(1);
-                        selected = KEEP_L0;
                         modulation_proposed = false;
-                        0.0 // dummy value, not used when selected == KEEP_L0
+                        rejection_reason = Some("l2_prediction_error".into());
                     }
-                };
-                self.controller.certificate = self
-                    .controller
-                    .certificate
-                    .check(self.controller.residual, predicted_residual);
-                if self.controller.certificate.lyapunov_veto {
-                    self.controller.veto_count = self.controller.veto_count.saturating_add(1);
-                }
-                let mut beta = self.controller.beta_for(self.spectral_control_enabled);
-                if spectral_out.regime_detected {
-                    beta = beta.max(1.0);
-                }
-                // A high anomaly score is evidence for waking up, not evidence
-                // that an intervention will help. Commit confidence comes from
-                // the residual model; the Lyapunov certificate is the final
-                // predicted-stability guard. This preserves the public
-                // commit_threshold knob as a conservative confidence gate.
-                let allowed = self.controller.trust.alpha > 0.0
-                    && beta > 0.0
-                    && !self.controller.certificate.lyapunov_veto
-                    && self.commit_cooldown_remaining == 0
-                    && !self.defensive_mode
-                    && self.controller.model_confidence >= self.commit_threshold.clamp(0.0, 1.0);
-                if allowed {
-                    self.pending_policy = crate::types::L2Policy {
-                        prior: if selected == 2 && self.spectral_control_enabled {
-                            self.spectral_gate.explore_prior(&spectral_out)
+                    Ok(predicted_residual) => {
+                        self.controller.certificate = self
+                            .controller
+                            .certificate
+                            .check(self.controller.residual, predicted_residual);
+                        if self.controller.certificate.lyapunov_veto {
+                            self.controller.veto_count =
+                                self.controller.veto_count.saturating_add(1);
+                        }
+                        let mut beta = self.controller.beta_for(self.spectral_control_enabled);
+                        if spectral_out.regime_detected {
+                            beta = beta.max(1.0);
+                        }
+                        // A high anomaly score is evidence for waking up, not evidence
+                        // that an intervention will help. Commit confidence comes from
+                        // the residual model; the Lyapunov certificate is the final
+                        // predicted-stability guard. This preserves the public
+                        // commit_threshold knob as a conservative confidence gate.
+                        let allowed = self.controller.trust.alpha > 0.0
+                            && beta > 0.0
+                            && !self.controller.certificate.lyapunov_veto
+                            && self.commit_cooldown_remaining == 0
+                            && !self.defensive_mode
+                            && self.controller.model_confidence
+                                >= self.commit_threshold.clamp(0.0, 1.0);
+                        if allowed {
+                            self.pending_policy = crate::types::L2Policy {
+                                prior: if selected == 2 && self.spectral_control_enabled {
+                                    self.spectral_gate.explore_prior(&spectral_out)
+                                } else {
+                                    self.controller.prior()
+                                },
+                                beta,
+                                alpha: self.controller.trust.alpha,
+                                committed: true,
+                                expert: selected,
+                                expert_probabilities: probabilities,
+                                gate_state: self.controller.gate_state,
+                                confidence: self.controller.model_confidence,
+                                spectral_weighting: self.spectral_control_enabled,
+                            };
+                            modulation_committed = true;
+                            modulation_gain = self.controller.trust.alpha;
+                            self.commit_cooldown_remaining = self.commit_cooldown_steps;
+                            self.awaiting_consequence = true;
+                        } else if self.controller.certificate.lyapunov_veto {
+                            rejection_reason = Some("lyapunov_veto".into());
+                        } else if self.controller.trust.alpha <= 0.0 || beta <= 0.0 {
+                            rejection_reason = Some("trust_or_confidence_zero".into());
+                        } else if self.commit_cooldown_remaining != 0 {
+                            rejection_reason = Some("commit_cooldown".into());
+                        } else if self.defensive_mode {
+                            rejection_reason = Some("defensive_mode".into());
                         } else {
-                            self.controller.prior()
-                        },
-                        beta,
-                        alpha: self.controller.trust.alpha,
-                        committed: true,
-                        expert: selected,
-                        expert_probabilities: probabilities,
-                        gate_state: self.controller.gate_state,
-                        confidence: self.controller.model_confidence,
-                        spectral_weighting: self.spectral_control_enabled,
-                    };
-                    modulation_committed = true;
-                    modulation_gain = self.controller.trust.alpha;
-                    self.commit_cooldown_remaining = self.commit_cooldown_steps;
-                    self.awaiting_consequence = true;
-                } else if self.controller.certificate.lyapunov_veto {
-                    rejection_reason = Some("lyapunov_veto".into());
-                } else if self.controller.trust.alpha <= 0.0 || beta <= 0.0 {
-                    rejection_reason = Some("trust_or_confidence_zero".into());
-                } else if self.commit_cooldown_remaining != 0 {
-                    rejection_reason = Some("commit_cooldown".into());
-                } else if self.defensive_mode {
-                    rejection_reason = Some("defensive_mode".into());
-                } else {
-                    rejection_reason = Some("commit_threshold".into());
+                            rejection_reason = Some("commit_threshold".into());
+                        }
+                    }
                 }
             }
         } else {

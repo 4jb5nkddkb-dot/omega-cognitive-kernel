@@ -610,8 +610,7 @@ impl ResidentController {
             // but confidence is low. Minimum 1e-6 ensures regularization budget
             // remains meaningful even under uncertain model estimates.
             let confidence = self.model_confidence.max(1.0e-6);
-            self.beta_max * self.trust.alpha / self.trust.alpha_max.max(1.0e-9)
-                * confidence
+            self.beta_max * self.trust.alpha / self.trust.alpha_max.max(1.0e-9) * confidence
         }
     }
     /// Predict one relaxation step from the current frozen target, then add
@@ -626,18 +625,26 @@ impl ResidentController {
     ///
     /// Returns an error if `expert` is not a valid intervention expert (1, 2, or 3),
     /// if `error` is non-finite, or if the prediction is non-finite.
-    pub fn predicted_residual(&self, error: f64, alpha: f64, expert: usize) -> crate::error::Result<f64> {
+    pub fn predicted_residual(
+        &self,
+        error: f64,
+        alpha: f64,
+        expert: usize,
+    ) -> crate::error::Result<f64> {
         let disturbance = match expert {
             1 => 0.0,
             2 => libm::fabs(self.residual_control_gain),
             3 => 0.35 * libm::fabs(self.residual_control_gain),
-            _ => return Err(crate::error::OmegaError::L2PredictionError(
-                format!("invalid expert {}: must be 1 (STABILIZE), 2 (EXPLORE), or 3 (OBSERVE)", expert)
-            )),
+            _ => {
+                return Err(crate::error::OmegaError::L2PredictionError(format!(
+                    "invalid expert {}: must be 1 (STABILIZE), 2 (EXPLORE), or 3 (OBSERVE)",
+                    expert
+                )))
+            }
         };
         if !error.is_finite() {
             return Err(crate::error::OmegaError::L2PredictionError(
-                "non-finite error input".into()
+                "non-finite error input".into(),
             ));
         }
         let lambda = self.dayan_relaxation.clamp(0.01, 1.0);
@@ -649,7 +656,7 @@ impl ResidentController {
             Ok(predicted)
         } else {
             Err(crate::error::OmegaError::L2PredictionError(
-                "predicted residual is non-finite".into()
+                "predicted residual is non-finite".into(),
             ))
         }
     }
@@ -777,9 +784,7 @@ mod tests {
         let risky = controller.predicted_residual(0.2, 1.0, 2).unwrap();
         assert!(risky > predicted);
         assert!(controller.certificate.check(0.4, risky).lyapunov_veto);
-        assert!(controller
-            .predicted_residual(0.2, 0.2, KEEP_L0)
-            .is_err());
+        assert!(controller.predicted_residual(0.2, 0.2, KEEP_L0).is_err());
     }
 
     #[test]
