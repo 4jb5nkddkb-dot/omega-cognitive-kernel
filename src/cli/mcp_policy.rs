@@ -72,16 +72,24 @@ fn atomic_write_json(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut tmp_os = path.as_os_str().to_os_string();
     tmp_os.push(format!(".tmp.{}.{seq}", std::process::id()));
     let tmp_path = PathBuf::from(tmp_os);
-    {
-        let mut f = File::create(&tmp_path)
-            .with_context(|| format!("failed to create temp policy file {}", tmp_path.display()))?;
+    let write_res: Result<()> = (|| {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
         }
+        let mut f = opts
+            .open(&tmp_path)
+            .with_context(|| format!("failed to create temp policy file {}", tmp_path.display()))?;
         f.write_all(bytes)?;
         f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
     }
     if let Err(err) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
@@ -92,6 +100,21 @@ fn atomic_write_json(path: &Path, bytes: &[u8]) -> Result<()> {
                 path.display()
             )
         });
+    }
+    #[cfg(unix)]
+    {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let dir = File::open(parent).with_context(|| {
+            format!(
+                "failed to open policy directory for sync {}",
+                parent.display()
+            )
+        })?;
+        dir.sync_all()
+            .with_context(|| format!("failed to sync policy directory {}", parent.display()))?;
     }
     Ok(())
 }

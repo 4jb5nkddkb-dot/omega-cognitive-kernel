@@ -55,7 +55,10 @@ const FORBIDDEN_MOUNT_SUBSTRINGS: &[&str] = &[
     "/.gnupg",
     "/.kube",
     "/.config/gh",
+    "/.docker",
     "/var/run/docker.sock",
+    "/etc/shadow",
+    "/etc/omega-runtime",
 ];
 
 /// Supported container image profiles under `deploy/sandbox/`.
@@ -143,40 +146,62 @@ fn contains_forbidden_env_key(key: &str) -> bool {
         .any(|pat| upper.contains(pat))
 }
 
+fn check_mount_spec(mount_spec: &str) -> Result<()> {
+    for bad in FORBIDDEN_MOUNT_SUBSTRINGS {
+        if mount_spec.contains(bad) {
+            bail!("refusing to mount sensitive host path into sandbox: {mount_spec}");
+        }
+    }
+    Ok(())
+}
+
 /// Fail-closed invariant: rejects any Docker command carrying secret-like env
-/// variables or sensitive host bind mounts.
+/// variables, env-files, sensitive host bind mounts, or host-escape flags.
 pub(crate) fn audit_no_secret_leak(cmd: &[String]) -> Result<()> {
     for (idx, token) in cmd.iter().enumerate() {
+        let lower = token.to_ascii_lowercase();
+        if lower == "--privileged"
+            || lower.starts_with("--privileged=")
+            || lower == "--cap-add"
+            || lower.starts_with("--cap-add=")
+            || lower == "--env-file"
+            || lower.starts_with("--env-file=")
+            || lower == "--pid=host"
+            || lower == "--network=host"
+            || lower == "--net=host"
+        {
+            bail!("refusing unsafe Docker isolation flag in sandbox command: {token}");
+        }
+        if matches!(lower.as_str(), "--pid" | "--network" | "--net")
+            && cmd
+                .get(idx + 1)
+                .is_some_and(|v| v.eq_ignore_ascii_case("host"))
+        {
+            bail!("refusing host namespace sharing in sandbox command: {token} host");
+        }
         if (token == "-e" || token == "--env") && idx + 1 < cmd.len() {
             let env_spec = &cmd[idx + 1];
             let key = env_spec.split('=').next().unwrap_or("");
             if contains_forbidden_env_key(key) {
                 bail!("refusing to pass secret-like env var into sandbox: {key}");
             }
-        }
-        if let Some(rest) = token.strip_prefix("--env=") {
+        } else if let Some(rest) = token
+            .strip_prefix("--env=")
+            .or_else(|| token.strip_prefix("-e").filter(|r| !r.is_empty()))
+        {
             let key = rest.split('=').next().unwrap_or("");
             if contains_forbidden_env_key(key) {
                 bail!("refusing to pass secret-like env var into sandbox: {key}");
             }
         }
         if (token == "-v" || token == "--volume" || token == "--mount") && idx + 1 < cmd.len() {
-            let mount_spec = &cmd[idx + 1];
-            for bad in FORBIDDEN_MOUNT_SUBSTRINGS {
-                if mount_spec.contains(bad) {
-                    bail!("refusing to mount sensitive host path into sandbox: {mount_spec}");
-                }
-            }
-        }
-        if let Some(mount_spec) = token
+            check_mount_spec(&cmd[idx + 1])?;
+        } else if let Some(mount_spec) = token
             .strip_prefix("--volume=")
             .or_else(|| token.strip_prefix("--mount="))
+            .or_else(|| token.strip_prefix("-v").filter(|r| !r.is_empty()))
         {
-            for bad in FORBIDDEN_MOUNT_SUBSTRINGS {
-                if mount_spec.contains(bad) {
-                    bail!("refusing to mount sensitive host path into sandbox: {mount_spec}");
-                }
-            }
+            check_mount_spec(mount_spec)?;
         }
     }
     Ok(())
@@ -749,6 +774,38 @@ mod tests {
             "--mount=/var/run/docker.sock:/var/run/docker.sock".into(),
         ];
         assert!(audit_no_secret_leak(&bad_sock).is_err());
+
+        for bad_cmd in [
+            vec!["docker", "run", "-eOPENAI_API_KEY=sk-attached"],
+            vec![
+                "docker",
+                "run",
+                "-v/var/run/docker.sock:/var/run/docker.sock",
+            ],
+            vec![
+                "docker",
+                "run",
+                "--env-file",
+                "/etc/omega-runtime/omega.env",
+            ],
+            vec!["docker", "run", "--env-file=/tmp/secrets.env"],
+            vec!["docker", "run", "--privileged", "omega-sandbox:v4.4.0"],
+            vec![
+                "docker",
+                "run",
+                "--cap-add=SYS_ADMIN",
+                "omega-sandbox:v4.4.0",
+            ],
+            vec!["docker", "run", "--pid=host", "omega-sandbox:v4.4.0"],
+            vec!["docker", "run", "--network", "host", "omega-sandbox:v4.4.0"],
+            vec!["docker", "run", "-v", "/etc/omega-runtime:/mnt:ro"],
+        ] {
+            let owned: Vec<String> = bad_cmd.into_iter().map(String::from).collect();
+            assert!(
+                audit_no_secret_leak(&owned).is_err(),
+                "expected blocked docker cmd: {owned:?}"
+            );
+        }
     }
 
     #[test]

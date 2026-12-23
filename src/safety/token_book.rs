@@ -81,8 +81,14 @@ impl TokenBook {
         issued_at_step: u64,
         ttl_steps: u64,
     ) -> String {
+        // Length-prefixed fields eliminate delimiter ambiguity if any string contains `|`.
         let msg = format!(
-            "{token_id}|{owner_id}|{epoch}|{suggestion_id}|{action}|{args_hash}|{issued_at_step}|{ttl_steps}"
+            "{}:{token_id}|{}:{owner_id}|{epoch}|{}:{suggestion_id}|{}:{action}|{}:{args_hash}|{issued_at_step}|{ttl_steps}",
+            token_id.len(),
+            owner_id.len(),
+            suggestion_id.len(),
+            action.len(),
+            args_hash.len(),
         );
         hex_encode(&hmac_sha256(key, msg.as_bytes()))
     }
@@ -160,12 +166,13 @@ impl TokenBook {
             return false;
         }
         // Check TTL with overflow-safe arithmetic: token expires at issued_at_step + ttl_steps.
-        // Use checked_add to detect overflow (which would make TTL effectively infinite).
+        // Use checked_add to detect overflow (which would make TTL effectively infinite),
+        // and reject consumption before issuance.
         let expiry_step = match tok.issued_at_step.checked_add(tok.ttl_steps) {
             Some(step) => step,
             None => return false, // overflow -> token expired
         };
-        if current_step > expiry_step {
+        if current_step < tok.issued_at_step || current_step > expiry_step {
             return false;
         }
         let expected_mac = Self::compute_mac(
@@ -239,6 +246,27 @@ mod tests {
             "write_file",
             "abc123",
             12
+        ));
+    }
+
+    #[test]
+    fn mac_is_unambiguous_with_pipe_delimiters_and_rejects_pre_issue_step() {
+        let key = b"omega-secret-key-0123456789abcdef";
+        let mac_a = TokenBook::compute_mac(key, "tok-1-1", "a|b", 1, "c", "act", "hash", 10, 5);
+        let mac_b = TokenBook::compute_mac(key, "tok-1-1", "a", 1, "b|c", "act", "hash", 10, 5);
+        assert_ne!(mac_a, mac_b);
+
+        let mut book = TokenBook::new();
+        let tok = book.issue(key, "owner-1", 1, "sug-1", "write_file", "abc123", 10, 5);
+        assert!(!book.consume(
+            key,
+            &tok.token_id,
+            "owner-1",
+            1,
+            "sug-1",
+            "write_file",
+            "abc123",
+            9
         ));
     }
 }
