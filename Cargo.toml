@@ -29,13 +29,12 @@ include = [
 
 [features]
 default = ["std", "cli", "ureq", "toml"]
-# std feature: enables std support + core deps (serde, chrono, etc.).
+# std feature: enables std support + core deps (serde, jiff, etc.).
 # Does NOT include toml (which pulls indexmap 2.x / Rust 2024).
 std = [
   "serde/std",
   "serde_json/std",
-  "chrono/std",
-  "chrono/clock",
+  "jiff/std",
   "uuid/std",
   "anyhow/std",
   "tracing/std",
@@ -86,7 +85,7 @@ msrv = ["std"]
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 uuid = { version = "1.29", default-features = false, features = ["serde"] }
-chrono = { version = "0.4", default-features = false, features = ["serde", "alloc"] }
+jiff = { version = "1", default-features = false, features = ["alloc", "serde"] }
 anyhow = { version = "1", default-features = false }
 tracing = { version = "0.1", default-features = false }
 hashbrown = { version = "0.14", default-features = false, features = ["serde", "ahash"] }

@@ -14,7 +14,6 @@
 //!   invocation appends a SHA-256-chained JSONL record alongside artifact hashes.
 
 use anyhow::{bail, Context, Result};
-use chrono::Utc;
 use omega_cognitive_kernel::contracts::{V5ContractManifest, MCP_SANDBOX_GATEWAY_VERSION};
 use omega_cognitive_kernel::runtime::approvals::{ApprovalStatus, ApprovalStore};
 use omega_cognitive_kernel::safety::crypto::{hex_encode, sha256};
@@ -221,7 +220,7 @@ impl SandboxMcpGateway {
         let Some(ref audit_path) = self.config.audit_log else {
             return;
         };
-        let ts = Utc::now().to_rfc3339();
+        let ts = omega_cognitive_kernel::UtcTimestamp::now().to_rfc3339();
         let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
         let payload = format!(
             "{}|{}|{}|{}|{}|{}",
@@ -970,7 +969,7 @@ pub(crate) fn tool_sandbox_screenshot(
     dry_run: bool,
 ) -> Result<Value> {
     let name = validate_container_name(container)?;
-    let ts = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let ts = omega_cognitive_kernel::UtcTimestamp::now().format_compact();
     let container_png = format!("/tmp/omega-sandbox/shot-{ts}.png");
     let host_png = out_dir.join(format!("{name}-{ts}.png"));
     if dry_run {
@@ -1017,7 +1016,7 @@ pub(crate) fn tool_sandbox_export_video(
     dry_run: bool,
 ) -> Result<Value> {
     let name = validate_container_name(container)?;
-    let ts = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let ts = omega_cognitive_kernel::UtcTimestamp::now().format_compact();
     let host_mp4 = out_dir.join(format!("{name}-{ts}.mp4"));
     if dry_run {
         return Ok(json!({
