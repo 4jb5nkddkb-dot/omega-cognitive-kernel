@@ -3,8 +3,8 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use omega_cli::{
-    evaluate_autonomy, inspect_repo_world_json, parse_autonomy_level, parse_risk_tier,
-    render_v6_contract_json, run_repo_fix_plan, validate_plan_file,
+    consolidate_memory_file, evaluate_autonomy, inspect_repo_world_json, parse_autonomy_level,
+    parse_risk_tier, render_v6_contract_json, run_repo_fix_plan, validate_plan_file,
 };
 use omega_core::AutonomyLevel;
 use std::path::PathBuf;
@@ -75,6 +75,12 @@ enum Command {
         #[arg(long = "watch")]
         watch: Vec<String>,
     },
+    /// Run offline consolidation on a HybridMemoryStore JSON file (prune expired/revoked skills & merge constraints).
+    MemoryConsolidate {
+        /// Path to the persisted HybridMemoryStore JSON file.
+        #[arg(long, default_value = ".omega-runtime/hybrid_memory.json")]
+        file: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -117,6 +123,9 @@ fn main() -> Result<()> {
         }
         Command::WorldInspect { repo, watch } => {
             println!("{}", inspect_repo_world_json(&repo, watch)?);
+        }
+        Command::MemoryConsolidate { file } => {
+            println!("{}", consolidate_memory_file(&file)?);
         }
     }
     Ok(())
