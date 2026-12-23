@@ -6,12 +6,13 @@
 use anyhow::{bail, Context, Result};
 use omega_agent::{
     ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy, CompositePerception,
-    GitRepoHandler, PlanExecutor, PlanFileStore, PlanGraph, PlanRunReport, ReasoningRouter,
-    RepoPerceptionAdapter, WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
+    GitRepoHandler, HybridMemoryStore, PlanExecutor, PlanFileStore, PlanGraph, PlanRunReport,
+    ReasoningRouter, RepoPerceptionAdapter, WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
 };
 use omega_core::{AutonomyLevel, V6ContractManifest};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Parses a `snake_case` [`AutonomyLevel`] string from CLI flags.
 pub fn parse_autonomy_level(raw: &str) -> Result<AutonomyLevel> {
@@ -115,6 +116,19 @@ pub fn inspect_repo_world_json(repo_root: &Path, watched_files: Vec<String>) -> 
         "facts": state.facts,
     });
     serde_json::to_string_pretty(&payload).context("failed to serialize WorldState JSON")
+}
+
+/// Runs offline sleep-phase consolidation on a persisted [`HybridMemoryStore`] file
+/// and writes the compacted store back atomically.
+pub fn consolidate_memory_file(path: &Path) -> Result<String> {
+    let mut store = HybridMemoryStore::load_from(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let summary = store.consolidate(now);
+    store.save_to(path).map_err(|e| anyhow::anyhow!("{e}"))?;
+    serde_json::to_string_pretty(&summary).context("failed to serialize ConsolidationSummary")
 }
 
 /// Returns the current [`V6ContractManifest`] as pretty JSON.

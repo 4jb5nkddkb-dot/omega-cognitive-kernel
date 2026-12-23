@@ -15,9 +15,16 @@
 //! - [`world`] & [`perception`]: Explicit incremental [`world::WorldState`],
 //!   [`world::StateDelta`] differencing, [`world::StatePredicate`] checks, and
 //!   multimodal [`perception::PerceptionAdapter`]s (Git repo + DOM/vision).
+//! - [`memory`]: Hybrid BM25 + dense vector RRF memory, Alaya v6
+//!   [`memory::ParameterizedSkill`] distillation with SHA-256 tamper verification
+//!   and instant revocation, [`memory::NegativeConstraint`] lessons, and offline
+//!   consolidation.
+//! - [`orchestrator`]: Active [`orchestrator::ToolRegistry`] Top-K semantic
+//!   selection, deterministic [`orchestrator::ToolPipeline`], and verified
+//!   [`orchestrator::SkillSynthesizer`] gate.
 //! - [`executor`]: Autonomous [`executor::PlanExecutor`] wiring policy,
-//!   `EntropyWatchdog`, `WorldState` drift detection, checkpoints, and
-//!   Verifier-checked local replanning.
+//!   `EntropyWatchdog`, `WorldState` drift detection, memory constraints,
+//!   checkpoints, and Verifier-checked local replanning.
 //! - [`repo_fix`]: Real Git repository bug-fixing handler & North Star benchmark.
 
 #![forbid(unsafe_code)]
@@ -27,6 +34,10 @@
 pub mod autonomy;
 /// End-to-end bounded autonomous `PlanGraph` executor with checkpoint rollback & replanning.
 pub mod executor;
+/// Hybrid BM25 + vector memory, Alaya v6 `ParameterizedSkill`, and `NegativeConstraint` store.
+pub mod memory;
+/// Active `ToolRegistry`, deterministic `ToolPipeline`, and verified `SkillSynthesizer`.
+pub mod orchestrator;
 /// Multimodal perception adapters (real Git repo + browser DOM / vision summaries).
 pub mod perception;
 /// Durable atomic persistence for `PlanGraph` execution and HITL resume.
@@ -47,7 +58,17 @@ pub use executor::{
     NodeActionHandler, NodeExecutionResult, PlanExecutionTraceEntry, PlanExecutor, PlanRunOutcome,
     PlanRunReport,
 };
+pub use memory::{
+    ConsolidationSummary, Embedder, HashedNgramEmbedder, HybridMemoryHit, HybridMemoryStore,
+    MemoryKind, MemoryRecord, NegativeConstraint, ParameterizedSkill, SkillStepTemplate,
+    DEFAULT_EMBEDDING_DIM,
+};
 pub use omega_core::contracts::{AutonomyLevel, V6ContractManifest};
+pub use orchestrator::{
+    audit_synthesized_source, IsolatedPythonTestRunner, PipelineReport, PipelineStep,
+    RegisteredTool, SkillSynthesizer, SynthesisReceipt, SynthesisSandboxRunner,
+    SynthesizedSkillCandidate, ToolInvoker, ToolPipeline, ToolRegistry,
+};
 pub use perception::{
     CompositePerception, MultimodalSnapshot, MultimodalSummaryAdapter, PerceptionAdapter,
     RepoPerceptionAdapter,

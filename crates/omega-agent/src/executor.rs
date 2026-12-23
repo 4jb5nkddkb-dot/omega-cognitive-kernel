@@ -4,6 +4,7 @@
 //! local replanning (`v6.0`).
 
 use crate::autonomy::{ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy};
+use crate::memory::{HybridMemoryStore, NegativeConstraint};
 use crate::perception::CompositePerception;
 use crate::plan_store::PlanStore;
 use crate::planner::{PlanGraph, PlanNode, PlanNodeStatus, PlanPatch};
@@ -18,7 +19,7 @@ use omega_core::{AutonomyLevel, EntropyWatchdog, OmegaError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -166,6 +167,7 @@ pub struct PlanExecutor<S, H> {
     perception: Option<Arc<CompositePerception>>,
     world_state: WorldState,
     min_sensor_confidence: f64,
+    memory_store: Option<Arc<Mutex<HybridMemoryStore>>>,
 }
 
 impl<S, H> PlanExecutor<S, H>
@@ -192,7 +194,15 @@ where
             perception: None,
             world_state: WorldState::new(),
             min_sensor_confidence: DEFAULT_MIN_SENSOR_CONFIDENCE,
+            memory_store: None,
         }
+    }
+
+    /// Attaches a [`HybridMemoryStore`] so node failures record [`NegativeConstraint`]
+    /// lessons and local replan prompts automatically inject matching constraints.
+    pub fn with_memory_store(mut self, memory_store: Arc<Mutex<HybridMemoryStore>>) -> Self {
+        self.memory_store = Some(memory_store);
+        self
     }
 
     /// Attaches a [`CompositePerception`] pipeline so `PlanExecutor` maintains an
@@ -787,11 +797,46 @@ where
             None => String::new(),
         };
 
+        let constraints_section = if let Some(mem_arc) = &self.memory_store {
+            let mut guard = match mem_arc.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            guard.record_negative_constraint(NegativeConstraint {
+                constraint_id: format!("nc-{}-{failed_node_id}", graph.goal.goal_id),
+                scope: graph.goal.goal_id.clone(),
+                pattern_summary: failure_reason.to_string(),
+                avoid_instruction: format!(
+                    "Avoid repeating failure on node '{failed_node_id}': {failure_reason}"
+                ),
+                created_at_epoch_secs: current_epoch_secs(),
+                hit_count: 1,
+            });
+            let matches = guard.matching_constraints(
+                &format!("{} {failed_node_id} {failure_reason}", graph.goal.objective),
+                5,
+            );
+            if matches.is_empty() {
+                String::new()
+            } else {
+                let lines: Vec<String> = matches
+                    .iter()
+                    .map(|c| format!("- [{}] {}", c.scope, c.avoid_instruction))
+                    .collect();
+                format!(
+                    "\nKnown NegativeConstraints to avoid:\n{}",
+                    lines.join("\n")
+                )
+            }
+        } else {
+            String::new()
+        };
+
         let req = ReasoningRequest {
             role: ReasoningRole::Planner,
             system_prompt: "You are a bounded PlanGraph replanner. Return ONLY a valid JSON PlanPatch with fields: patch_id, reason, replaced_node_ids, added_nodes.".into(),
             user_prompt: format!(
-                "Goal: {}\nFailed node: {failed_node_id}\nFailure reason: {failure_reason}{drift_section}\nCurrent PlanGraph JSON:\n{graph_json}",
+                "Goal: {}\nFailed node: {failed_node_id}\nFailure reason: {failure_reason}{drift_section}{constraints_section}\nCurrent PlanGraph JSON:\n{graph_json}",
                 graph.goal.objective
             ),
             repair_feedback: None,
