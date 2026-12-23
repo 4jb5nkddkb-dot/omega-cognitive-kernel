@@ -82,11 +82,11 @@ pub mod config;
 #[cfg(all(feature = "std", feature = "toml"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "std", feature = "toml"))))]
 pub mod config_toml;
-/// Dual-brain Computer Use routing protocol (`FastActor` + `SlowPlanner` + risk gate).
-/// Frozen `v5.0` compatibility contract manifest (`no_std + alloc`).
+/// Frozen `v5.0` and `v6.0` compatibility contract manifests (`no_std + alloc`).
 pub mod contracts;
 #[doc(hidden)]
 pub mod critic;
+/// Dual-brain Computer Use routing protocol (`FastActor` + `SlowPlanner` + risk gate).
 pub mod dual_brain;
 #[doc(hidden)]
 pub mod error;
@@ -197,9 +197,12 @@ pub use types::*;
 
 // Public adapter surface — implement these to plug real world I/O into the kernel.
 pub use contracts::{
-    V5ContractManifest, AKASHIC_LEDGER_VERSION, ALAYA_MACRO_CONTRACT_VERSION, CONTRACT_SERIES,
-    CORE_SURFACE_VERSION, MCP_SANDBOX_GATEWAY_VERSION, POLICY_CONTRACT_VERSION,
-    SNAPSHOT_SCHEMA_VERSION, WEIGHTS_PAYLOAD_VERSION,
+    AutonomyLevel, V5ContractManifest, V6ContractManifest, AKASHIC_LEDGER_VERSION,
+    ALAYA_MACRO_CONTRACT_VERSION, AUTONOMY_CONTRACT_VERSION, CONTRACT_SERIES, CORE_SURFACE_VERSION,
+    MCP_SANDBOX_GATEWAY_VERSION, PLAN_GRAPH_CONTRACT_VERSION, POLICY_CONTRACT_VERSION,
+    REASONING_ROUTER_CONTRACT_VERSION, SKILL_SCHEMA_VERSION, SNAPSHOT_SCHEMA_VERSION,
+    TOOL_ORCHESTRATOR_CONTRACT_VERSION, V6_CONTRACT_SERIES, WEIGHTS_PAYLOAD_VERSION,
+    WORKSPACE_LAYOUT_VERSION, WORLD_STATE_CONTRACT_VERSION,
 };
 pub use introspect::{EntropyReport, EntropyWatchdog};
 pub use l0::bandit_decision::{BanditUcbDecisionMaker, BanditUcbSnapshot};
