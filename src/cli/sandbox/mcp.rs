@@ -14,7 +14,6 @@
 //!   invocation appends a SHA-256-chained JSONL record alongside artifact hashes.
 
 use anyhow::{bail, Context, Result};
-use chrono::Utc;
 use omega_cognitive_kernel::contracts::{V5ContractManifest, MCP_SANDBOX_GATEWAY_VERSION};
 use omega_cognitive_kernel::runtime::approvals::{ApprovalStatus, ApprovalStore};
 use omega_cognitive_kernel::safety::crypto::{hex_encode, sha256};
@@ -132,7 +131,7 @@ else:
 "#;
 
 /// Runtime configuration for the native Rust sandbox MCP gateway.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct SandboxMcpConfig {
     pub(crate) artifacts_dir: PathBuf,
     pub(crate) videos_dir: PathBuf,
@@ -143,12 +142,43 @@ pub(crate) struct SandboxMcpConfig {
     pub(crate) token_secret: Vec<u8>,
 }
 
+impl std::fmt::Debug for SandboxMcpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SandboxMcpConfig")
+            .field("artifacts_dir", &self.artifacts_dir)
+            .field("videos_dir", &self.videos_dir)
+            .field("state_dir", &self.state_dir)
+            .field("audit_log", &self.audit_log)
+            .field("kill_switch_path", &self.kill_switch_path)
+            .field("require_hitl_token", &self.require_hitl_token)
+            .field("token_secret", &"<redacted>")
+            .finish()
+    }
+}
+
+fn ephemeral_hitl_secret() -> Vec<u8> {
+    let mut bytes = [0u8; 32];
+    if getrandom::getrandom(&mut bytes).is_ok() {
+        return bytes.to_vec();
+    }
+    // Fallback to UUID v4 randomness if getrandom ever fails (never a static key).
+    let mut out = Vec::with_capacity(32);
+    out.extend_from_slice(omega_cognitive_kernel::new_uuid().as_bytes());
+    out.extend_from_slice(omega_cognitive_kernel::new_uuid().as_bytes());
+    out
+}
+
 impl Default for SandboxMcpConfig {
     fn default() -> Self {
         let state_dir = PathBuf::from(".omega-runtime");
         let kill_switch_path = std::env::var_os("OMEGA_KILL_SWITCH_FILE")
             .map(PathBuf::from)
             .unwrap_or_else(|| state_dir.join("KILL_SWITCH"));
+        let token_secret = std::env::var("OMEGA_SANDBOX_TOKEN_SECRET")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(String::into_bytes)
+            .unwrap_or_else(ephemeral_hitl_secret);
         Self {
             artifacts_dir: PathBuf::from("reports/sandbox-artifacts"),
             videos_dir: PathBuf::from("reports/sandbox-videos"),
@@ -156,9 +186,7 @@ impl Default for SandboxMcpConfig {
             audit_log: None,
             kill_switch_path: Some(kill_switch_path),
             require_hitl_token: false,
-            token_secret: std::env::var("OMEGA_SANDBOX_TOKEN_SECRET")
-                .map(|s| s.into_bytes())
-                .unwrap_or_else(|_| b"omega-sandbox-v5-default-hitl-key".to_vec()),
+            token_secret,
         }
     }
 }
@@ -221,7 +249,7 @@ impl SandboxMcpGateway {
         let Some(ref audit_path) = self.config.audit_log else {
             return;
         };
-        let ts = Utc::now().to_rfc3339();
+        let ts = omega_cognitive_kernel::UtcTimestamp::now().to_rfc3339();
         let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
         let payload = format!(
             "{}|{}|{}|{}|{}|{}",
@@ -258,6 +286,16 @@ impl SandboxMcpGateway {
 
     /// Handles a single MCP JSON-RPC 2.0 request and returns `None` for notifications.
     pub(crate) fn handle_request(&mut self, req: &Value) -> Option<Value> {
+        if !req.is_object() {
+            return Some(json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": {
+                    "code": -32600,
+                    "message": "Invalid Request: JSON-RPC payload must be a single object"
+                }
+            }));
+        }
         let req_id = req.get("id").cloned().unwrap_or(Value::Null);
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
         let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -605,11 +643,28 @@ impl SandboxMcpGateway {
     /// Runs the JSON-RPC 2.0 MCP server loop over `reader` / `writer`.
     pub(crate) fn serve_stdio<R: BufRead, W: Write>(
         &mut self,
-        reader: R,
+        mut reader: R,
         mut writer: W,
     ) -> Result<()> {
-        for line_res in reader.lines() {
-            let raw = line_res?;
+        use crate::cli::helpers::{read_bounded_stdio_line, StdioLine, MAX_STDIO_JSONRPC_BYTES};
+        loop {
+            let raw = match read_bounded_stdio_line(&mut reader, MAX_STDIO_JSONRPC_BYTES)? {
+                StdioLine::Eof => break,
+                StdioLine::TooLarge => {
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": {
+                            "code": -32600,
+                            "message": format!("Request exceeded {MAX_STDIO_JSONRPC_BYTES}-byte safety cap")
+                        }
+                    });
+                    writeln!(writer, "{resp}")?;
+                    writer.flush()?;
+                    continue;
+                }
+                StdioLine::Line(line) => line,
+            };
             let line = raw.trim();
             if line.is_empty() {
                 continue;
@@ -669,12 +724,14 @@ fn tail_str(s: &str, max_bytes: usize) -> String {
 pub(crate) fn validate_container_name(container: &str) -> Result<String> {
     let name = container.trim();
     if !name.starts_with(CONTAINER_PREFIX)
+        || name.len() == CONTAINER_PREFIX.len()
+        || name.contains("..")
         || !name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
     {
         bail!(
-            "container name must start with '{CONTAINER_PREFIX}' and contain safe ASCII characters: {container:?}"
+            "container name must start with '{CONTAINER_PREFIX}', have a non-empty suffix, and contain safe ASCII characters without '..': {container:?}"
         );
     }
     Ok(name.to_string())
@@ -691,28 +748,63 @@ fn contains_blocked_shell_pattern(text: &str) -> bool {
         return true;
     }
     let tokens: Vec<&str> = lower.split_whitespace().collect();
-    for win in tokens.windows(3) {
-        if win[0] == "rm" && win[1] == "-rf" && win[2].starts_with('/') {
-            return true;
+    for (idx, &tok) in tokens.iter().enumerate() {
+        if tok == "rm" {
+            let mut has_recursive = false;
+            let mut has_force = false;
+            let mut targets_abs = false;
+            for &arg in &tokens[idx + 1..] {
+                if arg.starts_with("--") {
+                    if arg == "--recursive" {
+                        has_recursive = true;
+                    } else if arg == "--force" {
+                        has_force = true;
+                    }
+                } else if arg.starts_with('-') && arg.len() > 1 {
+                    let flags = &arg[1..];
+                    if flags.contains('r') {
+                        has_recursive = true;
+                    }
+                    if flags.contains('f') {
+                        has_force = true;
+                    }
+                } else if arg.starts_with('/') {
+                    targets_abs = true;
+                }
+            }
+            if has_recursive && has_force && targets_abs {
+                return true;
+            }
         }
-    }
-    for win in tokens.windows(2) {
-        if win[0] == "chmod" && win[1] == "777" {
-            return true;
+        if tok == "chmod" {
+            for &arg in &tokens[idx + 1..] {
+                if matches!(arg, "777" | "0777" | "a+rwx" | "+rwx" | "ugo+rwx") {
+                    return true;
+                }
+            }
         }
     }
     let upper = text.to_ascii_uppercase();
     for pat in [
         "OPENAI_API_KEY",
+        "AZURE_OPENAI_API_KEY",
         "NVIDIA_API_KEY",
         "KIMI_API_KEY",
         "DEEPSEEK_API_KEY",
         "OPENROUTER_API_KEY",
         "ANTHROPIC_API_KEY",
         "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
         "GH_TOKEN",
         "GITHUB_TOKEN",
+        "HF_TOKEN",
+        "HUGGINGFACE_TOKEN",
         "AWS_SECRET_ACCESS_KEY",
+        "STRIPE_SECRET_KEY",
+        "SLACK_BOT_TOKEN",
+        "OMEGA_STATE_KEY",
+        "OMEGA_SANDBOX_TOKEN_SECRET",
+        "OMEGA_MCP_VIEW_TOKEN",
     ] {
         if upper.contains(pat) {
             return true;
@@ -726,10 +818,18 @@ pub(crate) fn audit_container_command(argv: &[String]) -> Result<()> {
     if argv.is_empty() {
         bail!("command argv cannot be empty");
     }
-    let binary = Path::new(&argv[0])
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("");
+    let raw_bin = argv[0].as_str();
+    let binary = if raw_bin.contains('/') || raw_bin.contains('\\') {
+        match Path::new(raw_bin).parent().and_then(|p| p.to_str()) {
+            Some("/usr/bin" | "/bin" | "/usr/local/bin") => Path::new(raw_bin)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(""),
+            _ => bail!("blocked untrusted binary path '{raw_bin}'"),
+        }
+    } else {
+        raw_bin
+    };
     if !ALLOWED_EXEC_BINARIES.contains(&binary) {
         bail!(
             "blocked binary '{binary}'; allowed: {}",
@@ -970,7 +1070,7 @@ pub(crate) fn tool_sandbox_screenshot(
     dry_run: bool,
 ) -> Result<Value> {
     let name = validate_container_name(container)?;
-    let ts = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let ts = omega_cognitive_kernel::UtcTimestamp::now().format_compact();
     let container_png = format!("/tmp/omega-sandbox/shot-{ts}.png");
     let host_png = out_dir.join(format!("{name}-{ts}.png"));
     if dry_run {
@@ -1017,7 +1117,7 @@ pub(crate) fn tool_sandbox_export_video(
     dry_run: bool,
 ) -> Result<Value> {
     let name = validate_container_name(container)?;
-    let ts = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let ts = omega_cognitive_kernel::UtcTimestamp::now().format_compact();
     let host_mp4 = out_dir.join(format!("{name}-{ts}.mp4"));
     if dry_run {
         return Ok(json!({
@@ -1441,9 +1541,15 @@ mod tests {
     fn container_name_and_command_audit_fail_closed() {
         assert!(validate_container_name("omega-sandbox-w1-19222").is_ok());
         assert!(validate_container_name("other-container").is_err());
+        assert!(validate_container_name("omega-sandbox-").is_err());
+        assert!(validate_container_name("omega-sandbox-..").is_err());
         assert!(validate_container_name("omega-sandbox-w1;rm -rf /").is_err());
 
         assert!(audit_container_command(&["openscad".into(), "--version".into()]).is_ok());
+        assert!(audit_container_command(&["/usr/bin/python3".into(), "--version".into()]).is_ok());
+        assert!(
+            audit_container_command(&["/tmp/evil/python3".into(), "--version".into()]).is_err()
+        );
         assert!(audit_container_command(&["bash".into(), "-c".into(), "id".into()]).is_err());
         assert!(audit_container_command(&[
             "python3".into(),
@@ -1451,10 +1557,47 @@ mod tests {
             "print(OPENAI_API_KEY)".into()
         ])
         .is_err());
+        assert!(audit_container_command(&[
+            "python3".into(),
+            "-c".into(),
+            "print(OMEGA_STATE_KEY)".into()
+        ])
+        .is_err());
         assert!(
             audit_container_command(&["python3".into(), "-c".into(), "sudo whoami".into()])
                 .is_err()
         );
+        for dangerous in [
+            "rm -fr /",
+            "rm -r -f /tmp/work",
+            "rm --recursive --force /",
+            "chmod -R 0777 /tmp/work",
+            "chmod a+rwx /tmp/work",
+        ] {
+            assert!(
+                audit_container_command(&["python3".into(), "-c".into(), dangerous.into()])
+                    .is_err(),
+                "expected blocked pattern: {dangerous}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_config_uses_ephemeral_secret_and_redacts_debug() {
+        let a = SandboxMcpConfig::default();
+        let b = SandboxMcpConfig::default();
+        assert!(a.token_secret.len() >= 16);
+        assert_ne!(a.token_secret, b"omega-sandbox-v5-default-hitl-key");
+        if std::env::var("OMEGA_SANDBOX_TOKEN_SECRET")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .is_none()
+        {
+            assert_ne!(a.token_secret, b.token_secret);
+        }
+        let dbg = format!("{a:?}");
+        assert!(dbg.contains("<redacted>"));
+        assert!(!dbg.contains("omega-sandbox-v5-default-hitl-key"));
     }
 
     #[test]

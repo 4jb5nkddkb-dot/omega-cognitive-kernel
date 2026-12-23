@@ -6,8 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use chrono::Utc;
-
 use crate::dual_brain::{AlayaMacroSnapshot, AlayaMacroStore};
 
 /// Computes a deterministic 64-bit FNV-1a hex fingerprint for structured anchor states.
@@ -80,7 +78,7 @@ pub const MAX_ALAYA_MACRO_FILE_BYTES: u64 = 4 * 1024 * 1024;
 static ALAYA_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn current_epoch_secs() -> u64 {
-    u64::try_from(Utc::now().timestamp()).unwrap_or(0)
+    u64::try_from(crate::types::UtcTimestamp::now().timestamp()).unwrap_or(0)
 }
 
 /// Durable, atomic file-backed persistence for [`AlayaMacroStore`] (`v4.1.0` Phase 1).

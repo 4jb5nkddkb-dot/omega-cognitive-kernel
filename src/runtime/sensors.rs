@@ -4,7 +4,6 @@
 use crate::error::{OmegaError, Result};
 use crate::runtime::types::{TriggerEvent, TriggerSource};
 use crate::types::UtcTimestamp;
-use chrono::{Datelike, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
@@ -61,15 +60,15 @@ impl CronSchedule {
 
     /// Returns `true` if `timestamp` (UTC) matches this cron schedule.
     pub fn matches(&self, timestamp: UtcTimestamp) -> bool {
-        let Some(dt) = chrono::DateTime::<chrono::Utc>::from_timestamp(timestamp.timestamp(), 0)
-        else {
+        let Some(ts) = UtcTimestamp::from_unix_secs(timestamp.timestamp()) else {
             return false;
         };
-        let dow = dt.weekday().num_days_from_sunday();
-        self.minutes.contains(&dt.minute())
-            && self.hours.contains(&dt.hour())
-            && self.days_of_month.contains(&dt.day())
-            && self.months.contains(&dt.month())
+        let dt = ts.civil();
+        let dow = dt.weekday().to_sunday_zero_offset() as u32;
+        self.minutes.contains(&(dt.minute() as u32))
+            && self.hours.contains(&(dt.hour() as u32))
+            && self.days_of_month.contains(&(dt.day() as u32))
+            && self.months.contains(&(dt.month() as u32))
             && self.days_of_week.contains(&dow)
     }
 }

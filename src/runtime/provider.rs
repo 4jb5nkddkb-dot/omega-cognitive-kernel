@@ -157,7 +157,7 @@ pub trait ModelProvider: Send + Sync {
 }
 
 /// Configuration for [`OpenAiCompatibleProvider`] (works with OpenAI, Ollama `/v1`, vLLM, etc.).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenAiCompatibleConfig {
     /// Base API URL without trailing slash (e.g. `http://127.0.0.1:11434/v1` or `https://api.openai.com/v1`).
     pub base_url: String,
@@ -168,6 +168,17 @@ pub struct OpenAiCompatibleConfig {
     pub api_key: Option<String>,
     /// Request timeout in seconds.
     pub timeout_secs: u64,
+}
+
+impl core::fmt::Debug for OpenAiCompatibleConfig {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("OpenAiCompatibleConfig")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("timeout_secs", &self.timeout_secs)
+            .finish()
+    }
 }
 
 impl OpenAiCompatibleConfig {
@@ -402,6 +413,22 @@ impl ModelProvider for OpenAiCompatibleProvider {
             "{}/chat/completions",
             self.config.base_url.trim_end_matches('/')
         );
+        let parsed = url::Url::parse(url.trim()).map_err(|_| {
+            OmegaError::Config(
+                "OpenAiCompatibleConfig.base_url must be a valid http:// or https:// URL".into(),
+            )
+        })?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+            return Err(OmegaError::Config(
+                "OpenAiCompatibleConfig.base_url must use http:// or https:// with a host".into(),
+            ));
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(OmegaError::Config(
+                "OpenAiCompatibleConfig.base_url must not embed credentials in userinfo".into(),
+            ));
+        }
+        let is_https = parsed.scheme() == "https";
         let payload = build_openai_chat_payload(&self.config, request);
         let body_str = serde_json::to_string(&payload).map_err(|error| {
             OmegaError::Other(anyhow::anyhow!(
@@ -414,6 +441,8 @@ impl ModelProvider for OpenAiCompatibleProvider {
             .timeout_global(Some(std::time::Duration::from_secs(
                 self.config.timeout_secs,
             )))
+            .https_only(is_https)
+            .max_redirects(0)
             .build()
             .new_agent();
 
@@ -756,5 +785,31 @@ Connection: close
             .expect_err("401 must fail fast without retrying");
         assert!(err.to_string().contains("401"), "unexpected err: {err}");
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn openai_config_redacts_api_key_in_debug_and_rejects_userinfo_url() {
+        let cfg = OpenAiCompatibleConfig {
+            base_url: "https://user:pass@api.example.com/v1".into(),
+            model: "test-model".into(),
+            api_key: Some("sk-super-secret-value".into()),
+            timeout_secs: 5,
+        };
+        let dbg = format!("{cfg:?}");
+        assert!(!dbg.contains("sk-super-secret-value"));
+        assert!(dbg.contains("<redacted>"));
+
+        #[cfg(feature = "ureq")]
+        {
+            let provider = OpenAiCompatibleProvider::new(cfg).unwrap();
+            let req = ModelRequest {
+                model: None,
+                messages: vec![ChatMessage::user("hi")],
+                tools: Vec::new(),
+                temperature: None,
+            };
+            let err = provider.complete(&req).expect_err("userinfo url must fail");
+            assert!(err.to_string().contains("userinfo"), "got: {err}");
+        }
     }
 }

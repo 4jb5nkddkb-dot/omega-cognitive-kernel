@@ -11,7 +11,6 @@
 //!    bound strictly to `127.0.0.1:<port>` with guaranteed teardown on batch exit.
 
 use anyhow::{bail, Context, Result};
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
@@ -454,7 +453,7 @@ pub(crate) fn cmd_up(
     }
 
     let manifest = json!({
-        "ts": Utc::now().to_rfc3339(),
+        "ts": omega_cognitive_kernel::UtcTimestamp::now().to_rfc3339(),
         "image": resolved_image,
         "workers": launched,
     });

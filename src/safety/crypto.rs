@@ -16,60 +16,49 @@ const H0: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
-/// Performs sha256 for this type.
-pub fn sha256(data: &[u8]) -> [u8; 32] {
-    let mut state = H0;
-    let bit_len = (data.len() as u64) * 8;
-    let mut padded = Vec::with_capacity(data.len() + 72);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while (padded.len() % 64) != 56 {
-        padded.push(0);
+fn sha256_compress(state: &mut [u32; 8], block: &[u8; 64]) {
+    let mut w = [0u32; 64];
+    for (slot, bytes) in w[..16].iter_mut().zip(block.as_chunks::<4>().0) {
+        *slot = u32::from_be_bytes(*bytes);
     }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in padded.as_slice().as_chunks::<64>().0 {
-        let mut w = [0u32; 64];
-        for (slot, bytes) in w[..16].iter_mut().zip(chunk.as_chunks::<4>().0) {
-            *slot = u32::from_be_bytes(*bytes);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
-        for (wi, ki) in w.iter().zip(K.iter()) {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(*ki)
-                .wrapping_add(*wi);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        let delta = [a, b, c, d, e, f, g, h];
-        for (s, dv) in state.iter_mut().zip(delta.iter()) {
-            *s = s.wrapping_add(*dv);
-        }
+    for i in 16..64 {
+        let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+        let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16]
+            .wrapping_add(s0)
+            .wrapping_add(w[i - 7])
+            .wrapping_add(s1);
     }
 
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
+    for (wi, ki) in w.iter().zip(K.iter()) {
+        let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+        let ch = (e & f) ^ ((!e) & g);
+        let temp1 = h
+            .wrapping_add(s1)
+            .wrapping_add(ch)
+            .wrapping_add(*ki)
+            .wrapping_add(*wi);
+        let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+        let maj = (a & b) ^ (a & c) ^ (b & c);
+        let temp2 = s0.wrapping_add(maj);
+        h = g;
+        g = f;
+        f = e;
+        e = d.wrapping_add(temp1);
+        d = c;
+        c = b;
+        b = a;
+        a = temp1.wrapping_add(temp2);
+    }
+
+    let delta = [a, b, c, d, e, f, g, h];
+    for (s, dv) in state.iter_mut().zip(delta.iter()) {
+        *s = s.wrapping_add(*dv);
+    }
+}
+
+fn state_to_bytes(state: &[u32; 8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     for (slot, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(state.iter()) {
         *slot = word.to_be_bytes();
@@ -77,45 +66,158 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
+struct Sha256Hasher {
+    state: [u32; 8],
+    len_bytes: u64,
+    buf: [u8; 64],
+    buf_len: usize,
+}
+
+impl Sha256Hasher {
+    fn new() -> Self {
+        Self {
+            state: H0,
+            len_bytes: 0,
+            buf: [0u8; 64],
+            buf_len: 0,
+        }
+    }
+
+    fn from_midstate(state: [u32; 8], len_bytes: u64) -> Self {
+        Self {
+            state,
+            len_bytes,
+            buf: [0u8; 64],
+            buf_len: 0,
+        }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.len_bytes = self.len_bytes.wrapping_add(data.len() as u64);
+        if self.buf_len > 0 {
+            let need = 64 - self.buf_len;
+            if data.len() < need {
+                self.buf[self.buf_len..self.buf_len + data.len()].copy_from_slice(data);
+                self.buf_len += data.len();
+                return;
+            }
+            self.buf[self.buf_len..64].copy_from_slice(&data[..need]);
+            sha256_compress(&mut self.state, &self.buf);
+            self.buf_len = 0;
+            data = &data[need..];
+        }
+        let (chunks, remainder) = data.as_chunks::<64>();
+        for chunk in chunks {
+            sha256_compress(&mut self.state, chunk);
+        }
+        if !remainder.is_empty() {
+            self.buf[..remainder.len()].copy_from_slice(remainder);
+            self.buf_len = remainder.len();
+        }
+    }
+
+    fn finalize(mut self) -> [u8; 32] {
+        let bit_len = self.len_bytes.wrapping_mul(8);
+        self.buf[self.buf_len] = 0x80;
+        self.buf_len += 1;
+        if self.buf_len > 56 {
+            self.buf[self.buf_len..64].fill(0);
+            sha256_compress(&mut self.state, &self.buf);
+            self.buf_len = 0;
+        }
+        self.buf[self.buf_len..56].fill(0);
+        self.buf[56..64].copy_from_slice(&bit_len.to_be_bytes());
+        sha256_compress(&mut self.state, &self.buf);
+        state_to_bytes(&self.state)
+    }
+}
+
+struct HmacSha256Prepared {
+    inner_state: [u32; 8],
+    outer_state: [u32; 8],
+}
+
+impl HmacSha256Prepared {
+    fn new(key: &[u8]) -> Self {
+        let mut k_block = [0u8; 64];
+        if key.len() > 64 {
+            let hashed = sha256(key);
+            k_block[..32].copy_from_slice(&hashed);
+        } else {
+            k_block[..key.len()].copy_from_slice(key);
+        }
+
+        let mut i_key_pad = [0x36u8; 64];
+        let mut o_key_pad = [0x5cu8; 64];
+        for (idx, kb) in k_block.iter().enumerate() {
+            i_key_pad[idx] ^= *kb;
+            o_key_pad[idx] ^= *kb;
+        }
+
+        let mut inner_state = H0;
+        sha256_compress(&mut inner_state, &i_key_pad);
+        let mut outer_state = H0;
+        sha256_compress(&mut outer_state, &o_key_pad);
+        Self {
+            inner_state,
+            outer_state,
+        }
+    }
+
+    fn finish_outer(&self, inner_hash: &[u8; 32]) -> [u8; 32] {
+        let mut block = [0u8; 64];
+        block[..32].copy_from_slice(inner_hash);
+        block[32] = 0x80;
+        // 64 bytes outer pad + 32 bytes inner hash = 96 bytes = 768 bits.
+        block[56..64].copy_from_slice(&(96u64 * 8).to_be_bytes());
+        let mut state = self.outer_state;
+        sha256_compress(&mut state, &block);
+        state_to_bytes(&state)
+    }
+
+    fn mac(&self, data: &[u8]) -> [u8; 32] {
+        let mut inner = Sha256Hasher::from_midstate(self.inner_state, 64);
+        inner.update(data);
+        let inner_hash = inner.finalize();
+        self.finish_outer(&inner_hash)
+    }
+
+    fn mac_32(&self, data: &[u8; 32]) -> [u8; 32] {
+        let mut block = [0u8; 64];
+        block[..32].copy_from_slice(data);
+        block[32] = 0x80;
+        block[56..64].copy_from_slice(&(96u64 * 8).to_be_bytes());
+        let mut state = self.inner_state;
+        sha256_compress(&mut state, &block);
+        let inner_hash = state_to_bytes(&state);
+        self.finish_outer(&inner_hash)
+    }
+}
+
+/// Performs sha256 for this type.
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(data);
+    hasher.finalize()
+}
+
 /// Performs hmac sha256 for this type.
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut k_block = [0u8; 64];
-    if key.len() > 64 {
-        let hashed = sha256(key);
-        k_block[..32].copy_from_slice(&hashed);
-    } else {
-        k_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut o_key_pad = [0x5cu8; 64];
-    let mut i_key_pad = [0x36u8; 64];
-    for (idx, kb) in k_block.iter().enumerate() {
-        o_key_pad[idx] ^= *kb;
-        i_key_pad[idx] ^= *kb;
-    }
-
-    let mut inner = Vec::with_capacity(64 + data.len());
-    inner.extend_from_slice(&i_key_pad);
-    inner.extend_from_slice(data);
-    let inner_hash = sha256(&inner);
-
-    let mut outer = Vec::with_capacity(96);
-    outer.extend_from_slice(&o_key_pad);
-    outer.extend_from_slice(&inner_hash);
-    sha256(&outer)
+    HmacSha256Prepared::new(key).mac(data)
 }
 
 /// Performs pbkdf2 hmac sha256 for this type.
 pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
     let iters = iterations.max(1);
-    let mut msg = Vec::with_capacity(salt.len() + 4);
-    msg.extend_from_slice(salt);
-    msg.extend_from_slice(&1u32.to_be_bytes());
+    let hmac = HmacSha256Prepared::new(password);
 
-    let mut u = hmac_sha256(password, &msg);
+    let mut inner = Sha256Hasher::from_midstate(hmac.inner_state, 64);
+    inner.update(salt);
+    inner.update(&1u32.to_be_bytes());
+    let mut u = hmac.finish_outer(&inner.finalize());
     let mut out = u;
     for _ in 1..iters {
-        u = hmac_sha256(password, &u);
+        u = hmac.mac_32(&u);
         for (dst, src) in out.iter_mut().zip(u.iter()) {
             *dst ^= *src;
         }
@@ -157,6 +259,17 @@ mod tests {
             hex_encode(&h),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+        // Empty and multi-block vectors.
+        assert_eq!(
+            hex_encode(&sha256(b"")),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            hex_encode(&sha256(
+                b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"
+            )),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
         let mac = hmac_sha256(&[0x0b; 20], b"Hi There");
         assert_eq!(
             hex_encode(&mac),
@@ -164,5 +277,30 @@ mod tests {
         );
         assert!(ct_eq(&mac, &mac));
         assert!(!ct_eq(&mac, &h));
+    }
+
+    #[test]
+    fn pbkdf2_hmac_sha256_matches_standard_vectors() {
+        // RFC 7914 / standard PBKDF2-HMAC-SHA256 test vectors.
+        assert_eq!(
+            hex_encode(&pbkdf2_hmac_sha256(b"password", b"salt", 1)),
+            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+        );
+        assert_eq!(
+            hex_encode(&pbkdf2_hmac_sha256(b"password", b"salt", 2)),
+            "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
+        );
+        assert_eq!(
+            hex_encode(&pbkdf2_hmac_sha256(b"password", b"salt", 4096)),
+            "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
+        );
+        assert_eq!(
+            hex_encode(&pbkdf2_hmac_sha256(
+                b"passwordPASSWORDpassword",
+                b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+                4096
+            )),
+            "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1"
+        );
     }
 }

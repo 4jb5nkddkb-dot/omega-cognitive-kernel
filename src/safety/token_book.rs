@@ -165,9 +165,14 @@ impl TokenBook {
         {
             return false;
         }
-        if current_step < tok.issued_at_step
-            || current_step > tok.issued_at_step.saturating_add(tok.ttl_steps)
-        {
+        // Check TTL with overflow-safe arithmetic: token expires at issued_at_step + ttl_steps.
+        // Use checked_add to detect overflow (which would make TTL effectively infinite),
+        // and reject consumption before issuance.
+        let expiry_step = match tok.issued_at_step.checked_add(tok.ttl_steps) {
+            Some(step) => step,
+            None => return false, // overflow -> token expired
+        };
+        if current_step < tok.issued_at_step || current_step > expiry_step {
             return false;
         }
         let expected_mac = Self::compute_mac(

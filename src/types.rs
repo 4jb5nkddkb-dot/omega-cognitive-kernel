@@ -5,8 +5,7 @@ use alloc::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 /// UTC timestamp with stable RFC 3339 serialization and a no_std epoch fallback.
 ///
 /// `now()` reads the system clock with the `std` feature and returns [`Self::UNIX_EPOCH`] in a
@@ -25,16 +24,16 @@ use uuid::Uuid;
 /// assert_eq!(epoch.timestamp(), 0);
 /// assert_eq!(epoch.timestamp_millis(), 0);
 /// ```
-pub struct UtcTimestamp(chrono::DateTime<chrono::Utc>);
+pub struct UtcTimestamp(jiff::Timestamp);
 
 impl UtcTimestamp {
     /// Timestamp at the Unix epoch (`1970-01-01T00:00:00Z`).
-    pub const UNIX_EPOCH: Self = Self(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH);
+    pub const UNIX_EPOCH: Self = Self(jiff::Timestamp::UNIX_EPOCH);
 
     /// Returns the current UTC time.
     #[cfg(feature = "std")]
     pub fn now() -> Self {
-        Self(chrono::Utc::now())
+        Self(jiff::Timestamp::now())
     }
 
     /// Returns [`Self::UNIX_EPOCH`] because a `no_std` build has no clock source.
@@ -43,28 +42,113 @@ impl UtcTimestamp {
         Self::UNIX_EPOCH
     }
 
-    /// Formats the timestamp as an RFC 3339 string.
+    /// Formats the timestamp as an RFC 3339 string with a `+00:00` offset.
+    ///
+    /// Fractional seconds are omitted when zero, otherwise printed with 3, 6 or 9 digits.
     pub fn to_rfc3339(&self) -> alloc::string::String {
-        self.0.to_rfc3339()
+        self.format_rfc3339("+00:00")
+    }
+
+    /// Shared RFC 3339 formatter with a caller-supplied UTC suffix (`Z` or `+00:00`).
+    fn format_rfc3339(&self, suffix: &str) -> alloc::string::String {
+        let dt = self.civil();
+        let nanos = self.0.subsec_nanosecond();
+        let frac = if nanos == 0 {
+            alloc::string::String::new()
+        } else if nanos % 1_000_000 == 0 {
+            alloc::format!(".{:03}", nanos / 1_000_000)
+        } else if nanos % 1_000 == 0 {
+            alloc::format!(".{:06}", nanos / 1_000)
+        } else {
+            alloc::format!(".{:09}", nanos)
+        };
+        alloc::format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{frac}{suffix}",
+            dt.year(),
+            dt.month(),
+            dt.day(),
+            dt.hour(),
+            dt.minute(),
+            dt.second()
+        )
     }
 
     /// Parses an RFC 3339 string and normalizes the result to UTC.
     pub fn from_rfc3339(s: &str) -> Result<Self, alloc::string::String> {
-        chrono::DateTime::parse_from_rfc3339(s)
-            .map(|dt| Self(dt.with_timezone(&chrono::Utc)))
+        s.parse::<jiff::Timestamp>()
+            .map(Self)
             .map_err(|e| alloc::format!("{}", e))
     }
 
     /// Returns whole seconds since the Unix epoch.
     pub fn timestamp(&self) -> i64 {
-        self.0.timestamp()
+        self.0.as_second()
     }
 
     /// Returns whole milliseconds since the Unix epoch.
     pub fn timestamp_millis(&self) -> i64 {
-        self.0.timestamp_millis()
+        self.0.as_millisecond()
+    }
+
+    /// Builds a timestamp from whole seconds since the Unix epoch, if in range.
+    #[allow(dead_code)]
+    #[doc(hidden)]
+    pub fn from_unix_secs(secs: i64) -> Option<Self> {
+        jiff::Timestamp::from_second(secs).ok().map(Self)
+    }
+
+    /// Broken-down UTC calendar fields.
+    pub(crate) fn civil(&self) -> jiff::civil::DateTime {
+        jiff::tz::Offset::UTC.to_datetime(self.0)
+    }
+
+    /// Formats as `YYYYMMDD-HHMMSS` (UTC).
+    #[allow(dead_code)]
+    #[doc(hidden)]
+    pub fn format_compact(&self) -> alloc::string::String {
+        let dt = self.civil();
+        alloc::format!(
+            "{:04}{:02}{:02}-{:02}{:02}{:02}",
+            dt.year(),
+            dt.month(),
+            dt.day(),
+            dt.hour(),
+            dt.minute(),
+            dt.second()
+        )
+    }
+
+    /// Formats as `YYYY-MM-DD HH:MM:SS UTC`.
+    #[allow(dead_code)]
+    #[doc(hidden)]
+    pub fn format_display_utc(&self) -> alloc::string::String {
+        let dt = self.civil();
+        alloc::format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+            dt.year(),
+            dt.month(),
+            dt.day(),
+            dt.hour(),
+            dt.minute(),
+            dt.second()
+        )
     }
 }
+/// Serializes as an RFC 3339 `Z` string with 0/3/6/9 fractional digits, matching the
+/// pre-jiff on-disk format (jiff's own serde would trim trailing zeros and vary in length).
+impl Serialize for UtcTimestamp {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.format_rfc3339("Z"))
+    }
+}
+
+impl<'de> Deserialize<'de> for UtcTimestamp {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = <alloc::string::String as Deserialize>::deserialize(deserializer)?;
+        Self::from_rfc3339(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
 impl Default for UtcTimestamp {
     fn default() -> Self {
         Self::UNIX_EPOCH
@@ -506,4 +590,67 @@ pub struct SystemState {
     pub avg_prediction_error: f64,
     /// Total number of kernel steps completed.
     pub total_steps: u64,
+}
+
+#[cfg(test)]
+mod utc_timestamp_tests {
+    use super::UtcTimestamp;
+
+    #[test]
+    fn rfc3339_format_is_stable_and_round_trips() {
+        let cases = [
+            ("1970-01-01T00:00:00Z", "1970-01-01T00:00:00+00:00"),
+            ("2026-12-23T07:33:05Z", "2026-12-23T07:33:05+00:00"),
+            ("2026-01-01T00:00:00.250Z", "2026-01-01T00:00:00.250+00:00"),
+            (
+                "2026-01-01T00:00:00.000123Z",
+                "2026-01-01T00:00:00.000123+00:00",
+            ),
+            (
+                "2026-01-01T00:00:00.123456789Z",
+                "2026-01-01T00:00:00.123456789+00:00",
+            ),
+            ("2026-01-01T08:00:00+08:00", "2026-01-01T00:00:00+00:00"),
+        ];
+        for (input, expected) in cases {
+            let ts = UtcTimestamp::from_rfc3339(input).expect("parse");
+            assert_eq!(ts.to_rfc3339(), expected);
+            assert_eq!(
+                UtcTimestamp::from_rfc3339(&ts.to_rfc3339()).expect("re-parse"),
+                ts
+            );
+        }
+        assert!(UtcTimestamp::from_rfc3339("not a time").is_err());
+        assert!(UtcTimestamp::from_rfc3339("2026-01-01T00:00:00").is_err());
+    }
+
+    #[test]
+    fn serde_uses_rfc3339_string_and_accepts_legacy_offset_form() {
+        let ts = UtcTimestamp::from_rfc3339("2026-05-06T07:08:09Z").unwrap();
+        let json = serde_json::to_string(&ts).unwrap();
+        assert_eq!(json, "\"2026-05-06T07:08:09Z\"");
+        let legacy: UtcTimestamp = serde_json::from_str("\"2026-05-06T07:08:09+00:00\"").unwrap();
+        assert_eq!(legacy, ts);
+        // Serialized length stays stable for sub-second values (padded to 3/6/9 digits).
+        let a = UtcTimestamp::from_rfc3339("2026-01-01T00:00:00.123456780Z").unwrap();
+        assert_eq!(
+            serde_json::to_string(&a).unwrap(),
+            "\"2026-01-01T00:00:00.123456780Z\""
+        );
+    }
+
+    #[test]
+    fn epoch_seconds_millis_and_formatters() {
+        let ts = UtcTimestamp::from_rfc3339("2026-02-03T04:05:06.789Z").unwrap();
+        assert_eq!(ts.timestamp(), 1_770_091_506);
+        assert_eq!(ts.timestamp_millis(), 1_770_091_506_789);
+        assert_eq!(ts.format_compact(), "20260203-040506");
+        assert_eq!(ts.format_display_utc(), "2026-02-03 04:05:06 UTC");
+        assert_eq!(
+            UtcTimestamp::from_unix_secs(0),
+            Some(UtcTimestamp::UNIX_EPOCH)
+        );
+        assert_eq!(UtcTimestamp::from_unix_secs(i64::MAX), None);
+        assert!(UtcTimestamp::UNIX_EPOCH < ts);
+    }
 }
