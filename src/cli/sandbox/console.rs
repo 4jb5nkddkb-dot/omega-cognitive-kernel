@@ -470,8 +470,8 @@ fn render_console_html(cfg: &ConsoleConfig, host: &str, port: u16, bind_source: 
   <div class="fname">{tool}</div>
   <div class="hitl-reason">{reason}</div>
   <div class="card-actions">
-    <button class="btn approve" onclick="decideTicket('{tid}', 'approve')">批准执行</button>
-    <button class="btn deny" onclick="decideTicket('{tid}', 'deny')">拒绝拦截</button>
+    <button class="btn approve" data-ticket="{tid}" data-action="approve" onclick="decideTicketEl(this)">批准执行</button>
+    <button class="btn deny" data-ticket="{tid}" data-action="deny" onclick="decideTicketEl(this)">拒绝拦截</button>
   </div>
 </div>"#
                 )
@@ -488,27 +488,25 @@ fn render_console_html(cfg: &ConsoleConfig, host: &str, port: u16, bind_source: 
             .iter()
             .map(|item| {
                 let name_esc = html_escape(&item.name);
+                let url_esc = html_escape(&item.url);
                 let meta = html_escape(&format!("{} · {}", item.size_human, item.mtime_iso));
                 let (badge, media) = match item.ext.as_str() {
                     ".png" | ".jpg" | ".jpeg" | ".gif" => (
                         r#"<span class="badge cad">3D 渲染图</span>"#,
                         format!(
-                            r#"<div class="media-box dark-mat" onclick="openLightbox('{}', '{}', false)"><img src="{}" alt="{}" loading="lazy"></div>"#,
-                            item.url, name_esc, item.url, name_esc
+                            r#"<div class="media-box dark-mat" data-url="{url_esc}" data-name="{name_esc}" data-light="false" onclick="openLightboxEl(this)"><img src="{url_esc}" alt="{name_esc}" loading="lazy"></div>"#,
                         ),
                     ),
                     ".svg" => (
                         r#"<span class="badge pcb">PCB 矢量图</span>"#,
                         format!(
-                            r#"<div class="media-box light-mat" onclick="openLightbox('{}', '{}', true)"><img src="{}" alt="{}" loading="lazy"></div>"#,
-                            item.url, name_esc, item.url, name_esc
+                            r#"<div class="media-box light-mat" data-url="{url_esc}" data-name="{name_esc}" data-light="true" onclick="openLightboxEl(this)"><img src="{url_esc}" alt="{name_esc}" loading="lazy"></div>"#,
                         ),
                     ),
                     ".mp4" | ".webm" => (
                         r#"<span class="badge video">沙箱录像</span>"#,
                         format!(
-                            r#"<div class="media-box dark-mat"><video controls playsinline preload="metadata" src="{}"></video></div>"#,
-                            item.url
+                            r#"<div class="media-box dark-mat"><video controls playsinline preload="metadata" src="{url_esc}"></video></div>"#,
                         ),
                     ),
                     ".json" => {
@@ -696,6 +694,9 @@ async function decideTicket(ticketId, action) {{
   if (resp.ok) location.reload();
   else alert('审批操作失败: ' + resp.status);
 }}
+function decideTicketEl(el) {{
+  decideTicket(el.dataset.ticket || '', el.dataset.action || '');
+}}
 function filterCards(cat, btn) {{
   document.querySelectorAll('.pill').forEach(p => p.classList.remove('active'));
   btn.classList.add('active');
@@ -707,6 +708,9 @@ function openLightbox(url, name, lightBg) {{
   img.src = url; img.className = lightBg ? 'light' : '';
   document.getElementById('lightbox-cap').textContent = name + '（轻点空白处关闭）';
   lb.classList.add('open');
+}}
+function openLightboxEl(el) {{
+  openLightbox(el.dataset.url || '', el.dataset.name || '', el.dataset.light === 'true');
 }}
 function closeLightbox() {{ document.getElementById('lightbox').classList.remove('open'); }}
 let autoRefreshTimer = null;
@@ -1388,6 +1392,37 @@ mod tests {
             sanitize_disposition_filename("bad\"name\r\n.svg"),
             "badname.svg"
         );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn console_html_avoids_inline_js_string_injection_on_artifact_names() {
+        let base = std::env::temp_dir().join(format!("omega-console-xss-{}", std::process::id()));
+        let artifacts = base.join("artifacts");
+        let state = base.join("state");
+        fs::create_dir_all(&artifacts).unwrap();
+        fs::create_dir_all(&state).unwrap();
+
+        let payload_name = "a'),alert(1),('b.png";
+        fs::write(artifacts.join(payload_name), b"png-bytes").unwrap();
+
+        let cfg = ConsoleConfig {
+            artifact_dir: artifacts,
+            state_dir: state.clone(),
+            kill_switch_path: state.join("KILL_SWITCH"),
+            fleet_manifest: state.join("fleet.json"),
+            bind: "127.0.0.1".into(),
+            port: 18799,
+            dry_run: true,
+        };
+        let html = render_console_html(&cfg, "127.0.0.1", 18799, "explicit");
+        assert!(
+            !html.contains("onclick=\"openLightbox("),
+            "filename must never be interpolated into inline JS onclick"
+        );
+        assert!(html.contains("onclick=\"openLightboxEl(this)\""));
+        assert!(html.contains("data-name=\"a&#39;),alert(1),(&#39;b.png\""));
 
         let _ = fs::remove_dir_all(&base);
     }

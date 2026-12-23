@@ -247,8 +247,26 @@ impl CheckpointStore {
     }
 }
 
+fn sync_parent_dir(parent: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let dir = fs::File::open(parent)
+            .map_err(|error| OmegaError::Persist(format!("checkpoint directory open: {error}")))?;
+        dir.sync_all()
+            .map_err(|error| OmegaError::Persist(format!("checkpoint directory sync: {error}")))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = parent;
+    }
+    Ok(())
+}
+
 fn write_metadata_atomically(path: &Path, json: &[u8]) -> Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let temp_path = parent.join(format!(
         "{METADATA_TEMP_PREFIX}{}{METADATA_TEMP_SUFFIX}",
         crate::new_uuid()
@@ -270,6 +288,7 @@ fn write_metadata_atomically(path: &Path, json: &[u8]) -> Result<()> {
         fs::hard_link(&temp_path, path).map_err(|error| {
             OmegaError::Persist(format!("checkpoint metadata publish: {error}"))
         })?;
+        sync_parent_dir(parent)?;
         Ok(())
     })();
     let _ = fs::remove_file(temp_path);
@@ -277,7 +296,10 @@ fn write_metadata_atomically(path: &Path, json: &[u8]) -> Result<()> {
 }
 
 fn save_snapshot_without_overwrite(snapshot: &KernelSnapshot, path: &Path) -> Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -290,6 +312,7 @@ fn save_snapshot_without_overwrite(snapshot: &KernelSnapshot, path: &Path) -> Re
         fs::hard_link(&temp_path, path).map_err(|error| {
             OmegaError::Persist(format!("checkpoint snapshot publish: {error}"))
         })?;
+        sync_parent_dir(parent)?;
         Ok(())
     })();
     let _ = fs::remove_file(temp_path);
