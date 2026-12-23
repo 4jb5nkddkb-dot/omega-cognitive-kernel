@@ -127,12 +127,20 @@ impl UpstreamTransport {
         extra_headers: BTreeMap<String, String>,
     ) -> Result<Self> {
         let trimmed = endpoint.trim().to_string();
-        if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        let parsed = url::Url::parse(&trimmed)
+            .map_err(|_| anyhow!("--upstream-url must be a valid http:// or https:// URL"))?;
+        if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
             bail!("--upstream-url must start with http:// or https://");
         }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            bail!("--upstream-url must not embed credentials in URL userinfo; use --upstream-auth");
+        }
+        let is_https = parsed.scheme() == "https";
         omega_cognitive_kernel::ensure_ureq_tls_provider();
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(30)))
+            .https_only(is_https)
+            .max_redirects(0)
             .http_status_as_error(false)
             .build()
             .new_agent();
@@ -279,4 +287,61 @@ pub(super) fn parse_sse_jsonrpc_response(sse_body: &str) -> Result<Option<Value>
         }
     }
     Ok(last_json)
+}
+
+#[cfg(all(test, feature = "ureq"))]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::TcpListener;
+
+    #[test]
+    fn http_transport_rejects_bad_urls_and_embedded_credentials() {
+        assert!(
+            UpstreamTransport::new_http("ftp://example.com/mcp".into(), None, BTreeMap::new())
+                .is_err()
+        );
+        assert!(UpstreamTransport::new_http(
+            "https://user:pass@example.com/mcp".into(),
+            None,
+            BTreeMap::new()
+        )
+        .is_err());
+        assert!(UpstreamTransport::new_http("https://".into(), None, BTreeMap::new()).is_err());
+        assert!(UpstreamTransport::new_http(
+            "https://example.com/mcp".into(),
+            None,
+            BTreeMap::new()
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn http_transport_does_not_follow_redirects() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let mut transport = UpstreamTransport::new_http(
+            format!("http://{addr}/mcp"),
+            Some("Bearer secret-token".into()),
+            BTreeMap::new(),
+        )
+        .expect("transport");
+        let err = transport
+            .forward(
+                &serde_json::json!({"jsonrpc":"2.0","id":1,"method":"ping"}),
+                false,
+            )
+            .expect_err("redirect must not be followed");
+        assert!(err.to_string().contains("HTTP 302"), "got: {err}");
+        let _ = handle.join();
+    }
 }

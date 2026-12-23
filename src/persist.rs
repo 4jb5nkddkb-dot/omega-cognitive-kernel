@@ -389,15 +389,16 @@ impl KernelSnapshot {
 
     /// Saves to.
     pub fn save_to(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            crate::private_fs::create_dir_all(parent)
-                .map_err(|e| OmegaError::Persist(e.to_string()))?;
-        }
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        crate::private_fs::create_dir_all(parent)
+            .map_err(|e| OmegaError::Persist(e.to_string()))?;
         let mut snap = self.clone();
         snap.version = CURRENT_SCHEMA_VERSION;
         let json =
             serde_json::to_string_pretty(&snap).map_err(|e| OmegaError::Persist(e.to_string()))?;
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
         let file_name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -417,6 +418,13 @@ impl KernelSnapshot {
                 .map_err(|e| OmegaError::Persist(format!("state temp write: {e}")))?;
             fs::rename(&temp_path, path)
                 .map_err(|e| OmegaError::Persist(format!("state atomic replace: {e}")))?;
+            #[cfg(unix)]
+            {
+                let dir = fs::File::open(parent)
+                    .map_err(|e| OmegaError::Persist(format!("state directory open: {e}")))?;
+                dir.sync_all()
+                    .map_err(|e| OmegaError::Persist(format!("state directory sync: {e}")))?;
+            }
             Ok(())
         })();
         Self::finish_temp_write(result, &temp_path, |path| fs::remove_file(path))
