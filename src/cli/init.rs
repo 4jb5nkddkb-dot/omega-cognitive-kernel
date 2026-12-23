@@ -197,6 +197,57 @@ fn write_scaffold_file(path: &Path, content: &str, force: bool) -> Result<()> {
     Ok(())
 }
 
+fn validate_service_user(user: &str) -> Result<&str> {
+    let trimmed = user.trim();
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return Err(anyhow!("--service-user must not be empty"));
+    };
+    if trimmed.len() > 32
+        || !(first.is_ascii_lowercase() || first == '_')
+        || !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-'))
+    {
+        return Err(anyhow!(
+            "invalid --service-user {user:?}; expected POSIX username matching [a-z_][a-z0-9_-]{{0,31}}"
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn validate_unit_path(label: &str, path: &Path) -> Result<()> {
+    let raw = path.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err(anyhow!("{label} must not be empty"));
+    }
+    const FORBIDDEN: &[char] = &[
+        '\n', '\r', '\0', '\'', '"', '`', '$', ';', '|', '&', '<', '>', '(', ')',
+    ];
+    if raw
+        .chars()
+        .any(|c| c.is_control() || FORBIDDEN.contains(&c))
+    {
+        return Err(anyhow!(
+            "unsafe character in {label} ({:?}); refusing to interpolate into systemd unit or installer script",
+            path
+        ));
+    }
+    Ok(())
+}
+
+fn validate_systemd_scalar(label: &str, value: &str) -> Result<()> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '%' | '.' | '-' | '_'))
+    {
+        return Err(anyhow!(
+            "invalid {label} {value:?}; expected non-empty ASCII token (e.g. 512M, 150%)"
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn run_init_profile(opts: &InitOptions<'_>) -> Result<InitProfileReport> {
     let profile = opts.os_profile.trim().to_ascii_lowercase();
     if profile != "ubuntu" && profile != "linux" {
@@ -205,9 +256,11 @@ pub(crate) fn run_init_profile(opts: &InitOptions<'_>) -> Result<InitProfileRepo
             opts.os_profile
         ));
     }
-    if opts.service_user.trim().is_empty() {
-        return Err(anyhow!("--service-user must not be empty"));
-    }
+    let service_user = validate_service_user(opts.service_user)?;
+    validate_unit_path("--state-dir", opts.state_dir)?;
+    validate_systemd_scalar("--memory-max", opts.memory_max)?;
+    validate_systemd_scalar("--cpu-quota", opts.cpu_quota)?;
+    let _ = service_user;
 
     let dirs = [
         opts.state_dir.to_path_buf(),
@@ -608,6 +661,58 @@ exec /bin/sh -c "$cmd"
             !systemctl_log.exists(),
             "systemctl must not be invoked when traversal check fails"
         );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ubuntu_init_rejects_shell_and_systemd_injection_inputs() {
+        let base = std::env::temp_dir().join(format!("omega-init-inj-{}", new_uuid()));
+        let out_dir = base.join("out");
+        let good_state = base.join("state");
+
+        for bad_user in ["root; id", "omega\nUser=root", "omega$(whoami)", "UPPER"] {
+            assert!(
+                run_init_profile(&InitOptions {
+                    os_profile: "ubuntu",
+                    state_dir: &good_state,
+                    out_dir: &out_dir,
+                    service_user: bad_user,
+                    memory_max: "512M",
+                    cpu_quota: "150%",
+                    force: true,
+                })
+                .is_err(),
+                "expected rejection for service_user={bad_user:?}"
+            );
+        }
+
+        for bad_state in ["/tmp/x'$(id)'", "/tmp/x\nExecStartPre=/bin/sh", "/tmp/x;rm"] {
+            assert!(
+                run_init_profile(&InitOptions {
+                    os_profile: "ubuntu",
+                    state_dir: Path::new(bad_state),
+                    out_dir: &out_dir,
+                    service_user: "omega",
+                    memory_max: "512M",
+                    cpu_quota: "150%",
+                    force: true,
+                })
+                .is_err(),
+                "expected rejection for state_dir={bad_state:?}"
+            );
+        }
+
+        assert!(run_init_profile(&InitOptions {
+            os_profile: "ubuntu",
+            state_dir: &good_state,
+            out_dir: &out_dir,
+            service_user: "omega",
+            memory_max: "512M\nUser=root",
+            cpu_quota: "150%",
+            force: true,
+        })
+        .is_err());
 
         let _ = fs::remove_dir_all(&base);
     }
