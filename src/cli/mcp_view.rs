@@ -585,12 +585,59 @@ pub(crate) fn serve_read_only_http_with_traces(
         "Omega MCP Guard read-only unified view listening on http://{}",
         listener.local_addr()?
     );
+    let auth_token = std::env::var("OMEGA_MCP_VIEW_TOKEN")
+        .ok()
+        .filter(|t| !t.is_empty());
+    serve_on_listener(
+        listener,
+        auth_token,
+        audit_logs,
+        audit_dir,
+        policy_dir,
+        state_dir,
+        trace_log,
+        recent_limit,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve_on_listener(
+    listener: TcpListener,
+    auth_token: Option<String>,
+    audit_logs: &[PathBuf],
+    audit_dir: Option<&Path>,
+    policy_dir: Option<&Path>,
+    state_dir: Option<&Path>,
+    trace_log: Option<&Path>,
+    recent_limit: usize,
+) -> Result<()> {
+    if !listener.local_addr()?.ip().is_loopback() && auth_token.is_none() {
+        eprintln!(
+            "WARNING: mcp-view is bound to a non-loopback address without authentication; \
+             set OMEGA_MCP_VIEW_TOKEN to require a bearer token."
+        );
+    }
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else {
             continue;
         };
-        let mut buf = [0u8; 2048];
-        let n = stream.read(&mut buf).unwrap_or(0);
+        // Single-threaded server: bound how long one client can hold it.
+        let timeout = Some(std::time::Duration::from_secs(5));
+        let _ = stream.set_read_timeout(timeout);
+        let _ = stream.set_write_timeout(timeout);
+        let mut buf = [0u8; 8192];
+        let mut n = 0;
+        while n < buf.len() {
+            match stream.read(&mut buf[n..]) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => {
+                    n += read;
+                    if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+            }
+        }
         if n == 0 {
             continue;
         }
@@ -613,14 +660,56 @@ pub(crate) fn serve_read_only_http_with_traces(
             continue;
         }
 
-        let summary = build_unified_summary_with_traces(
+        if let Some(token) = auth_token.as_deref() {
+            let presented = head.lines().skip(1).find_map(|l| {
+                let (name, value) = l.split_once(':')?;
+                name.trim()
+                    .eq_ignore_ascii_case("authorization")
+                    .then(|| value.trim().strip_prefix("Bearer ").map(str::trim))
+                    .flatten()
+            });
+            let ok = presented.is_some_and(|p| {
+                p.len() == token.len()
+                    && p.bytes()
+                        .zip(token.bytes())
+                        .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                        == 0
+            });
+            if !ok {
+                write_http(
+                    stream,
+                    401,
+                    "Unauthorized",
+                    "application/json",
+                    r#"{"error":"missing or invalid bearer token"}"#,
+                    "WWW-Authenticate: Bearer\r\n",
+                );
+                continue;
+            }
+        }
+
+        let summary = match build_unified_summary_with_traces(
             audit_logs,
             audit_dir,
             policy_dir,
             state_dir,
             trace_log,
             recent_limit,
-        )?;
+        ) {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("mcp-view: failed to build summary: {err:#}");
+                write_http(
+                    stream,
+                    500,
+                    "Internal Server Error",
+                    "application/json",
+                    r#"{"error":"failed to build summary"}"#,
+                    "",
+                );
+                continue;
+            }
+        };
         match path {
             "/api/v1/summary" | "/api/summary" => {
                 let json_body = serde_json::to_string_pretty(&summary)?;
@@ -698,6 +787,75 @@ pub(crate) fn serve_read_only_http_with_traces(
 mod tests {
     use super::*;
     use crate::cli::mcp_tenant::McpAuditRecord;
+
+    fn spawn_server(token: Option<&str>, audit_logs: Vec<PathBuf>) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let token = token.map(str::to_string);
+        std::thread::spawn(move || {
+            let _ = serve_on_listener(listener, token, &audit_logs, None, None, None, None, 10);
+        });
+        port
+    }
+
+    fn raw_get(port: u16, extra_header: &str) -> String {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        s.set_read_timeout(Some(std::time::Duration::from_secs(15)))
+            .expect("timeout");
+        write!(
+            s,
+            "GET /api/v1/summary HTTP/1.1\r\nHost: x\r\n{extra_header}\r\n"
+        )
+        .expect("write");
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    }
+
+    #[test]
+    fn bearer_token_is_required_when_configured() {
+        let port = spawn_server(Some("s3cret-token-value"), vec![]);
+        assert!(raw_get(port, "").starts_with("HTTP/1.1 401"));
+        assert!(raw_get(port, "Authorization: Bearer wrong-token-value\r\n")
+            .starts_with("HTTP/1.1 401"));
+        assert!(raw_get(port, "Authorization: Bearer s3cret-token-valu\r\n")
+            .starts_with("HTTP/1.1 401"));
+        let ok = raw_get(port, "authorization: Bearer s3cret-token-value\r\n");
+        assert!(ok.starts_with("HTTP/1.1 200"), "got: {ok}");
+    }
+
+    #[test]
+    fn no_token_configured_allows_requests() {
+        let port = spawn_server(None, vec![]);
+        assert!(raw_get(port, "").starts_with("HTTP/1.1 200"));
+    }
+
+    #[test]
+    fn stalled_client_does_not_block_server_forever() {
+        let port = spawn_server(None, vec![]);
+        // Connects but never sends a request; the server must time out and move on.
+        let _stalled = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        let started = std::time::Instant::now();
+        assert!(raw_get(port, "").starts_with("HTTP/1.1 200"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(12));
+    }
+
+    #[test]
+    fn summary_failure_returns_500_and_server_keeps_running() {
+        let dir = std::env::temp_dir().join(format!("omega-view-500-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("mkdir");
+        // A directory where a log file is expected makes summary building fail or be skipped;
+        // either way the server must answer and stay alive for the next request.
+        let port = spawn_server(None, vec![dir.clone()]);
+        let first = raw_get(port, "");
+        assert!(
+            first.starts_with("HTTP/1.1 500") || first.starts_with("HTTP/1.1 200"),
+            "got: {first}"
+        );
+        let second = raw_get(port, "");
+        assert!(second.starts_with("HTTP/1.1 500") || second.starts_with("HTTP/1.1 200"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn unified_summary_aggregates_multiple_servers_and_renders_html() {

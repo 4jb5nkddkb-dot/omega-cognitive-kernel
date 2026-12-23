@@ -14,7 +14,6 @@
 //!   allowlist protection (`GET /api/artifacts`, `GET /files/<name>`).
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
 use omega_cognitive_kernel::runtime::approvals::{ApprovalStatus, ApprovalStore, ApprovalTicket};
 use serde_json::{json, Value};
 use std::fs;
@@ -59,6 +58,31 @@ struct ArtifactEntry {
     json_summary: Option<Vec<(String, String)>>,
     json_preview: Option<String>,
     text_preview: Option<String>,
+}
+
+/// True when binding `host` would expose the console beyond local/private/tailnet networks.
+/// Wildcard binds and unparseable hostnames are treated as exposed (fail-closed).
+fn host_is_publicly_exposed(host: &str) -> bool {
+    use std::net::IpAddr;
+    let Ok(ip) = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .parse::<IpAddr>()
+    else {
+        return host != "localhost";
+    };
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            let cgnat = o[0] == 100 && (64..=127).contains(&o[1]); // Tailscale
+            !(v4.is_loopback() || v4.is_private() || v4.is_link_local() || cgnat)
+        }
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            let unique_local = seg0 & 0xfe00 == 0xfc00;
+            let link_local = seg0 & 0xffc0 == 0xfe80;
+            !(v6.is_loopback() || unique_local || link_local)
+        }
+    }
 }
 
 fn content_type_for_ext(ext: &str) -> Option<&'static str> {
@@ -235,8 +259,8 @@ fn list_artifacts(root: &Path) -> Vec<ArtifactEntry> {
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let mtime_iso = DateTime::<Utc>::from_timestamp(mtime_epoch, 0)
-            .map(|dt| dt.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+        let mtime_iso = omega_cognitive_kernel::UtcTimestamp::from_unix_secs(mtime_epoch)
+            .map(|dt| dt.format_display_utc())
             .unwrap_or_else(|| "unknown".to_string());
 
         let mut json_summary = None;
@@ -327,7 +351,7 @@ fn set_kill_switch(ks_path: &Path, active: bool) -> Value {
         }
         let body = format!(
             "TRIPPED at {} by rust-tailscale-console\n",
-            Utc::now().to_rfc3339()
+            omega_cognitive_kernel::UtcTimestamp::now().to_rfc3339()
         );
         let _ = fs::write(ks_path, body);
     } else if ks_path.exists() {
@@ -1111,7 +1135,7 @@ pub(crate) fn run_console(cfg: ConsoleConfig) -> Result<()> {
         "state_dir": cfg.state_dir.display().to_string(),
         "pending_approvals": pending,
         "kill_switch_active": cfg.kill_switch_path.exists(),
-        "public_exposure": host == "0.0.0.0" || host == "::",
+        "public_exposure": host_is_publicly_exposed(&host),
     });
     println!("{}", serde_json::to_string_pretty(&info)?);
     if cfg.dry_run {
@@ -1163,6 +1187,45 @@ pub(crate) fn run_console(cfg: ConsoleConfig) -> Result<()> {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn exposure_detection_classifies_bind_hosts() {
+        for exposed in [
+            "0.0.0.0",
+            "::",
+            "8.8.8.8",
+            "203.0.113.5",
+            "2001:4860:4860::8888",
+            "example.com",
+        ] {
+            assert!(
+                host_is_publicly_exposed(exposed),
+                "{exposed} should be exposed"
+            );
+        }
+        for private in [
+            "127.0.0.1",
+            "::1",
+            "[::1]",
+            "localhost",
+            "10.1.2.3",
+            "192.168.0.7",
+            "172.16.0.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "100.100.100.100",
+            "100.127.255.255",
+            "fd7a:115c:a1e0::1",
+            "fe80::1",
+        ] {
+            assert!(
+                !host_is_publicly_exposed(private),
+                "{private} should not be exposed"
+            );
+        }
+        assert!(host_is_publicly_exposed("100.128.0.1"));
+        assert!(host_is_publicly_exposed("100.63.255.255"));
+    }
 
     fn http_request_with_headers(
         port: u16,
