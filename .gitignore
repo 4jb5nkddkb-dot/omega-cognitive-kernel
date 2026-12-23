@@ -10,6 +10,7 @@ portable/no_std_probe/Cargo.lock
 
 # Omega kernel state
 .omega/
+.omega-runtime/
 *.omega-state.json
 
 # Local temporary files (not committed)

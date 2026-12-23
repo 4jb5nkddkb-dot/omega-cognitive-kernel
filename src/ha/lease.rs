@@ -232,12 +232,21 @@ impl Default for InMemoryLeaseBackend {
     }
 }
 
+fn monotonic_wall_clock() -> Arc<dyn Fn() -> u64 + Send + Sync> {
+    let base_wall_ms = system_now_ms();
+    let base_instant = Instant::now();
+    Arc::new(move || {
+        let elapsed_ms = u64::try_from(base_instant.elapsed().as_millis()).unwrap_or(u64::MAX);
+        base_wall_ms.saturating_add(elapsed_ms)
+    })
+}
+
 impl InMemoryLeaseBackend {
-    /// Creates an in-memory lease backend backed by the system wall clock.
+    /// Creates an in-memory lease backend backed by a monotonic clock anchored to Unix wall time.
     pub fn new() -> Self {
         Self {
             slots: Mutex::new(BTreeMap::new()),
-            clock: Arc::new(system_now_ms),
+            clock: monotonic_wall_clock(),
         }
     }
 
