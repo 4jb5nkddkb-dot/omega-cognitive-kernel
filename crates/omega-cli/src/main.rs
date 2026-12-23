@@ -4,7 +4,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use omega_cli::{
     evaluate_autonomy, parse_autonomy_level, parse_risk_tier, render_v6_contract_json,
-    validate_plan_file,
+    run_repo_fix_plan, validate_plan_file,
 };
 use omega_core::AutonomyLevel;
 use std::path::PathBuf;
@@ -51,6 +51,21 @@ enum Command {
         #[arg(long)]
         file: PathBuf,
     },
+    /// Execute a PlanGraph against a real Git repository under AutonomyPolicy (default L2).
+    FixRepo {
+        /// Path to the target Git repository root.
+        #[arg(long)]
+        repo: PathBuf,
+        /// Path to a serialized PlanGraph JSON file.
+        #[arg(long)]
+        plan: PathBuf,
+        /// Durable plan state path for crash/HITL resume.
+        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+        state: PathBuf,
+        /// Autonomy level (defaults to l2_bounded_reversible).
+        #[arg(long, default_value = "l2_bounded_reversible")]
+        level: String,
+    },
 }
 
 fn main() -> Result<()> {
@@ -80,6 +95,16 @@ fn main() -> Result<()> {
                 "ready_nodes": ready,
             });
             println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
+        Command::FixRepo {
+            repo,
+            plan,
+            state,
+            level,
+        } => {
+            let level = parse_autonomy_level(&level)?;
+            let report = run_repo_fix_plan(&repo, &plan, &state, level)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
     }
     Ok(())
