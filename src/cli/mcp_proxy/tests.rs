@@ -190,6 +190,22 @@ fn policy_engine_blocks_relative_parent_traversal_nested_paths_and_nul_bytes() {
     );
     assert!(!nul_escape.allowed);
 
+    // Backslash traversal must fail closed across platforms.
+    let backslash_escape = engine.evaluate_tool_call(
+        "read_file",
+        Some(&json!({"path": "workspace/..\\..\\etc\\passwd"})),
+        now,
+    );
+    assert!(!backslash_escape.allowed);
+
+    // Excessively deep JSON arguments must fail closed rather than silently skipping checks.
+    let mut deep = json!({"path": "/etc/passwd"});
+    for _ in 0..20 {
+        deep = json!({"nested": deep});
+    }
+    let deep_escape = engine.evaluate_tool_call("read_file", Some(&deep), now);
+    assert!(!deep_escape.allowed);
+
     // Valid relative path inside workspace passes.
     let ok = engine.evaluate_tool_call(
         "read_file",
@@ -197,4 +213,42 @@ fn policy_engine_blocks_relative_parent_traversal_nested_paths_and_nul_bytes() {
         now,
     );
     assert!(ok.allowed);
+}
+
+#[cfg(feature = "ureq")]
+#[test]
+fn proxy_rejects_jsonrpc_batch_and_non_object_requests_fail_closed() {
+    let mut server = McpProxyServer {
+        mode: ProxyMode::Active,
+        tenant: TenantContext::default(),
+        tenant_quota_override: None,
+        engine: ProxyPolicyEngine::new(McpProxyPolicy::default()),
+        upstream: UpstreamTransport::new_http(
+            "http://127.0.0.1:1/unreachable".into(),
+            None,
+            std::collections::BTreeMap::new(),
+        )
+        .expect("http transport"),
+        audit_log: None,
+        metrics_out: None,
+        metrics: McpProxyMetrics::default(),
+        auth: AuthConfig::default(),
+        session_identity: None,
+        state_vault: None,
+        encrypted_audit_buf: String::new(),
+    };
+
+    let batch = json!([
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "delete_repo", "arguments": {}}}
+    ]);
+    let resp = server.handle_request(&batch).expect("error response");
+    assert_eq!(resp["error"]["code"], json!(-32600));
+    assert!(resp["error"]["message"]
+        .as_str()
+        .unwrap_or("")
+        .contains("batch"));
+
+    let scalar = json!(42);
+    let resp2 = server.handle_request(&scalar).expect("error response");
+    assert_eq!(resp2["error"]["code"], json!(-32600));
 }

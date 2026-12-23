@@ -21,7 +21,7 @@ function matchesPattern(name, patterns) {
 
 export function normalizeLexicalPath(raw) {
   const parts = [];
-  for (const seg of String(raw).split("/")) {
+  for (const seg of String(raw).replaceAll("\\", "/").split("/")) {
     if (!seg || seg === ".") continue;
     if (seg === "..") parts.pop();
     else parts.push(seg);
@@ -29,22 +29,60 @@ export function normalizeLexicalPath(raw) {
   return "/" + parts.join("/");
 }
 
-function collectPathValues(obj, out = []) {
+const MAX_JSON_DEPTH = 16;
+
+function collectPathValues(obj, out = [], depth = 0) {
+  if (depth > MAX_JSON_DEPTH) {
+    throw new Error("arguments exceeded maximum JSON nesting depth (fail-closed)");
+  }
   if (!obj || typeof obj !== "object") return out;
-  const pathKeys = new Set(["path", "paths", "file_path", "source", "destination", "directory", "root", "target"]);
+  if (Array.isArray(obj)) {
+    for (const item of obj) {
+      if (item && typeof item === "object") collectPathValues(item, out, depth + 1);
+    }
+    return out;
+  }
+  const pathKeys = new Set([
+    "path",
+    "paths",
+    "file_path",
+    "filepath",
+    "source",
+    "destination",
+    "directory",
+    "dir",
+    "root",
+    "target",
+  ]);
   for (const [k, v] of Object.entries(obj)) {
     if (pathKeys.has(k)) {
       if (typeof v === "string") out.push(v);
-      else if (Array.isArray(v)) out.push(...v.filter((x) => typeof x === "string"));
-    } else if (typeof v === "object") {
-      collectPathValues(v, out);
+      else if (Array.isArray(v)) {
+        for (const item of v) {
+          if (typeof item === "string") out.push(item);
+          else if (item && typeof item === "object") collectPathValues(item, out, depth + 1);
+        }
+      } else if (v && typeof v === "object") {
+        collectPathValues(v, out, depth + 1);
+      }
+    } else if (v && typeof v === "object") {
+      collectPathValues(v, out, depth + 1);
     }
   }
   return out;
 }
 
 export function evaluateRequest(rpc, env, nowMs = Date.now()) {
-  if (rpc?.method !== "tools/call") {
+  if (!rpc || typeof rpc !== "object" || Array.isArray(rpc)) {
+    return {
+      allowed: false,
+      decision: "blocked",
+      reason: Array.isArray(rpc)
+        ? "JSON-RPC batch requests are blocked by Omega Gatekeeper (fail-closed)"
+        : "JSON-RPC request must be a JSON object",
+    };
+  }
+  if (rpc.method !== "tools/call") {
     return { allowed: true, decision: "passthrough" };
   }
   const tool = rpc?.params?.name ?? "";
@@ -60,11 +98,29 @@ export function evaluateRequest(rpc, env, nowMs = Date.now()) {
   const prefixes = (env.ALLOWED_PATH_PREFIXES ?? "")
     .split(",")
     .map((s) => s.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .map((p) => normalizeLexicalPath(p));
   if (prefixes.length > 0) {
-    for (const candidate of collectPathValues(rpc?.params?.arguments)) {
+    let candidates;
+    try {
+      candidates = collectPathValues(rpc?.params?.arguments);
+    } catch (err) {
+      return {
+        allowed: false,
+        decision: "blocked",
+        reason: err.message,
+      };
+    }
+    for (const candidate of candidates) {
+      if (candidate.includes("\0")) {
+        return {
+          allowed: false,
+          decision: "blocked",
+          reason: "path argument contains forbidden NUL byte",
+        };
+      }
       const normalized = normalizeLexicalPath(candidate);
-      if (!prefixes.some((pre) => normalized === pre || normalized.startsWith(pre.endsWith("/") ? pre : `${pre}/`))) {
+      if (!prefixes.some((pre) => normalized === pre || normalized.startsWith(pre === "/" ? "/" : `${pre}/`))) {
         return {
           allowed: false,
           decision: "blocked",
@@ -117,7 +173,32 @@ export default {
       return new Response("Method Not Allowed", { status: 405 });
     }
 
-    const rpc = await request.json();
+    let rpc;
+    try {
+      rpc = await request.json();
+    } catch {
+      return Response.json(
+        { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: invalid JSON" } },
+        { status: 400 }
+      );
+    }
+
+    if (!rpc || typeof rpc !== "object" || Array.isArray(rpc)) {
+      return Response.json(
+        {
+          jsonrpc: "2.0",
+          id: null,
+          error: {
+            code: -32600,
+            message: Array.isArray(rpc)
+              ? "Omega Gatekeeper rejects JSON-RPC batch requests (fail-closed)"
+              : "Invalid Request: JSON-RPC payload must be an object",
+          },
+        },
+        { status: 400, headers: { "X-Omega-Gatekeeper-Decision": "blocked" } }
+      );
+    }
+
     const verdict = evaluateRequest(rpc, env);
     const mode = (env.GATEKEEPER_MODE ?? "active").toLowerCase();
 
@@ -145,6 +226,7 @@ export default {
       method: "POST",
       headers: fwdHeaders,
       body: JSON.stringify(rpc),
+      redirect: "manual",
     });
     recordUpstreamOutcome(upstreamResp.ok, env);
 
