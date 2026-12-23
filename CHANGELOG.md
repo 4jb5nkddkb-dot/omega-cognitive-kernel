@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [5.0.5] - 2026-12-23
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v5.0.5.md).
+
+### Security & Reliability
+- **Sandbox Console XSS, Webhook Redaction & Checkpoint `fsync` (`#532`):** Fixed Stored XSS in `sandbox console`, redacted sensitive webhook keys from `Debug` output, and added `fsync` on checkpoint persistence.
+- **`init` Validation, Docker Fleet Audit, Atomic Policy Writes & `TokenBook` HMAC (`#531`):** Hardened `init` installer/systemd input validation, Docker fleet `audit_no_secret_leak`, `0o600` + `sync_all()` atomic writes (`atomic_write_json` / `private_fs::write_atomic`), and length-prefixed HMAC + pre-issue rejection in `TokenBook`.
+- **Fail-Closed `ParameterBound`, Bounded MCP Stdio & Prometheus Escaping (`#530`):** Enforced fail-closed `ParameterBound` validation, bounded 4 MiB MCP stdio reads (`read_bounded_stdio_line`), and Prometheus `\r` label escaping.
+- **L2 Prediction Error Handling & `TokenBook` Overflow Protection (`#525`):** Prevented `predicted_residual` errors from falling through to `0.0` (now returns `l2_prediction_error` and skips commit/certificate), added `checked_add` TTL overflow protection in `TokenBook`, and addressed code review findings across `dual_brain`, `error`, `l2`, and `vault`.
+- **JSON-RPC Batch Policy, Path Checks & Runtime HTTP Hardening (`#529`):** Fixed JSON-RPC batch policy bypass and hardened path validation and runtime HTTP clients.
+- **`mcp-view` Hardening & `chrono` → `jiff` Migration (`#526`):** Added 5s timeouts, optional constant-time `OMEGA_MCP_VIEW_TOKEN` Bearer auth, full header reads, and `500` on summary failure in `mcp-view`; fixed `sandbox console` `public_exposure` detection; migrated `chrono` to `jiff` (resolving `RUSTSEC-2026-0543`).
+- **MCP Auth/Transport, Sandbox Command Audit, HITL Secret & Snapshot `fsync` (`#528`):** Hardened MCP authentication/transport, sandbox command auditing, HITL secret handling, and snapshot `fsync`.
+- **Vault v3 KDF & Monotonic Lease Clock (`#527`):** Upgraded Vault to v3 KDF with random salt, directory `fsync`, and monotonic lease clock.
+
+### CI & Release Engineering
+- **macOS Intel Cross-Compile Release Pipeline (`#520`, `#521`, `#522`, `#524`):** Consolidated 12 macOS PyPI wheel jobs onto 1 runner, switched macOS release jobs to `macos-15-intel` (cross-compiling `aarch64-apple-darwin` CLI binaries and `universal2-apple-darwin` wheels), scoped `aarch64-apple-darwin` to `build-macos-arm64`, removed duplicate `with:` block in `release.yml`, and added `cargo package --locked --no-verify` to PR CI.
+
 ## [5.0.4] - 2026-12-22
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v5.0.4.md).
