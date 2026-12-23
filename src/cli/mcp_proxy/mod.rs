@@ -547,11 +547,28 @@ impl McpProxyServer {
 
     pub(crate) fn serve_stdio<R: BufRead, W: Write>(
         &mut self,
-        reader: R,
+        mut reader: R,
         mut writer: W,
     ) -> Result<()> {
-        for line in reader.lines() {
-            let raw = line?;
+        use crate::cli::helpers::{read_bounded_stdio_line, StdioLine, MAX_STDIO_JSONRPC_BYTES};
+        loop {
+            let raw = match read_bounded_stdio_line(&mut reader, MAX_STDIO_JSONRPC_BYTES)? {
+                StdioLine::Eof => break,
+                StdioLine::TooLarge => {
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": Value::Null,
+                        "error": {
+                            "code": -32600,
+                            "message": format!("Request exceeded {MAX_STDIO_JSONRPC_BYTES}-byte safety cap")
+                        }
+                    });
+                    writeln!(writer, "{}", serde_json::to_string(&resp)?)?;
+                    writer.flush()?;
+                    continue;
+                }
+                StdioLine::Line(line) => line,
+            };
             let trimmed = raw.trim();
             if trimmed.is_empty() {
                 continue;

@@ -274,13 +274,29 @@ impl ParameterBound {
         })
     }
 
+    fn is_valid(&self) -> bool {
+        self.min.is_finite()
+            && self.max.is_finite()
+            && self.min <= self.max
+            && self
+                .max_step_delta
+                .is_none_or(|delta| delta.is_finite() && delta >= 0.0)
+    }
+
     /// Returns `true` when `candidate` satisfies `[min, max]` and `max_step_delta` (if configured).
+    ///
+    /// Returns `false` (fail-closed) if the bound itself is malformed (non-finite, `min > max`,
+    /// or negative `max_step_delta`) or if `current` is non-finite when `max_step_delta` is set.
     pub fn allows(&self, current: Option<f64>, candidate: f64) -> bool {
-        if !candidate.is_finite() || candidate < self.min || candidate > self.max {
+        if !self.is_valid()
+            || !candidate.is_finite()
+            || candidate < self.min
+            || candidate > self.max
+        {
             return false;
         }
         if let (Some(max_delta), Some(cur)) = (self.max_step_delta, current) {
-            if (candidate - cur).abs() > max_delta + 1e-12 {
+            if !cur.is_finite() || (candidate - cur).abs() > max_delta + 1e-12 {
                 return false;
             }
         }
@@ -289,9 +305,10 @@ impl ParameterBound {
 
     /// Clamps a finite `candidate` into `[min, max]` and within `max_step_delta` of `current` (if configured).
     ///
-    /// Returns [`AdaptiveError::NonFiniteInput`] if `candidate` (or `current`, when provided) is non-finite.
+    /// Returns [`AdaptiveError::NonFiniteInput`] if `candidate`, `current`, or the bound itself
+    /// is invalid/non-finite (never panics on malformed deserialized bounds).
     pub fn clamp(&self, current: Option<f64>, candidate: f64) -> Result<f64, AdaptiveError> {
-        if !candidate.is_finite() {
+        if !self.is_valid() || !candidate.is_finite() {
             return Err(AdaptiveError::NonFiniteInput);
         }
         let mut clamped = candidate;
@@ -299,7 +316,12 @@ impl ParameterBound {
             if !cur.is_finite() {
                 return Err(AdaptiveError::NonFiniteInput);
             }
-            clamped = clamped.clamp(cur - max_delta, cur + max_delta);
+            let lo = cur - max_delta;
+            let hi = cur + max_delta;
+            if lo.is_nan() || hi.is_nan() || lo > hi {
+                return Err(AdaptiveError::NonFiniteInput);
+            }
+            clamped = clamped.clamp(lo, hi);
         }
         Ok(clamped.clamp(self.min, self.max))
     }
@@ -408,4 +430,63 @@ pub struct AdaptivePersistedState {
     /// Append-only history of verified `ShanAgain` witness receipts (Akashic trail).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub witness_history: Vec<WitnessReceipt>,
+}
+
+#[cfg(test)]
+mod parameter_bound_tests {
+    use super::{AdaptiveError, ParameterBound};
+
+    #[test]
+    fn malformed_bounds_fail_closed_and_never_panic() {
+        let invalid_bounds = [
+            ParameterBound {
+                min: 10.0,
+                max: 5.0,
+                max_step_delta: None,
+            },
+            ParameterBound {
+                min: f64::NAN,
+                max: 10.0,
+                max_step_delta: None,
+            },
+            ParameterBound {
+                min: 0.0,
+                max: f64::NAN,
+                max_step_delta: None,
+            },
+            ParameterBound {
+                min: 0.0,
+                max: 10.0,
+                max_step_delta: Some(-1.0),
+            },
+            ParameterBound {
+                min: 0.0,
+                max: 10.0,
+                max_step_delta: Some(f64::NAN),
+            },
+            ParameterBound {
+                min: f64::NEG_INFINITY,
+                max: 10.0,
+                max_step_delta: None,
+            },
+        ];
+
+        for bound in invalid_bounds {
+            assert!(!bound.allows(Some(5.0), 5.0));
+            assert!(!bound.allows(None, 5.0));
+            assert_eq!(
+                bound.clamp(Some(5.0), 5.0),
+                Err(AdaptiveError::NonFiniteInput)
+            );
+            assert_eq!(bound.clamp(None, 5.0), Err(AdaptiveError::NonFiniteInput));
+        }
+
+        let valid = ParameterBound::new(1.0, 10.0, Some(2.0)).expect("valid bound");
+        assert!(!valid.allows(Some(f64::NAN), 5.0));
+        assert_eq!(
+            valid.clamp(Some(f64::NAN), 5.0),
+            Err(AdaptiveError::NonFiniteInput)
+        );
+        assert_eq!(valid.clamp(Some(5.0), 9.0), Ok(7.0));
+    }
 }
