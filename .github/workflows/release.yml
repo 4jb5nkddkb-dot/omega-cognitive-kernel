@@ -95,6 +95,8 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          targets: aarch64-apple-darwin
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
@@ -104,8 +106,8 @@ jobs:
 
       - name: Build CLI binaries
         run: |
-          cargo build --release --locked --bin omega-kernel
-          cargo build --release --locked --bin omega-audit-panel
+          cargo build --release --locked --target aarch64-apple-darwin --bin omega-kernel
+          cargo build --release --locked --target aarch64-apple-darwin --bin omega-audit-panel
 
       - name: Build GUI dashboard
         run: cargo build --release --features gui --bin omega-dashboard --locked
@@ -183,7 +185,7 @@ jobs:
   build-macos-arm64:
     name: Build macOS ARM64
     needs: [validate-version]
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -214,8 +216,8 @@ jobs:
           RELEASE_TAG: ${{ needs.validate-version.outputs.release_tag }}
         run: |
           mkdir -p dist
-          cp target/release/omega-kernel dist/omega-kernel-macos-arm64
-          cp target/release/omega-audit-panel dist/omega-audit-panel-macos-arm64
+          cp target/aarch64-apple-darwin/release/omega-kernel dist/omega-kernel-macos-arm64
+          cp target/aarch64-apple-darwin/release/omega-audit-panel dist/omega-audit-panel-macos-arm64
           cp LICENSE README.md CHANGELOG.md ARCHITECTURE.md dist/ 2>/dev/null || true
           TAG="$RELEASE_TAG"
           NOTES="docs/releases/RELEASE_NOTES_${TAG}.md"
