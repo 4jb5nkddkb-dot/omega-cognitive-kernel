@@ -4,9 +4,13 @@
 #![warn(missing_docs)]
 
 use anyhow::{bail, Context, Result};
-use omega_agent::{ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy, PlanGraph};
+use omega_agent::{
+    ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy, GitRepoHandler,
+    PlanExecutor, PlanFileStore, PlanGraph, PlanRunReport, ReasoningRouter,
+};
 use omega_core::{AutonomyLevel, V6ContractManifest};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Parses a `snake_case` [`AutonomyLevel`] string from CLI flags.
 pub fn parse_autonomy_level(raw: &str) -> Result<AutonomyLevel> {
@@ -68,6 +72,26 @@ pub fn validate_plan_file(path: &Path) -> Result<(Vec<String>, Vec<String>)> {
     graph.refresh_readiness();
     let ready = graph.ready_node_ids();
     Ok((order, ready))
+}
+
+/// Executes a serialized [`PlanGraph`] against a real Git repository on disk using
+/// [`PlanExecutor`] + [`GitRepoHandler`] and persists state atomically to `state_path`.
+pub fn run_repo_fix_plan(
+    repo_root: &Path,
+    plan_path: &Path,
+    state_path: &Path,
+    level: AutonomyLevel,
+) -> Result<PlanRunReport> {
+    let raw = std::fs::read_to_string(plan_path)
+        .with_context(|| format!("failed to read plan file '{}'", plan_path.display()))?;
+    let graph: PlanGraph = serde_json::from_str(&raw)
+        .with_context(|| format!("failed to parse PlanGraph JSON '{}'", plan_path.display()))?;
+    let store = Arc::new(PlanFileStore::new(state_path));
+    let handler = Arc::new(GitRepoHandler::new(repo_root).map_err(|e| anyhow::anyhow!("{e}"))?);
+    let router = Arc::new(ReasoningRouter::new());
+    let policy = AutonomyPolicy::with_level(level);
+    let mut executor = PlanExecutor::new(store, handler, router, policy);
+    executor.run(graph).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// Returns the current [`V6ContractManifest`] as pretty JSON.

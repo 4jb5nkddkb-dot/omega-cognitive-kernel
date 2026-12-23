@@ -88,6 +88,10 @@ pub struct PlanPatch {
     pub replaced_node_ids: Vec<String>,
     /// Replacement or recovery nodes inserted into the graph.
     pub added_nodes: Vec<PlanNode>,
+    /// Optional downstream dependency rewiring (`node_id -> new depends_on list`)
+    /// so frozen downstream nodes wait for newly inserted recovery/verification nodes.
+    #[serde(default)]
+    pub rewire_dependencies: BTreeMap<String, Vec<String>>,
 }
 
 /// Directed acyclic execution graph for a [`GoalSpec`].
@@ -370,6 +374,22 @@ impl PlanGraph {
             candidate.nodes.insert(added.node_id.clone(), added);
         }
 
+        for (target_id, new_deps) in patch.rewire_dependencies {
+            let target = candidate.nodes.get_mut(&target_id).ok_or_else(|| {
+                OmegaError::Config(format!(
+                    "PlanPatch '{}' cannot rewire unknown node '{target_id}'",
+                    patch.patch_id
+                ))
+            })?;
+            if target.status == PlanNodeStatus::Verified {
+                return Err(OmegaError::ConstraintViolation(format!(
+                    "PlanPatch '{}' cannot rewire already Verified node '{target_id}'",
+                    patch.patch_id
+                )));
+            }
+            target.depends_on = new_deps;
+        }
+
         // Unblock downstream nodes whose upstream failures have all been replanned.
         let unblocked: Vec<String> = candidate
             .nodes
@@ -469,7 +489,10 @@ mod tests {
             PlanNodeStatus::BlockedByUpstream
         );
 
-        // Apply bounded local PlanPatch replacing failed test with patch_v2 -> test_v2.
+        // Apply bounded local PlanPatch replacing failed test with patch_v2 -> test_v2
+        // and rewiring push to wait on test_v2.
+        let mut rewire = BTreeMap::new();
+        rewire.insert("push".into(), vec!["test_v2".into()]);
         graph
             .apply_patch(PlanPatch {
                 patch_id: "replan-1".into(),
@@ -479,11 +502,16 @@ mod tests {
                     node("patch_v2", &["patch"], ActionRiskTier::ReversibleWrite),
                     node("test_v2", &["patch_v2"], ActionRiskTier::ClickSafe),
                 ],
+                rewire_dependencies: rewire,
             })
             .expect("apply replan");
 
         assert_eq!(graph.replans_used, 1);
-        assert!(graph.ready_node_ids().contains(&"patch_v2".to_string()));
+        assert_eq!(graph.ready_node_ids(), vec!["patch_v2"]);
+        assert_eq!(
+            graph.nodes.get("push").expect("push").status,
+            PlanNodeStatus::Pending
+        );
         assert_eq!(
             graph.nodes.get("test").expect("old test").status,
             PlanNodeStatus::Replanned
@@ -511,6 +539,7 @@ mod tests {
                 reason: "first".into(),
                 replaced_node_ids: vec!["a".into()],
                 added_nodes: vec![node("a2", &[], ActionRiskTier::Read)],
+                rewire_dependencies: BTreeMap::new(),
             })
             .expect("first replan ok");
         let second = graph.apply_patch(PlanPatch {
@@ -518,6 +547,7 @@ mod tests {
             reason: "second".into(),
             replaced_node_ids: vec!["a2".into()],
             added_nodes: vec![node("a3", &[], ActionRiskTier::Read)],
+            rewire_dependencies: BTreeMap::new(),
         });
         assert!(second.is_err());
     }
