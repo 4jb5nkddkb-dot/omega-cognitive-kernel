@@ -10,7 +10,7 @@
 - 损坏的 `.fenced` envelope 会 fail-closed，不能回退读取旁边的旧 JSON。没有经核验的备份和保持 epoch 单调的恢复方案时，停写并升级给维护者处理；不要直接把旧 `.json` 拷回去。
 - `omega-kernel rollback <UUID>` 是应用内 checkpoint 回滚，不是程序版本回滚，也不是 HA fenced 文件/SQLite 的通用恢复命令。`omega-kernel adaptive-recover` 只生成 Adaptive Kernel Protocol v1 的单调恢复建议，不会恢复或写回 `.fenced` / SQLite 状态。
 
-当前实现证据：[`LeaseManager` 错误与续租语义](../../src/ha/lease.rs)、[状态存储及 `.fenced` 行为](../../src/persist.rs)、[CLI 命令实现](../../src/main.rs)。PH-021/PH-031 未完成前，本手册不会猜测未落地的 metric 名称或 HA restore 命令。
+当前实现证据：[`LeaseManager` 错误与续租语义](../../src/ha/lease/mod.rs)、[状态存储及 `.fenced` 行为](../../src/persist/mod.rs)、[CLI 命令实现](../../src/main.rs)。PH-021/PH-031 未完成前，本手册不会猜测未落地的 metric 名称或 HA restore 命令。
 
 ## 快速检查
 

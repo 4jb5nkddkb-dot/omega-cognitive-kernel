@@ -89,7 +89,7 @@ Before changing runtime behavior, start at `Kernel::step` in [`src/api/mod.rs`](
 - `KernelSnapshot::migrate` and `CURRENT_SCHEMA_VERSION`.
 - `AuditEvent` variants and JSONL compatibility.
 - Audit, trajectory, checkpoint, and autosave ordering.
-- Rust feature combinations and this branch's proposed Rust `1.89` MSRV.
+- Rust feature combinations and the workspace Rust `1.89` MSRV (optional `gui` requires Rust `1.95`).
 
 If a change modifies public API, serialized state, audit events, safety defaults, or feature behavior, explain the compatibility and migration implications in the PR.
 

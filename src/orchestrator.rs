@@ -295,6 +295,76 @@ where
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Data structure representing cooldown tracker.
+pub struct CooldownTracker {
+    base_cooldown: u64,
+    current_cooldown: u64,
+    steps_since_patch: u64,
+    consecutive_rollbacks: u32,
+    max_cooldown_cap: u64,
+}
+
+impl CooldownTracker {
+    /// Creates a new value of this type.
+    pub fn new(base_cooldown: u64) -> Self {
+        let cap = base_cooldown.saturating_mul(16).max(48);
+        Self {
+            base_cooldown,
+            current_cooldown: base_cooldown,
+            steps_since_patch: base_cooldown,
+            consecutive_rollbacks: 0,
+            max_cooldown_cap: cap,
+        }
+    }
+
+    /// Performs tick for this type.
+    pub fn tick(&mut self) {
+        self.steps_since_patch = self.steps_since_patch.saturating_add(1);
+    }
+
+    /// Performs record improved for this type.
+    pub fn record_improved(&mut self) {
+        self.consecutive_rollbacks = 0;
+        self.current_cooldown = self.base_cooldown;
+    }
+
+    /// Performs record rollback for this type.
+    pub fn record_rollback(&mut self) {
+        self.consecutive_rollbacks = self.consecutive_rollbacks.saturating_add(1);
+        let shift = self.consecutive_rollbacks.min(4);
+        self.current_cooldown = self
+            .base_cooldown
+            .saturating_mul(1u64 << shift)
+            .min(self.max_cooldown_cap);
+        self.steps_since_patch = 0;
+    }
+
+    /// Performs can patch for this type.
+    pub fn can_patch(&self, error: f64, error_threshold: f64, risk: f64, max_risk: f64) -> bool {
+        error.is_finite()
+            && risk.is_finite()
+            && self.steps_since_patch >= self.current_cooldown
+            && error >= error_threshold
+            && risk <= max_risk
+    }
+
+    /// Performs mark patched for this type.
+    pub fn mark_patched(&mut self) {
+        self.steps_since_patch = 0;
+    }
+
+    /// Performs current cooldown for this type.
+    pub fn current_cooldown(&self) -> u64 {
+        self.current_cooldown
+    }
+
+    /// Performs consecutive rollbacks for this type.
+    pub fn consecutive_rollbacks(&self) -> u32 {
+        self.consecutive_rollbacks
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -706,74 +776,5 @@ mod tests {
         assert!(step.l1_blocked_by_l2);
         assert_eq!(kernel.l0.memory.cognitive_effect, initial_effect);
         assert!(kernel.l1.self_modify_enabled);
-    }
-}
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-/// Data structure representing cooldown tracker.
-pub struct CooldownTracker {
-    base_cooldown: u64,
-    current_cooldown: u64,
-    steps_since_patch: u64,
-    consecutive_rollbacks: u32,
-    max_cooldown_cap: u64,
-}
-
-impl CooldownTracker {
-    /// Creates a new value of this type.
-    pub fn new(base_cooldown: u64) -> Self {
-        let cap = base_cooldown.saturating_mul(16).max(48);
-        Self {
-            base_cooldown,
-            current_cooldown: base_cooldown,
-            steps_since_patch: base_cooldown,
-            consecutive_rollbacks: 0,
-            max_cooldown_cap: cap,
-        }
-    }
-
-    /// Performs tick for this type.
-    pub fn tick(&mut self) {
-        self.steps_since_patch = self.steps_since_patch.saturating_add(1);
-    }
-
-    /// Performs record improved for this type.
-    pub fn record_improved(&mut self) {
-        self.consecutive_rollbacks = 0;
-        self.current_cooldown = self.base_cooldown;
-    }
-
-    /// Performs record rollback for this type.
-    pub fn record_rollback(&mut self) {
-        self.consecutive_rollbacks = self.consecutive_rollbacks.saturating_add(1);
-        let shift = self.consecutive_rollbacks.min(4);
-        self.current_cooldown = self
-            .base_cooldown
-            .saturating_mul(1u64 << shift)
-            .min(self.max_cooldown_cap);
-        self.steps_since_patch = 0;
-    }
-
-    /// Performs can patch for this type.
-    pub fn can_patch(&self, error: f64, error_threshold: f64, risk: f64, max_risk: f64) -> bool {
-        error.is_finite()
-            && risk.is_finite()
-            && self.steps_since_patch >= self.current_cooldown
-            && error >= error_threshold
-            && risk <= max_risk
-    }
-
-    /// Performs mark patched for this type.
-    pub fn mark_patched(&mut self) {
-        self.steps_since_patch = 0;
-    }
-
-    /// Performs current cooldown for this type.
-    pub fn current_cooldown(&self) -> u64 {
-        self.current_cooldown
-    }
-
-    /// Performs consecutive rollbacks for this type.
-    pub fn consecutive_rollbacks(&self) -> u32 {
-        self.consecutive_rollbacks
     }
 }

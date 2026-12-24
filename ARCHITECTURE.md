@@ -1,12 +1,29 @@
 # Architecture — Omega Cognitive Kernel
 
-**Source baseline:** `0.10.0`
-**State schema:** `6`
-**Positioning:** Training-free online strategy-patch runtime with an auditable control loop.
+**Source baseline:** `6.0.0`
+**State schema:** `7`
+**Positioning:** Two-layer Bounded Autonomous Agent Engine built on a deterministic, fail-closed, training-free cognitive safety kernel.
 
 ```text
-World (L0) -> Reflect & patch (L1) -> Meta-modulate (L2) -> bias next L0
+External Clients (CLI / TUI / Authenticated HTTP+SSE / MCP)
+  -> Layer 2: Bounded Autonomous Agent (`omega-cognitive-agent`, `std`)
+       PlanGraph DAG · WorldState/StateDelta · ReasoningRouter · HybridMemoryStore/Alaya v6 · ToolRegistry/SkillSynthesizer
+  -> Layer 1: Deterministic Safety & Cognitive Kernel (`omega-cognitive-core`, `no_std + alloc`, + root facade)
+       AutonomyLadder (L0-L4, default L2) · AutonomyLease · TokenBook · World (L0) -> Reflect & patch (L1) -> Meta-modulate (L2)
 ```
+
+## Workspace crate architecture (`v6.0.0`)
+
+The repository is organized as a 4-crate Cargo workspace (preserving full backward compatibility through the root facade crate):
+
+| Path | Published crate (`crates.io`) | Library / Binary | Responsibility |
+|---|---|---|---|
+| `crates/omega-core` | `omega-cognitive-core` | lib `omega_core` | `#![forbid(unsafe_code)]`, `no_std + alloc` / WASM core: frozen `V6ContractManifest`, `AutonomyLevel`, `EntropyWatchdog`, `TokenBook`, constant-time SHA-256/HMAC primitives |
+| `crates/omega-agent` | `omega-cognitive-agent` | lib `omega_agent` | `std` autonomous agent engine: `AutonomyPolicy` / signed `AutonomyLease`, `PlanGraph` / `PlanFileStore` / `PlanExecutor`, `ReasoningRouter`, `WorldState` / `StateDelta` / `CompositePerception`, `HybridMemoryStore` / `ParameterizedSkill`, `ToolRegistry` / `ToolPipeline` / `SkillSynthesizer`, `CollabHub` / `CollabServer`, and `GitRepoHandler` |
+| `crates/omega-cli` | `omega-cognitive-cli` | lib `omega_cli`, bin `omega-agent` | Standalone `v6.0` agent CLI (`contract`, `autonomy-check`, `plan-validate`, `fix-repo`, `world-inspect`, `memory-consolidate`, `top`, `collab-serve`) |
+| `.` (root) | `omega-cognitive-kernel` | lib `omega_cognitive_kernel`, bins `omega-kernel`, `omega-audit-panel`, optional `omega-dashboard` | Compatibility facade re-exporting core/agent APIs plus L0/L1/L2 kernel, `AdaptiveGuard`, MCP proxy/view, daemon runtime, dual-brain runner, and PyO3 bindings (`bindings/python`) |
+
+See [`docs/CONTRACTS_v6.0.md`](docs/CONTRACTS_v6.0.md) and [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md) for the frozen `v6.0` contracts and architectural details.
 
 ## Design stance
 
@@ -194,4 +211,4 @@ Public Rust fields and adapter signatures that expose string-keyed maps use `all
 
 - **Protocol core (`src/adaptive/{types,state,eval}.rs`)**: `no_std` + `alloc`-compatible state machine (`AdaptiveStateMachine`) enforcing default `Keep`, non-executable `Shadow`, single pending active proposal gating, request-digest conflict rejection (`StepIdConflict`), full-snapshot application verification (`PolicySnapshotMismatch`), single-consumption feedback attribution, monotonic recovery versions, and expired tombstones. All 12 fixture cases from `docs/adaptive-v1-conformance.json` run in CI (`tests/adaptive_v1_conformance.rs`).
 - **Durable session & schema v7 (`src/adaptive/session.rs`, `src/persist.rs`)**: `DurableAdaptiveSession` (`open_keep`, `open_shadow`, `open_active`) persists `AdaptivePersistedState` inside `KernelSnapshot` (`CURRENT_SCHEMA_VERSION = 7`) through any `StateStore`, rolling back in-memory state fail-closed if storage writes fail.
-- **Python bindings & stabilization (`bindings/python/src/adaptive.rs`)**: Exposes `AdaptiveSession` with PEP 561 `.pyi` stubs and reference hosts (`examples/adaptive_v1_host.rs`, `examples/python/adaptive_v1_host.py`). Protocol v1 is Stable v1 per [`docs/archive/ADAPTIVE_V1_STABILIZATION_REVIEW.md`](docs/archive/ADAPTIVE_V1_STABILIZATION_REVIEW.md) while the crate stays in `0.x`.
+- **Python bindings & stabilization (`bindings/python/src/adaptive.rs`)**: Exposes `AdaptiveSession` with PEP 561 `.pyi` stubs and reference hosts (`examples/adaptive_v1_host.rs`, `examples/python/adaptive_v1_host.py`). Protocol v1 is Stable v1 per [`docs/archive/ADAPTIVE_V1_STABILIZATION_REVIEW.md`](docs/archive/ADAPTIVE_V1_STABILIZATION_REVIEW.md) and remains supported alongside `V5ContractManifest` and `V6ContractManifest` in `v6.0.0`.

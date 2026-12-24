@@ -2,21 +2,22 @@
 
 ## Source snapshot
 
-Updated as of `2026-12-11` following the `v3.2.0` release line and post-`v3.2.0` runtime hardening (`PH-052`–`PH-056`).
+Updated as of `2026-12-24` following the `v6.0.0` Bounded Autonomous Agent 3-channel release (GitHub Releases, crates.io, PyPI).
 
-- **Published release baseline:** `v3.2.0` (GitHub Releases, crates.io, and PyPI with 18 wheels + 1 sdist).
+- **Published release baseline:** `v6.0.0` (GitHub Releases with 7 assets, crates.io with 4 workspace crates: `omega-cognitive-core`, `omega-cognitive-agent`, `omega-cognitive-cli`, `omega-cognitive-kernel`, and PyPI `omega-cognitive-kernel` with 18 native wheels + 1 bit-for-bit reproducible sdist).
 - **On-disk schema:** `CURRENT_SCHEMA_VERSION = 7` (migrates `v0`–`v6` safely; legacy snapshots never gain active adaptation permission implicitly).
-- **Core compatibility:** Rust `1.89` core MSRV (`1.95` optional GUI), CPython `3.10`–`3.15`, `#![forbid(unsafe_code)]`, `no_std` + `alloc` core.
+- **Core compatibility:** Rust `1.89` workspace MSRV (`1.95` optional GUI), CPython `3.10`–`3.15`, `#![forbid(unsafe_code)]`, `no_std` + `alloc` core (`omega-cognitive-core` + root facade).
 
-## Current implementation focus (`v3.0.0`–`v3.2.0` + `PH-052`–`PH-056` landed on `main`)
+## Current implementation focus (`v6.0.0` landed on `main`)
 
-The `main` tree (see [CHANGELOG.md](../CHANGELOG.md)) now incorporates:
+The `main` tree (see [CHANGELOG.md](../CHANGELOG.md) and [RELEASE_NOTES_v6.0.0.md](../docs/releases/RELEASE_NOTES_v6.0.0.md)) now incorporates:
 
-- **Omega Agent Runtime (`v3.0.0`–`v3.2.0`):** Autonomous daemon closed loop (`events_inbox.jsonl`, `cron_sensors`, `file_watch_sensors`, authenticated `WebhookSensor`), `TaskRunner` with `MemoryProvider` / `TraceLog` / `ApprovalStore` / `ReflectionPolicy`, `SelfModel` & `PositiveCharter` (`src/runtime/metacognition.rs`), Ubuntu `systemd` + Cgroups v2 deployment (`omega-kernel init --os-profile ubuntu`), `omega-kernel top`, and Python `RuntimeController`.
-- **7×24 Runtime & LLM/MCP Hardening (`PH-052`–`PH-056`):** Behavioral tests for `install-ubuntu.sh` and `set -euo pipefail` fix (`#394`), OpenAI multi-turn `tool_calls` serialization & `OMEGA_MODEL_API_KEY` / `OPENAI_API_KEY` fallback (`#396`), policy-filtered MCP `tools/list` auto-discovery (`#398`), `ROADMAP.md` / `memory-bank/` baseline sync (`#400`), and modularization of all 1,000+ line runtime/CLI source files (`#402`).
-- **Core & Protocol Foundations:** `no_std` `AdaptiveStateMachine` (Stable v1), pluggable `File`/`Memory`/`SQLite`/`Async` stores, `BTreeMap`/`UtcTimestamp` public API, Prometheus metrics, `thumbv7em`/`wasm32` CI gates, and `cargo-deny`.
+- **Cargo Workspace & Frozen `v6.0` Contracts (`#534`, `#535`):** 4-crate workspace (`omega-cognitive-core`, `omega-cognitive-agent`, `omega-cognitive-cli` shipping `omega-agent`, and root `omega-cognitive-kernel` facade shipping `omega-kernel`), default `L2BoundedReversible` autonomy ladder, and HMAC-SHA256 signed `AutonomyLease`.
+- **Bounded Autonomous Agent Engine (`#536`–`#539`):** Durable `PlanGraph` DAG + atomic `PlanFileStore` + `PlanExecutor`, tiered `ReasoningRouter` (`Fast`/`Planner`/`Verifier`) + `ModelProviderReasoningAdapter`, `GitRepoHandler` repo-fix loop, incremental multimodal `WorldState`/`StateDelta`/`CompositePerception`, `HybridMemoryStore` (BM25 + signed-hash dense vector RRF) + SHA-256 tamper-sealed `ParameterizedSkill` + `NegativeConstraint`, `ToolRegistry`/`ToolPipeline`/`SkillSynthesizer`, authenticated HTTP+SSE `CollabHub`/`CollabServer`, `omega-agent` CLI, and Python `AgentRuntimeV6`.
+- **P0/P1 Security Hardening & Reproducible Multi-Crate Release (`#540`–`#544`):** Closed all 22 adversarial audit findings (3 Critical, 8 High, 7 Medium, 4 Low), added canonicalized bit-for-bit reproducible multi-crate PyPI sdist packaging, and verified all 3 release channels live.
+- **v5 & Earlier Heritage:** `V5ContractManifest`, `Vault v3` KDF, monotonic lease clocks, `AdaptiveStateMachine` (Stable v1), `ScopedAdaptiveGuard`, MCP proxy/view, daemon runtime, dual-brain runner, and Docker sandbox fleet.
 
 ## Open engineering priorities
 
-- Continue real-world 7×24 unattended runtime verification against live OpenAI-compatible and MCP endpoints.
-- Evaluate further splitting remaining large core/HA modules (`src/ha/lease.rs`, `src/persist.rs`) when touched.
+- Keep documentation, examples, and release workflows synchronized across all 4 workspace crates and Python SDK.
+- Expand live LLM/Ollama end-to-end benchmarks on the `v6.0` autonomous repository bug-fixing track (`Track C`).

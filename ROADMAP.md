@@ -1,34 +1,37 @@
 # Omega Cognitive Kernel Roadmap
 
-> **Active Major Milestone (`v6.0.0`):** See the **[v6.0 Bounded Autonomous Agent Roadmap](docs/ROADMAP_v6.0.md)** and **[v6.0 Frozen Contracts](docs/CONTRACTS_v6.0.md)** for the Cargo Workspace architecture, default `L2 BoundedReversible` autonomy ladder, `PlanGraph` dynamic replanning, and the autonomous code repository bug-fixing benchmark.
+> **Latest Major Release (`v6.0.0`, Shipped):** See the **[v6.0 Bounded Autonomous Agent Roadmap](docs/ROADMAP_v6.0.md)**, **[v6.0 Frozen Contracts](docs/CONTRACTS_v6.0.md)**, and **[v6.0.0 Release Notes](docs/releases/RELEASE_NOTES_v6.0.0.md)** for the 4-crate Cargo Workspace (`omega-cognitive-core`, `omega-cognitive-agent`, `omega-cognitive-cli`, `omega-cognitive-kernel`), default `L2 BoundedReversible` autonomy ladder, `PlanGraph` dynamic replanning, multimodal `WorldState`, hybrid memory/Alaya v6 skills, `omega-agent` CLI, and Python `AgentRuntimeV6`.
 >
-> **Completed Baseline (`v5.0.x`):** See the **[v5.0 Subtraction & Contract Roadmap](docs/ROADMAP_v5.0.md)** and **[v5.0 Frozen Contracts](docs/CONTRACTS_v5.0.md)**.
+> **Previous Major Baseline (`v5.0.x`):** See the **[v5.0 Subtraction & Contract Roadmap](docs/ROADMAP_v5.0.md)** and **[v5.0 Frozen Contracts](docs/CONTRACTS_v5.0.md)**.
 
-This roadmap describes the next development sequence for Omega Cognitive Kernel based on the current source tree, Memory Bank, changelog, benchmarks, and the existing 0.5 roadmap.
+This document records the historical multi-phase roadmap progression alongside the current release baseline.
 
-The project is on the `v3.2.0` (`MIT OR Apache-2.0`) stable release line across GitHub Releases, crates.io, and PyPI (on-disk schema `7`; Adaptive Kernel Protocol v1 promoted to Stable v1; Omega Agent Runtime shipped in `v3.0.0`–`v3.2.0`). It provides the core L0/L1/L2 loop, structured `RuleEffect` and bounded `PolicySchema` adaptation, pluggable `StateStore` (`File`, `Memory`, optional `sqlite`, `AsyncStateStore`), audit/replay, checkpoints/rollback, Prometheus metrics export, Python bindings with PEP 561 stubs, `no_std` / `wasm32` targets, and an optional dashboard.
+The project is on the `v6.0.0` (`MIT OR Apache-2.0`) stable release line across GitHub Releases, crates.io (`omega-cognitive-core`, `omega-cognitive-agent`, `omega-cognitive-cli`, `omega-cognitive-kernel`), and PyPI (`omega-cognitive-kernel`, 18 wheels + reproducible sdist). On-disk snapshot schema is `7`, Adaptive Kernel Protocol v1 is Stable v1, and `V5ContractManifest` / `V6ContractManifest` are frozen and co-deployed.
 
 ## Planning principles
 
-1. **Safety before autonomy.** Keep L1 self-modification disabled by default, preserve the independent L2 gate, and require bounded effects, explicit consequence feedback, and rollback paths for new mutation behavior.
-2. **Evidence before product claims.** Do not describe L2 modulation as an improvement until reproducible benchmarks demonstrate better or safer outcomes than the disabled-L2 baseline.
-3. **Compatibility is a feature.** Treat public Rust APIs, Python wrappers, `KernelSnapshot`, `AuditEvent`, JSONL formats, feature flags, and the proposed next-release Rust 1.89 MSRV as compatibility surfaces.
+1. **Safety before autonomy.** Keep L1 self-modification disabled by default, preserve the independent L2 gate, keep `Destructive` actions fail-closed behind single-use HITL approval across all autonomy levels (`L0`–`L4`), and require bounded effects, explicit consequence feedback, and rollback paths for new mutation behavior.
+2. **Evidence before product claims.** Do not describe L2 modulation or autonomy heuristics as an improvement until reproducible benchmarks demonstrate better or safer outcomes than the baseline.
+3. **Compatibility is a feature.** Treat public Rust APIs, `V5ContractManifest` / `V6ContractManifest`, Python wrappers, `KernelSnapshot`, `AuditEvent`, JSONL formats, feature flags, and Rust `1.89` MSRV as compatibility surfaces.
 4. **Operational visibility is mandatory.** New behavior must be inspectable through status, audit, trajectory, metrics, or an equivalent deterministic test artifact.
-5. **Keep the open core focused.** Hosted multi-tenancy, managed policy packs, and enterprise control-plane features should remain separately scoped rather than silently expanding the MIT runtime.
+5. **Keep the open core focused.** Hosted multi-tenancy, managed policy packs, and enterprise control-plane features should remain separately scoped rather than silently expanding the public `MIT OR Apache-2.0` runtime.
 
 ## Current baseline
 
-### Already shipped in the source tree
+### Already shipped in the source tree (`v6.0.0`)
 
-The current implementation provides a generic `Kernel<O, D, E>` over observer, decision maker, and executor adapters, a default model-based predictor, case/strategy/CAS memory, L1 patch reflection and sandbox validation, L2 fixed-point scoring and bounded modulation, consequence feedback and defensive mode, schema-versioned snapshots, atomic saves, append-only audit events, byte-offset audit polling, trajectory replay, checkpoints, rollback, status JSON, strategy-weight nudges, TOML configuration, async adapters, Python bindings, examples, and a GUI dashboard.
+The current implementation provides the 4-crate Cargo workspace (`omega-cognitive-core` `no_std + alloc`, `omega-cognitive-agent`, `omega-cognitive-cli` shipping `omega-agent`, and the root `omega-cognitive-kernel` facade shipping `omega-kernel`), combining the `v6.0` Bounded Autonomous Agent engine (`AutonomyPolicy` / `AutonomyLease`, `PlanGraph` / `PlanFileStore` / `PlanExecutor`, `ReasoningRouter`, `WorldState` / `StateDelta`, `HybridMemoryStore` / `ParameterizedSkill`, `ToolRegistry` / `ToolPipeline` / `SkillSynthesizer`, authenticated HTTP+SSE `CollabServer`, `GitRepoHandler`, Python `AgentRuntimeV6`) with the full L0/L1/L2 kernel, `AdaptiveGuard` / `ScopedAdaptiveGuard`, MCP proxy/view, daemon runtime, dual-brain runner, and optional GUI dashboard.
 
-### Shipped & Active Product Track: Omega Agent Runtime (`v3.0.0`–`v3.2.0`)
+### Completed Major Product Tracks (`v2.0` → `v6.0`)
 
-`v2.0.0`（[Omega MCP Guard](projects/v2.0-mcp-guard/ROADMAP.md)）、`v2.1.0`（[Omega Gatekeeper](projects/v2.1-gatekeeper/ROADMAP.md)）与 `v3.0.0`–`v3.2.0`（**Omega Agent Runtime**：常驻守护进程、`EventBus`、感知器、长期记忆闭环、全链路因果 Trace、三级权限与 HITL 审批、Ubuntu `systemd` + Cgroups v2 部署套件、`SelfModel` 与 `PositiveCharter` 及 7×24 运行时加固）均已发布。当前主线持续推进运行时集成与代码可维护性加固（`PH-052`+），完整路线图见 [Omega Agent Runtime 路线图](projects/v3.0-agent-runtime/ROADMAP.md)。
+- **`v6.0.0` — Bounded Autonomous Agent Workspace** ([v6.0 Roadmap](docs/ROADMAP_v6.0.md), [v6.0 Contracts](docs/CONTRACTS_v6.0.md))
+- **`v5.0.0`–`v5.0.5` — Subtraction & Contract Freeze** ([v5.0 Roadmap](docs/ROADMAP_v5.0.md), [v5.0 Contracts](docs/CONTRACTS_v5.0.md))
+- **`v4.0.0`–`v4.5.0` — Dual-Brain Computer Use, Docker Sandbox Fleet & Hardening** ([v4.0 Roadmap](projects/v4.0-dual-brain-computer-use/ROADMAP.md), [v4.2 Roadmap](projects/v4.2-hardening-and-adoption/ROADMAP.md))
+- **`v2.0.0`–`v3.2.1` — Omega MCP Guard, Gatekeeper & Agent Runtime** ([v2.0](projects/v2.0-mcp-guard/ROADMAP.md), [v2.1](projects/v2.1-gatekeeper/ROADMAP.md), [v3.0](projects/v3.0-agent-runtime/ROADMAP.md))
 
 ### Language and build compatibility
 
-- **Core Rust MSRV:** Core and non-GUI targets require Rust `1.89` ([Cargo.toml](Cargo.toml), [CI workflow](.github/workflows/ci.yml)); the optional `gui` feature (`eframe 0.37`) is validated separately on Rust `1.95`.
+- **Core Rust MSRV:** Core and non-GUI targets across the workspace require Rust `1.89` ([Cargo.toml](Cargo.toml), [CI workflow](.github/workflows/ci.yml)); the optional `gui` feature (`eframe 0.37`) is validated separately on Rust `1.95`.
 - **Python:** The package declares CPython 3.10–3.15 support, and CI builds and tests a wheel for each version ([package metadata](pyproject.toml), [Python CI](.github/workflows/ci.yml)). The release workflow defines Linux, Windows, and macOS wheel build and install-test jobs for the same version range ([PyPI workflow](.github/workflows/release-pypi.yml)).
 - **Python bindings:** Built with Rust `1.89+` and PyO3 `0.30.1` ([binding manifest](bindings/python/Cargo.toml), [binding CI](.github/workflows/ci.yml)).
 

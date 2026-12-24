@@ -41,7 +41,8 @@ Instead of competing as yet another agent framework, **Omega Cognitive Kernel** 
 - **MCP Channel:** [`docs/MCP.md`](docs/MCP.md) & [`docs/MCP_PROXY.md`](docs/MCP_PROXY.md) (`mcp-serve`, `mcp-proxy` with `--adaptive-valve` & `--encrypt-state`)
 - **Python Channel:** [`docs/PYTHON_GATEKEEPER.md`](docs/PYTHON_GATEKEEPER.md) (`pip install omega-cognitive-kernel`, 3-line `AdaptiveGuard`)
 - **Unified Control Plane:** [`docs/MCP_VIEW.md`](docs/MCP_VIEW.md) (`omega-kernel mcp-view` — single read-only view across all channels)
-- **Autonomous Agent Runtime (`v3.0.0`):** [`docs/AGENT_RUNTIME.md`](docs/AGENT_RUNTIME.md) (`omega-kernel daemon`, `init --os-profile ubuntu` with hardened [`deploy/systemd/omega-daemon.service`](deploy/systemd/omega-daemon.service), `omega-kernel top`, `approvals`, model-agnostic memory, causal `TraceLog`, and Python `RuntimeController`)
+- **Autonomous Agent Runtime (`v3.0.0+`):** [`docs/AGENT_RUNTIME.md`](docs/AGENT_RUNTIME.md) (`omega-kernel daemon`, `init --os-profile ubuntu` with hardened [`deploy/systemd/omega-daemon.service`](deploy/systemd/omega-daemon.service), `omega-kernel top`, `approvals`, model-agnostic memory, causal `TraceLog`, and Python `RuntimeController`)
+- **Bounded Autonomous Agent Workspace (`v6.0.0`):** [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md) & [`docs/CONTRACTS_v6.0.md`](docs/CONTRACTS_v6.0.md) (`omega-agent contract|autonomy-check|plan-validate|fix-repo|world-inspect|memory-consolidate|top|collab-serve` and Python `AgentRuntimeV6`)
 
 
 ## 🔗 在线体验
@@ -108,7 +109,7 @@ The latest release is `v6.0.0` (Bounded Autonomous Agent workspace — `omega-co
 
 ## Project roadmap
 
-The repository's multi-phase engineering work is catalogued in [`projects/README.md`](projects/README.md), including the completed [`v2.2.0 → v3.0.0` Omega Agent Runtime roadmap](projects/v3.0-agent-runtime/ROADMAP.md).
+The repository's multi-phase engineering work is catalogued in [`projects/README.md`](projects/README.md), with the `v6.0.0` Bounded Autonomous Agent roadmap in [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md) and frozen contracts in [`docs/CONTRACTS_v6.0.md`](docs/CONTRACTS_v6.0.md).
 
 ## Core concepts
 
@@ -146,31 +147,39 @@ L2 is an independent channel and **enabled by default**; L1 self-modification re
 
 ## Installation
 
-### Use the Rust library
+### Use the Rust libraries (`v6.0.0` workspace)
 
-For the published Rust library, use:
+For the published root facade crate (or individual workspace layers):
 
 ```bash
 cargo add omega-cognitive-kernel
+# Or depend on a specific v6.0 workspace crate:
+# cargo add omega-cognitive-core   # no_std + alloc contracts, crypto, anti-drift core (lib: omega_core)
+# cargo add omega-cognitive-agent  # Bounded Autonomous Agent engine (lib: omega_agent)
+# cargo add omega-cognitive-cli    # v6.0 agent CLI library & omega-agent binary (lib: omega_cli)
 ```
 
-This resolves the latest registry release, which may not expose the current checkout's API. To use the source in this repository, add a path dependency while developing locally:
+To use an unreleased local checkout while developing, add a path dependency:
 
 ```toml
 [dependencies]
 omega-cognitive-kernel = { path = "/path/to/omega-cognitive-kernel" }
 ```
 
-### Install the CLI from a checkout
+### Install the CLIs from a checkout
 
 Run from the repository root:
 
 ```bash
+# Root gatekeeper / runtime CLI (omega-kernel & omega-audit-panel)
 cargo install --path . --locked
+# Standalone v6.0 Bounded Autonomous Agent CLI (omega-agent)
+cargo install --path crates/omega-cli --locked
+# Optional desktop operator dashboard (requires Rust 1.95+)
 cargo install --path . --locked --features gui --bin omega-dashboard
 ```
 
-For a reproducible remote source installation, use `--git <repository-url> --rev <verified-full-commit>` rather than an unpublished tag. Check the [Releases](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/releases) page for published binaries and the [crates.io package](https://crates.io/crates/omega-cognitive-kernel) for the latest published library version.
+For a reproducible remote source installation, use `--git <repository-url> --rev <verified-full-commit>` rather than an unpublished tag. Check the [Releases](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/releases) page for published binaries and the [crates.io package](https://crates.io/crates/omega-cognitive-kernel) (`v6.0.0`) for the latest published release.
 
 ### Python bindings
 
@@ -180,7 +189,7 @@ python -m pip install omega-cognitive-kernel
 
 The Python bindings support CPython 3.10–3.15; each version is included in the CI and release wheel matrices. The package minimum remains Python 3.10.
 
-The local binding module exposes `Kernel`, `ClosedLoopSession`, `AdaptiveSession`, `AuditLog`, and `CheckpointStore` through PyO3. See [`bindings/python/PYTHON_README.md`](bindings/python/PYTHON_README.md) for development and testing instructions.
+The binding module (`omega_cognitive_kernel_python`) exposes `AgentRuntimeV6`, `v6_contract_manifest()`, `AdaptiveGuard`, `ScopedAdaptiveGuard`, `AttributionTracker`, `RuntimeController`, `DualBrainController`, `Kernel`, `ClosedLoopSession`, `AdaptiveSession`, `AuditLog`, and `CheckpointStore` through PyO3 with PEP 561 `.pyi` stubs. See [`bindings/python/PYTHON_README.md`](bindings/python/PYTHON_README.md) for development and testing instructions.
 
 ### Choosing a closed-loop preset
 
@@ -288,4 +297,8 @@ Useful product-facing methods include:
 | `observe_l2_consequence` | Feed reward/error/risk feedback to L2 |
 | `set_strategy_weight` | Apply an operator strategy-weight nudge |
 
-For custom world integration, implement the public `Observer`, `DecisionMaker`, and `Executor` traits and construct the kernel with `Kernel::with_adapter
+For custom world integration, implement the public `Observer`, `DecisionMaker`, and `Executor` traits and construct the kernel with `Kernel::with_adapters` or `Kernel::with_adapters_and_path`. See [`docs/INTEGRATING.md`](docs/INTEGRATING.md) for adapter examples and feature flags, and [`docs/README.md`](docs/README.md) for the full documentation index.
+
+## License
+
+Dual-licensed under `MIT OR Apache-2.0` (`LICENSE-MIT`, `LICENSE-APACHE`). See [`NOTICE`](./NOTICE) for trademark and brand boundaries.

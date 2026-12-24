@@ -2,15 +2,15 @@
 
 Practical guide for embedding the kernel in another process or service.
 
-Target source version: **v1.8.1**. See [crates.io](https://crates.io/crates/omega-cognitive-kernel) for the latest published release.
+Target source version: **v6.0.0**. See [crates.io](https://crates.io/crates/omega-cognitive-kernel) (plus workspace crates `omega-cognitive-core`, `omega-cognitive-agent`, and `omega-cognitive-cli`) for the latest published release.
 
-**Recommended first run:** [examples/README.md](../examples/README.md) → `cargo run --example drop_inbox_loop` then open the dashboard.
+**Recommended first run:** [examples/README.md](../examples/README.md) → `cargo run --example drop_inbox_loop` (or `omega-agent contract` / `omega-kernel demo`).
 
 ---
 
 ## 1. Add the dependency
 
-For the published package, use `cargo add omega-cognitive-kernel`. Its registry version may not match this source tree or expose its newest APIs. To integrate this checkout, use a path dependency:
+For the published package, use `cargo add omega-cognitive-kernel` (or `omega-cognitive-core` / `omega-cognitive-agent` when depending on a single workspace layer). To integrate this checkout directly, use a path dependency:
 
 ```toml
 # Cargo.toml

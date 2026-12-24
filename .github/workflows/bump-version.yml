@@ -117,7 +117,15 @@ jobs:
               ],
           )
 
-          for path in ["README.md", "bindings/python/PYTHON_README.md", "docs/PRODUCT.md"]:
+          for path in [
+              "README.md",
+              "ARCHITECTURE.md",
+              "bindings/python/PYTHON_README.md",
+              "docs/PRODUCT.md",
+              "docs/INTEGRATING.md",
+              "docs/CRATES_IO.md",
+              "docs/PORTABILITY.md",
+          ]:
               text = read(path)
               updated = text.replace(f"v{old_ver}", f"v{new_ver}").replace(old_ver, new_ver)
               write(path, updated)
@@ -152,5 +160,9 @@ jobs:
             bindings/python/Cargo.toml
             bindings/python/Cargo.lock
             README.md
+            ARCHITECTURE.md
             bindings/python/PYTHON_README.md
             docs/PRODUCT.md
+            docs/INTEGRATING.md
+            docs/CRATES_IO.md
+            docs/PORTABILITY.md
