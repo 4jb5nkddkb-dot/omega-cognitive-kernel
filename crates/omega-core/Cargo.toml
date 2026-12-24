@@ -1,6 +1,6 @@
 [package]
-name = "omega-core"
-version = "5.0.5"
+name = "omega-cognitive-core"
+version = "6.0.0"
 edition = "2021"
 rust-version = "1.89"
 description = "Portable no_std + alloc safety, contract, crypto, and anti-drift core for Omega Cognitive Kernel"
@@ -9,6 +9,10 @@ authors = ["Omega Core Contributors"]
 repository = "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel"
 keywords = ["cognitive", "agent", "no-std", "safety", "kernel"]
 categories = ["algorithms", "no-std"]
+
+[lib]
+name = "omega_core"
+path = "src/lib.rs"
 
 [features]
 default = []

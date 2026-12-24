@@ -1,6 +1,6 @@
 [package]
-name = "omega-cli"
-version = "5.0.5"
+name = "omega-cognitive-cli"
+version = "6.0.0"
 edition = "2021"
 rust-version = "1.89"
 description = "v6.0 Bounded Autonomous Agent CLI (contract inspection, autonomy gate checks, PlanGraph validation)"
@@ -10,6 +10,10 @@ repository = "https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel"
 keywords = ["cli", "agent", "autonomy", "planner"]
 categories = ["command-line-utilities"]
 
+[lib]
+name = "omega_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "omega-agent"
 path = "src/main.rs"
@@ -18,6 +22,6 @@ doc = false
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
-omega-agent = { version = "5.0.5", path = "../omega-agent" }
-omega-core = { version = "5.0.5", path = "../omega-core", features = ["std"] }
+omega-agent = { package = "omega-cognitive-agent", version = "6.0.0", path = "../omega-agent" }
+omega-core = { package = "omega-cognitive-core", version = "6.0.0", path = "../omega-core", features = ["std"] }
 serde_json = "1"
