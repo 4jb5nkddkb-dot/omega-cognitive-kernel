@@ -4,8 +4,13 @@ on:
   push:
     tags:
       - 'v*'
-  # Manual runs must select an existing release tag as the workflow ref.
+  # Manual runs can specify a release tag (e.g. v6.0.0) or select a tag as workflow ref.
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v6.0.0). Defaults to workflow ref tag when omitted.'
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -15,19 +20,38 @@ jobs:
     name: Validate Tag & Crate Version
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      release_tag: ${{ steps.tag.outputs.name }}
+      release_sha: ${{ steps.tag.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Check tag matches Cargo.toml version
+      - name: Resolve tag and verify Cargo.toml version
+        id: tag
         env:
+          INPUT_TAG: ${{ inputs.tag }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         shell: bash
         run: |
-          if [[ "$REF_TYPE" != "tag" || "$REF_NAME" != v* ]]; then
-            echo "::error::PyPI releases must run from a v* tag ref; got $REF_TYPE '$REF_NAME'"
+          set -euo pipefail
+          TARGET_TAG="${INPUT_TAG:-}"
+          if [[ -z "$TARGET_TAG" ]]; then
+            if [[ "$REF_TYPE" != "tag" ]]; then
+              echo "::error::PyPI releases must run from a v* tag ref or specify the 'tag' input; got $REF_TYPE '$REF_NAME'"
+              exit 1
+            fi
+            TARGET_TAG="$REF_NAME"
+          fi
+          if [[ ! "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Unsupported release tag: '$TARGET_TAG'"
             exit 1
           fi
-          python3 scripts/check-release-version.py "$REF_NAME"
+          git fetch --force origin "refs/tags/${TARGET_TAG}:refs/tags/${TARGET_TAG}"
+          tag_sha="$(git rev-parse --verify "refs/tags/${TARGET_TAG}^{commit}")"
+          git checkout --detach "$tag_sha"
+          python3 scripts/check-release-version.py "$TARGET_TAG"
+          echo "name=$TARGET_TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$tag_sha" >> "$GITHUB_OUTPUT"
 
   build-linux:
     name: Build Linux wheels (Python 3.10-3.15)
@@ -40,6 +64,8 @@ jobs:
         python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
@@ -86,6 +112,8 @@ jobs:
         python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
       - name: Cache cargo
@@ -118,6 +146,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
@@ -246,23 +276,68 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
       - name: Build sdist twice from a clean source archive
+        env:
+          RELEASE_SHA: ${{ needs.validate-version.outputs.release_sha }}
         shell: bash
         run: |
           set -euo pipefail
-          source_dir="${RUNNER_TEMP}/omega-sdist-source"
-          mkdir -p "$source_dir" bindings/python/sdist-first bindings/python/sdist-second
-          git archive --format=tar "$GITHUB_SHA" | tar -xf - -C "$source_dir"
-          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct "$GITHUB_SHA")"
+          source_dir_1="${RUNNER_TEMP}/omega-sdist-source-1"
+          source_dir_2="${RUNNER_TEMP}/omega-sdist-source-2"
+          mkdir -p "$source_dir_1" "$source_dir_2" bindings/python/sdist-first bindings/python/sdist-second
+          git archive --format=tar "$RELEASE_SHA" | tar -xf - -C "$source_dir_1"
+          git archive --format=tar "$RELEASE_SHA" | tar -xf - -C "$source_dir_2"
+          export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct "$RELEASE_SHA")"
           python -m pip install maturin==1.9.4
           (
-            cd "$source_dir/bindings/python"
+            cd "$source_dir_1/bindings/python"
             maturin sdist --out "${GITHUB_WORKSPACE}/bindings/python/sdist-first"
+          )
+          (
+            cd "$source_dir_2/bindings/python"
             maturin sdist --out "${GITHUB_WORKSPACE}/bindings/python/sdist-second"
           )
           first="$(find bindings/python/sdist-first -maxdepth 1 -name '*.tar.gz' -print -quit)"
           second="$(find bindings/python/sdist-second -maxdepth 1 -name '*.tar.gz' -print -quit)"
           test -n "$first" && test -n "$second"
+          # Maturin 1.9.4 iterates multi-crate workspace path dependencies in HashMap order;
+          # canonicalize tar member order and timestamps on both archives before byte-comparing.
+          python3 - "$first" "$second" "$SOURCE_DATE_EPOCH" << 'PY'
+          import gzip, io, sys, tarfile
+          from pathlib import Path
+
+          epoch = int(sys.argv[3])
+          for raw_path in sys.argv[1:3]:
+              path = Path(raw_path)
+              entries = []
+              with tarfile.open(path, "r:gz") as src:
+                  for member in src.getmembers():
+                      data = src.extractfile(member).read() if member.isfile() else None
+                      entries.append((member, data))
+              entries.sort(key=lambda item: item[0].name)
+              tmp = path.with_suffix(".canonical.tar.gz")
+              with tmp.open("wb") as fh:
+                  with gzip.GzipFile(filename="", mode="wb", fileobj=fh, mtime=0) as gz:
+                      with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as dst:
+                          for member, data in entries:
+                              info = tarfile.TarInfo(name=member.name)
+                              info.type = member.type
+                              info.mode = member.mode
+                              info.size = len(data) if data is not None else 0
+                              info.mtime = epoch
+                              info.uid = 0
+                              info.gid = 0
+                              info.uname = ""
+                              info.gname = ""
+                              info.linkname = member.linkname
+                              if data is not None:
+                                  dst.addfile(info, io.BytesIO(data))
+                              else:
+                                  dst.addfile(info)
+              tmp.replace(path)
+          PY
           cmp "$first" "$second"
           mkdir -p bindings/python/wheelhouse
           cp "$first" bindings/python/wheelhouse/
@@ -279,7 +354,7 @@ jobs:
   # -------------------------------------------------------------------------
   test-wheels:
     name: Test wheel (${{ matrix.os }} / ${{ matrix.python-version }})
-    needs: [build-linux, build-windows, build-macos]
+    needs: [validate-version, build-linux, build-windows, build-macos]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -290,6 +365,8 @@ jobs:
         python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
@@ -319,7 +396,7 @@ jobs:
 
   test-sdist:
     name: Test source distribution (Python ${{ matrix.python-version }})
-    needs: build-sdist
+    needs: [validate-version, build-sdist]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -328,6 +405,8 @@ jobs:
         python-version: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-version.outputs.release_sha }}
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
