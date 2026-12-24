@@ -53,5 +53,5 @@ cargo run --example drop_inbox_loop
 
 - [docs/PRODUCT.md](../PRODUCT.md)
 - [docs/INTEGRATING.md](../INTEGRATING.md)
-- [docs/archive/API_FREEZE_0.4.md](../archive/API_FREEZE_0.4.md)
+- docs/archive/API_FREEZE_0.4.md
 - [CHANGELOG.md](../../CHANGELOG.md)

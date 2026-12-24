@@ -15,11 +15,10 @@ SPEC.loader.exec_module(MOD)
 class CiChangeFilterTests(unittest.TestCase):
     def test_docs_and_static_demo_only_skip_heavy_ci(self):
         self.assertFalse(MOD.requires_code_ci(["README.md"]))
-        self.assertFalse(MOD.requires_code_ci(["docs/CLOUDFLARE.md", "CHANGELOG.md"]))
+        self.assertFalse(MOD.requires_code_ci(["docs/ROADMAP_v6.0.md", "CHANGELOG.md"]))
         self.assertFalse(
-            MOD.requires_code_ci(["examples/observability/index.html", "site/index.html"])
+            MOD.requires_code_ci(["examples/observability/index.html", "examples/observability/README.md"])
         )
-        self.assertFalse(MOD.requires_code_ci(["reports/weekly-2026-W51.md", "projects/README.md"]))
 
     def test_code_cargo_workflow_or_script_changes_trigger_ci(self):
         self.assertTrue(MOD.requires_code_ci(["src/lib.rs"]))

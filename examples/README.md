@@ -20,15 +20,12 @@ In the dashboard, choose **Settings → Open state** and select `.omega/drop-inb
 |---------|---------------|
 | `drop_inbox_loop` | End-to-end closed loop with `DirSnapshotObserver` + `LoggingExecutor`; saves and resumes state (primary demo) |
 | `event_hook_poll` | In-process event hook + file-tail polling of the audit log |
-| `audit_http_shim` | Minimal HTTP `/status` endpoint |
 | `config_and_dir` | `omega.toml` + directory observer |
 | `custom_adapters` | Implementing your own `Observer` / `Executor` |
 | `tool_gate` / `tool_gate_http` | Sandboxed tool execution with allow-list |
-| `inbox_vertical` | Longer vertical scenario |
 | `async_observer_demo` | **Async** file/dir/HTTP observers using tokio (requires `--features async`) |
 | `async_executor_demo` | **Async** executors & logging using tokio (requires `--features async`) |
 | `l1_probe` | L1 shadow, controlled write-mutex arbitration, and one-step rollback-window probe (`cargo run --release --example l1_probe`); exits nonzero if a check fails |
-| `audit_panel` | Minimal audit panel integration example |
 | `wasm_runtime_smoke` | WASM runtime smoke check (`wasm32-wasip1` / `wasm32-unknown-unknown`) |
 
 All examples respect the safety default `self_modify_enabled = false`.

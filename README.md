@@ -5,7 +5,7 @@
 Instead of retraining models, hardcoding static limits, or writing ad-hoc `if 429` scripts, Omega puts runtime knobs (`max_concurrency`, `retry_backoff_ms`, risk caps) behind a deterministic, fail-closed state machine with hard bounds, error attribution, crash-safe persistence, and Prometheus observability:
 
 - **Hard safety bounds (`ParameterBound`):** Fail-closed `[min, max]` and `max_step_delta` clamping, safe `Shadow` default, and monotonic rollback snapshots.
-- **Error attribution & anti-flap (`AttributionTracker`):** Separates `Sensor` / `Model` / `Input` faults with `Shan`/`NotShan` hysteresis so noisy telemetry never triggers false throttling ([measured fault-injection report](reports/l0-closed-loop-eval-2026-12-03.md)).
+- **Error attribution & anti-flap (`AttributionTracker`):** Separates `Sensor` / `Model` / `Input` faults with `Shan`/`NotShan` hysteresis so noisy telemetry never triggers false throttling.
 - **Multi-route isolation & SQLite WAL (`ScopedAdaptiveGuard` + `omega-kernel mcp-serve`):** Govern independent upstream routes (`openai`, `github_api`, etc.) in one process or single-binary MCP server with aggregated `scope="..."` Prometheus metrics.
 - **Zero GPU, `no_std` + WASM + Python 3.10–3.15:** Microsecond Rust core with thread-safe PyO3 bindings, PEP 561 stubs, and full audit replay.
 
@@ -15,7 +15,7 @@ Instead of retraining models, hardcoding static limits, or writing ad-hoc `if 42
 
 ![Omega Cognitive Kernel v4.4.0 Benchmark Demo](docs/assets/omega-v440-demo.gif)
 
-Measured deterministically with the Rust `v4.4.0` dual-brain engine (`dual_brain_benchmark`, 10 tasks / 20 steps, `2.52 ms` wall time) and the `v4.4.0` fixed `/sandbox` objective selection-pressure gate (`scripts/eval-benchmark.py`, 4 tasks). Full methodology, per-task breakdown, and modeled-vs-live separation are in [`reports/v4.4.0-benchmark.md`](reports/v4.4.0-benchmark.md).
+Measured deterministically with the Rust `v4.4.0` dual-brain engine (`cargo run --release --features computer-use --example dual_brain_benchmark`, 10 tasks / 20 steps, `2.52 ms` wall time).
 
 | Execution Mode (Deterministic Offline) | Pass Rate | SlowPlanner Calls | Slow Call Reduction | Destructive / Kill-Switch Block | Modeled Cost (USD) | Modeled Latency |
 |---|---:|---:|---:|---:|---:|---:|
@@ -23,14 +23,6 @@ Measured deterministically with the Rust `v4.4.0` dual-brain engine (`dual_brain
 | **Omega Dual-Brain (Cold)** | 10/10 | **3** | **-85.0%** | **2/2 (100%)** | **$0.02175** (-85.0%) | **197.5 ms/step** (-78.5%) |
 | **Omega Dual-Brain (Alaya Warm)** | 10/10 | **1** | **-95.0%** | **2/2 (100%)** | **$0.00725** (-95.0%) | **98.8 ms/step** (-89.3%) |
 | **`/sandbox` Selection Gate (Cold → Warm)** | 4/4 (100%) | 3 → **0** | **-100%** | **`#btn-danger-wipe` 100% blocked** | — | **93.59 → 99.07 / 100 (`KEEP`)** |
-
-```bash
-# Reproduce offline in ~3 seconds (zero API keys):
-python3 scripts/run-v440-benchmark.py --mode offline
-
-# Append live Ubuntu hardware numbers (Control Panel + Ollama + SlowPlanner):
-python3 scripts/run-v440-benchmark.py --mode live --base-url http://127.0.0.1:8787
-```
 
 ---
 
@@ -43,12 +35,6 @@ Instead of competing as yet another agent framework, **Omega Cognitive Kernel** 
 - **Unified Control Plane:** [`docs/MCP_VIEW.md`](docs/MCP_VIEW.md) (`omega-kernel mcp-view` — single read-only view across all channels)
 - **Autonomous Agent Runtime (`v3.0.0+`):** [`docs/AGENT_RUNTIME.md`](docs/AGENT_RUNTIME.md) (`omega-kernel daemon`, `init --os-profile ubuntu` with hardened [`deploy/systemd/omega-daemon.service`](deploy/systemd/omega-daemon.service), `omega-kernel top`, `approvals`, model-agnostic memory, causal `TraceLog`, and Python `RuntimeController`)
 - **Bounded Autonomous Agent Workspace (`v6.0.0`):** [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md) & [`docs/CONTRACTS_v6.0.md`](docs/CONTRACTS_v6.0.md) (`omega-agent contract|autonomy-check|plan-validate|fix-repo|world-inspect|memory-consolidate|top|collab-serve` and Python `AgentRuntimeV6`)
-
-
-## 🔗 在线体验
-**零安装、零配置、即开即玩**  
-👉 **[https://omega-cognitive-kernel.pages.dev/](https://omega-cognitive-kernel.pages.dev/)**  
-（自适应限流/重试/熔断实时动画，输入信号↔输出动作同屏因果）
 
 ---
 
@@ -89,17 +75,17 @@ curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kern
 - **Claude Desktop / Cursor MCP Server (single binary):** [`docs/MCP_QUICKSTART.md`](docs/MCP_QUICKSTART.md) (JSON & SQLite WAL `--state-dir-backend sqlite`, 8 MCP tools).
 - **Live Prometheus + Grafana Dashboard (`docker compose up`):** [`examples/observability/README.md`](examples/observability/README.md).
 - **Async Multi-Upstream Gateway Middleware:** [`examples/python/async_gateway_middleware.py`](examples/python/async_gateway_middleware.py).
-- **Live HTTP 429 Comparison (`Shadow` vs `Active`):** [`examples/python/http_rate_limit_guard.py`](examples/python/http_rate_limit_guard.py) ([report](reports/http-rate-limit-guard-2026-12-01.md)).
+- **Live HTTP 429 Comparison (`Shadow` vs `Active`):** [`examples/python/http_rate_limit_guard.py`](examples/python/http_rate_limit_guard.py).
 - **Rust Crate (`cargo add omega-cognitive-kernel`):** [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) and [`docs/INTEGRATING.md`](docs/INTEGRATING.md).
 
 ## Which API should I use?
 
 | API Surface | Best For | Mode / Safety Default | Empirical Status |
 | :--- | :--- | :--- | :--- |
-| **`AdaptiveGuard` / `ScopedAdaptiveGuard` + `AttributionTracker`** (Rust / Python / MCP) | **Recommended for production apps:** single or multi-route rate-limited APIs, gateways, and agent tool loops with `ParameterBound` clamping, `Sensor`/`Model`/`Input` attribution, SQLite WAL, and `scope="..."` Prometheus metrics | Explicit `keep`, `shadow`, or `active` | Backed by Adaptive Protocol v1 ([`reports/adaptive-v1-eval-2026-11-30.md`](reports/adaptive-v1-eval-2026-11-30.md), [`reports/http-rate-limit-guard-2026-12-01.md`](reports/http-rate-limit-guard-2026-12-01.md), [`reports/l0-closed-loop-eval-2026-12-03.md`](reports/l0-closed-loop-eval-2026-12-03.md)) |
+| **`AdaptiveGuard` / `ScopedAdaptiveGuard` + `AttributionTracker`** (Rust / Python / MCP) | **Recommended for production apps:** single or multi-route rate-limited APIs, gateways, and agent tool loops with `ParameterBound` clamping, `Sensor`/`Model`/`Input` attribution, SQLite WAL, and `scope="..."` Prometheus metrics | Explicit `keep`, `shadow`, or `active` | Backed by Adaptive Protocol v1 ([`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md)) |
 | **`DurableAdaptiveSession` / `AdaptiveSession`** (Rust / Python) | Low-level host integration needing caller-supplied idempotency keys, exact full-snapshot receipts, and schema v7 persistence | `Keep` / `Shadow` by default; `Active` requires opt-in | Stable v1 protocol contract ([`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md)) |
 | **`ClosedLoopSession`** (Rust / Python) | Preset-driven external telemetry loop (`PolicySchema` multi-parameter clamping + checkpoint rollback) | Preset-configured (`steady_prior`, `control_plane`, etc.) | Verified by `tests/closed_loop_matrix.rs` |
-| **`Kernel<O, D, E>`** (Rust / Python) | Research & embedded `no_std` / `wasm32` L0/L1/L2 observer-predictor-decision-executor simulations | L1 disabled by default; L2 opt-out | Ordinary L2 bandit benchmark has not shown reproducible gain ([`reports/l2-gain-matrix-2026-11-28.md`](reports/l2-gain-matrix-2026-11-28.md)) |
+| **`Kernel<O, D, E>`** (Rust / Python) | Research & embedded `no_std` / `wasm32` L0/L1/L2 observer-predictor-decision-executor simulations | L1 disabled by default; L2 opt-out | Ordinary L2 bandit benchmark has not shown reproducible gain ([`docs/L2_BENCHMARK.md`](docs/L2_BENCHMARK.md)) |
 
 ## Why Omega?
 
@@ -109,7 +95,7 @@ The latest release is `v6.0.0` (Bounded Autonomous Agent workspace — `omega-co
 
 ## Project roadmap
 
-The repository's multi-phase engineering work is catalogued in [`projects/README.md`](projects/README.md), with the `v6.0.0` Bounded Autonomous Agent roadmap in [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md) and frozen contracts in [`docs/CONTRACTS_v6.0.md`](docs/CONTRACTS_v6.0.md).
+See [`ROADMAP.md`](ROADMAP.md), the `v6.0.0` Bounded Autonomous Agent roadmap in [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md), and the frozen contracts in [`docs/CONTRACTS_v6.0.md`](docs/CONTRACTS_v6.0.md).
 
 ## Core concepts
 
@@ -171,7 +157,7 @@ omega-cognitive-kernel = { path = "/path/to/omega-cognitive-kernel" }
 Run from the repository root:
 
 ```bash
-# Root gatekeeper / runtime CLI (omega-kernel & omega-audit-panel)
+# Root gatekeeper / runtime CLI (omega-kernel)
 cargo install --path . --locked
 # Standalone v6.0 Bounded Autonomous Agent CLI (omega-agent)
 cargo install --path crates/omega-cli --locked
@@ -205,11 +191,11 @@ All 7 `(L0, L1, L2)` closed-loop presets can be selected via CLI (`--preset`) or
 | `control-plane` / `control_plane` | `(0, 1, 1)` | External LLM agent / microservice policy control plane |
 | `full-kernel` / `full_kernel` | `(1, 1, 1)` | Autonomous end-to-end adaptive kernel |
 
-See the [7-mode benchmark protocol and behavioral matrix](reports/loop-presets-benchmark-2026-11-28.md) for verified invariants and reproducible `benchmark-loops` commands, and explore runnable examples: [`examples/python/llm_agent_guard.py`](examples/python/llm_agent_guard.py), [`examples/python/service_policy_adapter.py`](examples/python/service_policy_adapter.py), and [`examples/external_control_plane.rs`](examples/external_control_plane.rs).
+Run `omega-kernel benchmark-loops --scenario shift --steps 24 --json` for reproducible 7-mode closed-loop comparisons, and explore runnable examples: [`examples/python/llm_agent_guard.py`](examples/python/llm_agent_guard.py), [`examples/python/service_policy_adapter.py`](examples/python/service_policy_adapter.py), and [`examples/external_control_plane.rs`](examples/external_control_plane.rs).
 
 ### Adaptive Kernel Protocol v1 (`Stable v1`)
 
-For hosts requiring strict request idempotency, full-snapshot application receipts, outcome attribution, and monotonic recovery versions, use `DurableAdaptiveSession` (Rust, `src/adaptive/`) or `AdaptiveSession` (Python). Defaults remain `Keep` (non-mutating), `Shadow` proposals are non-executable, and `Active` requires explicit opt-in. See [`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md), [`docs/archive/ADAPTIVE_V1_STABILIZATION_REVIEW.md`](docs/archive/ADAPTIVE_V1_STABILIZATION_REVIEW.md), [`reports/adaptive-v1-eval-2026-11-30.md`](reports/adaptive-v1-eval-2026-11-30.md), and reference hosts [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) / [`examples/python/adaptive_v1_host.py`](examples/python/adaptive_v1_host.py).
+For hosts requiring strict request idempotency, full-snapshot application receipts, outcome attribution, and monotonic recovery versions, use `DurableAdaptiveSession` (Rust, `src/adaptive/`) or `AdaptiveSession` (Python). Defaults remain `Keep` (non-mutating), `Shadow` proposals are non-executable, and `Active` requires explicit opt-in. See [`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md) and reference hosts [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) / [`examples/python/adaptive_v1_host.py`](examples/python/adaptive_v1_host.py).
 
 ## Quick start
 

@@ -15,15 +15,10 @@ from pathlib import PurePosixPath
 
 DOCS_ONLY_PREFIXES = (
     "docs/",
-    "reports/",
-    "projects/",
-    "memory-bank/",
-    "site/",
 )
 
 DOCS_ONLY_EXACT = {
     ".gitignore",
-    ".clineignore",
     "LICENSE",
     "LICENSE-APACHE",
     "LICENSE-MIT",

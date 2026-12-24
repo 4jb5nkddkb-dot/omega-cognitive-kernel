@@ -33,7 +33,7 @@ with ok.AdaptiveGuard.active({"max_concurrency": 4.0, "retry_backoff_ms": 40.0})
     recovery = guard.recommend_recovery()  # monotonic rollback advice to baseline
 ```
 
-For an end-to-end live local HTTP `429` comparison (`Shadow` vs `Active`), see [examples/python/http_rate_limit_guard.py](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/examples/python/http_rate_limit_guard.py) and its measured report [reports/http-rate-limit-guard-2026-12-01.md](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/reports/http-rate-limit-guard-2026-12-01.md).
+For an end-to-end live local HTTP `429` comparison (`Shadow` vs `Active`), see [examples/python/http_rate_limit_guard.py](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/examples/python/http_rate_limit_guard.py).
 
 | Class / Function | When to use |
 | :--- | :--- |

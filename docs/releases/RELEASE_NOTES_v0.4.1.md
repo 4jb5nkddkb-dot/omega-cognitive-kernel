@@ -18,7 +18,7 @@ KEEP_INBOX=1 cargo run --example inbox_vertical
 - Scripted text/event stream into an in-memory inbox
 - Custom `Observer` (queue depth / pressure) + `Executor` (policy gate, log-only)
 - Shows optional `RuleEffect` under load and prints **audit** + **actions.log**
-- Guide: [docs/archive/INBOX_VERTICAL.md](../archive/INBOX_VERTICAL.md)
+- Guide: docs/archive/INBOX_VERTICAL.md
 
 ### README
 
@@ -39,7 +39,7 @@ Still **git-tag preferred** (crates.io optional, not required).
 
 ## Compatibility
 
-- Same freeze list as [docs/archive/API_FREEZE_0.4.md](../archive/API_FREEZE_0.4.md)
+- Same freeze list as docs/archive/API_FREEZE_0.4.md
 - Examples are illustrative and may change without a major bump
 
 See [CHANGELOG.md](../../CHANGELOG.md).

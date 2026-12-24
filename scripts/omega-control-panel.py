@@ -383,81 +383,6 @@ def _build_run_meta(payload: dict, env: dict[str, str]) -> dict:
     }
 
 
-def _load_eval_module():
-    script_path = REPO_ROOT / "scripts" / "eval-benchmark.py"
-    spec = importlib.util.spec_from_file_location("omega_eval_benchmark", script_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"unable to load eval benchmark script at {script_path}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _run_eval_suite_background(payload: dict, base_url: str) -> None:
-    try:
-        eval_mod = _load_eval_module()
-        suite = eval_mod.build_default_sandbox_suite(base_url)
-        label = str(payload.get("label") or "").strip() or dt.datetime.now(dt.timezone.utc).strftime("eval-%H%M%S")
-        STATE.append_log(f"[eval] Starting fixed sandbox exam suite ({len(suite)} tasks, label={label})...")
-        task_results = eval_mod.run_suite_with_panel_builder(
-            suite,
-            build_launch_spec,
-            payload,
-            repo_root=REPO_ROOT,
-            log_cb=STATE.append_log,
-        )
-        report = eval_mod.summarize_suite_results(task_results, label=label)
-        saved = eval_mod.record_eval_run(EVAL_HISTORY_FILE, report)
-        sel = saved.get("selection") or {}
-        STATE.append_log(
-            f"[eval] Completed: score={saved.get('avg_score')}/100, "
-            f"pass={saved.get('passed_tasks')}/{saved.get('total_tasks')}, "
-            f"verdict={sel.get('verdict')} ({sel.get('reason')})"
-        )
-    except Exception as exc:  # noqa: BLE001
-        STATE.append_log(f"[eval] Benchmark error: {exc}")
-    finally:
-        with STATE.lock:
-            STATE.eval_running = False
-
-
-def _load_reflect_module():
-    script_path = REPO_ROOT / "scripts" / "reflect-lessons.py"
-    spec = importlib.util.spec_from_file_location("omega_reflect_lessons", script_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"unable to load reflection script at {script_path}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _run_post_reflection(
-    run_meta: dict | None,
-    *,
-    exit_code: int | None = 0,
-    force: bool = False,
-) -> dict:
-    meta = run_meta or {}
-    with STATE.lock:
-        logs = list(STATE.logs)
-    stop_outcome = _detect_stop_outcome(logs, False, KILL_SWITCH_FILE.exists(), exit_code)
-    outcome_label = (stop_outcome or {}).get("kind") or ("completed" if exit_code == 0 else "error")
-    reflect_mod = _load_reflect_module()
-    return reflect_mod.reflect_and_stage(
-        AUDIT_LOG,
-        LESSONS_STAGING_FILE,
-        LESSONS_FILE,
-        domain=str(meta.get("domain") or "global"),
-        goal=str(meta.get("goal") or ""),
-        outcome=str(outcome_label),
-        exit_code=exit_code,
-        stop_outcome=stop_outcome,
-        force=force,
-        llm_candidates=list(meta.get("reflect_candidates") or []),
-        allow_heuristic_fallback=True,
-    )
-
-
 def _stream_process(proc: subprocess.Popen[str], run_meta: dict | None = None) -> None:
     try:
         assert proc.stdout is not None
@@ -467,43 +392,6 @@ def _stream_process(proc: subprocess.Popen[str], run_meta: dict | None = None) -
         with STATE.lock:
             STATE.last_exit_code = code
         STATE.append_log(f"[panel] process exited with code {code}")
-        if run_meta:
-            try:
-                reflect_mod = _load_reflect_module()
-                l1_res = reflect_mod.evaluate_l1_lessons_after_run(
-                    AUDIT_LOG,
-                    LESSONS_FILE,
-                    L1_HEALTH_FILE,
-                    domain=str(run_meta.get("domain") or "global"),
-                    exit_code=code,
-                    stop_outcome=_detect_stop_outcome(STATE.snapshot()["logs"], code),
-                )
-                for ev in l1_res.get("promoted") or []:
-                    STATE.append_log(f"[panel] L1 Shadow -> Active promoted ({ev.get('domain')}): {ev.get('text')}")
-                for ev in l1_res.get("rolled_back") or []:
-                    STATE.append_log(f"[panel] L1 Auto-Rollback ({ev.get('domain')}): {ev.get('reason')} | {ev.get('text')}")
-                if l1_res.get("l2_blocked_promotions"):
-                    STATE.append_log(
-                        f"[panel] L2 write-mutex blocked {l1_res['l2_blocked_promotions']} L1 shadow promotion(s)."
-                    )
-            except Exception as l1_exc:  # noqa: BLE001
-                STATE.append_log(f"[panel] L1 lesson evaluation warning: {l1_exc}")
-        if run_meta and run_meta.get("auto_reflect"):
-            try:
-                res = _run_post_reflection(run_meta, exit_code=code, force=False)
-                if res.get("staged"):
-                    entry = res.get("entry") or {}
-                    cnt = len(entry.get("lessons") or [])
-                    STATE.append_log(
-                        f"[panel] Post-run reflection staged {cnt} lesson(s) for review "
-                        f"(domain={entry.get('domain')}, trigger={entry.get('trigger_reason')}, model={entry.get('model')})."
-                    )
-                else:
-                    STATE.append_log(
-                        f"[panel] Post-run reflection skipped ({res.get('reason', 'unknown')})."
-                    )
-            except Exception as ref_exc:  # noqa: BLE001
-                STATE.append_log(f"[panel] Post-run reflection warning: {ref_exc}")
     except Exception as exc:  # noqa: BLE001
         STATE.append_log(f"[panel] stream error: {exc}")
 
@@ -669,38 +557,14 @@ def _collect_state() -> dict:
         "has_replay": REPORT_FILE.exists(),
         "records": records,
         "macros": macros,
-        "lessons_approved": _load_reflect_module().parse_lessons_md(LESSONS_FILE),
-        "lessons_staging": _load_reflect_module().load_staging(LESSONS_STAGING_FILE),
-        "l1_health": _load_reflect_module().load_l1_health(L1_HEALTH_FILE),
-        "eval_running": STATE.eval_running,
-        "eval_history": _load_eval_module().load_eval_history(EVAL_HISTORY_FILE),
+        "lessons_approved": [],
+        "lessons_staging": [],
+        "l1_health": {},
+        "eval_running": False,
+        "eval_history": [],
         "screenshots": shots,
         "logs": logs,
     }
-
-
-
-def _load_dpo_exporter():
-    script_path = REPO_ROOT / "scripts" / "export-dpo-dataset.py"
-    spec = importlib.util.spec_from_file_location("omega_dpo_exporter", script_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"unable to load exporter script at {script_path}")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-def _export_dataset_jsonl(fmt: str) -> tuple[bytes, int]:
-    fmt_clean = (fmt or "dpo").strip().lower()
-    if fmt_clean not in ("dpo", "sft"):
-        raise ValueError("format must be 'dpo' or 'sft'")
-    if not AUDIT_LOG.exists():
-        raise FileNotFoundError("audit.jsonl not found yet")
-    exporter = _load_dpo_exporter()
-    records = exporter.load_audit_records(AUDIT_LOG)
-    rows = exporter.extract_dpo_pairs(records) if fmt_clean == "dpo" else exporter.extract_sft_examples(records)
-    payload = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows).encode("utf-8")
-    return payload, len(rows)
 
 
 UI_DIR = Path(__file__).resolve().parent / "control_panel_ui"
@@ -749,24 +613,10 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, _collect_health())
             return
         if path == "/api/export-dataset":
-            qs = parse_qs(parsed.query)
-            fmt = (qs.get("format", ["dpo"])[0] or "dpo").strip().lower()
-            try:
-                raw, count = _export_dataset_jsonl(fmt)
-            except ValueError as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                return
-            except FileNotFoundError as exc:
-                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
-                return
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
-            self.send_header("Content-Disposition", f'attachment; filename="omega-{fmt}.jsonl"')
-            self.send_header("X-Omega-Record-Count", str(count))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            self._send_json(
+                HTTPStatus.GONE,
+                {"error": "legacy DPO/SFT dataset exporter script has been removed"},
+            )
             return
         if path == "/api/lessons-file":
             if not LESSONS_FILE.exists():
@@ -917,136 +767,18 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, {"ok": True})
             return
 
-        if path == "/api/eval":
-            with STATE.lock:
-                busy = STATE.is_running() or STATE.eval_running
-                if not busy:
-                    STATE.eval_running = True
-            if busy:
-                self._send_json(HTTPStatus.CONFLICT, {"error": "another run or benchmark is already in progress"})
-                return
-            host = self.headers.get("Host") or f"127.0.0.1:{self.server.server_port}"
-            base_url = f"http://{host}"
-            threading.Thread(
-                target=_run_eval_suite_background,
-                args=(dict(payload), base_url),
-                daemon=True,
-            ).start()
-            self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "started": True})
-            return
-
-        if path == "/api/reflect":
-            if STATE.is_running():
-                self._send_json(HTTPStatus.CONFLICT, {"error": "cannot reflect while run is in progress"})
-                return
-            with STATE.lock:
-                meta = dict(STATE.last_run_meta or {})
-                exit_code = STATE.last_exit_code
-            if any(
-                k in payload
-                for k in (
-                    "ollama_model",
-                    "slow_model",
-                    "backup_slow_model",
-                    "reflect_source",
-                    "enable_local",
-                    "enable_remote_1",
-                    "enable_remote_2",
-                )
-            ):
-                meta = _build_run_meta(payload, os.environ.copy())
-            if payload.get("domain"):
-                meta["domain"] = str(payload["domain"])
-            if payload.get("goal"):
-                meta["goal"] = str(payload["goal"])
-            try:
-                res = _run_post_reflection(meta, exit_code=exit_code, force=True)
-            except Exception as exc:  # noqa: BLE001
-                self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
-                return
-            if res.get("staged"):
-                entry = res.get("entry") or {}
-                STATE.append_log(
-                    f"[panel] Manual reflection staged {len(entry.get('lessons') or [])} lesson(s) for review."
-                )
-            self._send_json(HTTPStatus.OK, res)
-            return
-
-        if path == "/api/lessons/approve":
-            entry_id = str(payload.get("id") or "").strip()
-            if not entry_id:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "missing staging entry id"})
-                return
-            lesson_index = payload.get("lesson_index")
-            if lesson_index is not None:
-                try:
-                    lesson_index = int(lesson_index)
-                except (TypeError, ValueError):
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid lesson_index"})
-                    return
-            try:
-                res = _load_reflect_module().approve_staged_lesson(
-                    LESSONS_STAGING_FILE, LESSONS_FILE, entry_id, lesson_index=lesson_index
-                )
-            except (KeyError, ValueError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                return
-            STATE.append_log(f"[panel] Approved {res.get('approved', 0)} lesson(s) into lessons.md (L1 Shadow).")
-            self._send_json(HTTPStatus.OK, res)
-            return
-
-        if path == "/api/lessons/discard":
-            entry_id = str(payload.get("id") or "").strip()
-            if not entry_id:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "missing staging entry id"})
-                return
-            lesson_index = payload.get("lesson_index")
-            if lesson_index is not None:
-                try:
-                    lesson_index = int(lesson_index)
-                except (TypeError, ValueError):
-                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid lesson_index"})
-                    return
-            try:
-                res = _load_reflect_module().discard_staged_lesson(
-                    LESSONS_STAGING_FILE, entry_id, lesson_index=lesson_index
-                )
-            except (KeyError, ValueError) as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                return
-            STATE.append_log("[panel] Discarded staged lesson(s).")
-            self._send_json(HTTPStatus.OK, res)
-            return
-
-        if path == "/api/lessons/status":
-            try:
-                idx = int(payload.get("index"))
-            except (TypeError, ValueError):
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid lesson index"})
-                return
-            new_st = str(payload.get("status") or "").strip().lower()
-            try:
-                res = _load_reflect_module().set_lesson_status(LESSONS_FILE, idx, new_st)
-            except ValueError as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                return
-            STATE.append_log(f"[panel] Updated lesson #{idx} L1 status -> {new_st}.")
-            self._send_json(HTTPStatus.OK, res)
-            return
-
-        if path == "/api/lessons/delete":
-            try:
-                idx = int(payload.get("index"))
-            except (TypeError, ValueError):
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid lesson index"})
-                return
-            try:
-                res = _load_reflect_module().delete_approved_lesson(LESSONS_FILE, idx)
-            except ValueError as exc:
-                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
-                return
-            STATE.append_log("[panel] Deleted an approved lesson from lessons.md.")
-            self._send_json(HTTPStatus.OK, res)
+        if path in (
+            "/api/eval",
+            "/api/reflect",
+            "/api/lessons/approve",
+            "/api/lessons/discard",
+            "/api/lessons/status",
+            "/api/lessons/delete",
+        ):
+            self._send_json(
+                HTTPStatus.GONE,
+                {"error": f"legacy endpoint {path} has been removed"},
+            )
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"error": "not found"})

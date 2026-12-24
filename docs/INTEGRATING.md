@@ -314,8 +314,6 @@ so they integrate seamlessly with async runtimes without blocking the event loop
 - [DASHBOARD.md](./DASHBOARD.md)
 - [PORTABILITY.md](./PORTABILITY.md)
 - [examples/README.md](../examples/README.md)
-- [Archived API_0.5.md](./archive/API_0.5.md)
-- [Archived ROADMAP_0.5.md](./archive/ROADMAP_0.5.md)
 - [ARCHITECTURE.md](../ARCHITECTURE.md)
 - [NOTICE](../NOTICE) — trademark / open-core boundary
 - [CRATES_IO.md](./CRATES_IO.md)

@@ -97,8 +97,6 @@ If a change modifies public API, serialized state, audit events, safety defaults
 
 For Rust changes, use standard Rust conventions, run `cargo fmt`, keep the MSRV in mind, and add regression tests for new behavior. For Python changes, follow PEP 8, use type hints where useful, and add or update pytest coverage. Public API changes must update the relevant API/integration documentation.
 
-When project behavior or architecture changes, update the smallest relevant files under [`memory-bank/`](memory-bank/README.md). Keep Memory Bank claims grounded in source or executed checks; do not record credentials, private data, generated runtime state, or task transcripts.
-
 ## Verification commands
 
 Run the narrowest relevant checks during iteration, then run the full applicable set before opening a PR:
@@ -150,7 +148,6 @@ Before opening a pull request, confirm the following:
 
 - [ ] README/API/integration/release documentation is updated for user-visible changes.
 - [ ] `CHANGELOG.md` is updated for notable behavior, API, schema, safety, or release changes.
-- [ ] Memory Bank files are updated when project goals, active work, architecture, technical constraints, or progress have changed.
 - [ ] Examples, configuration snippets, and command names have been checked against the current source.
 - [ ] New documentation has working relative links and does not claim unexecuted verification as successful.
 
@@ -198,6 +195,6 @@ regression coverage for recovery after a strong positive consequence.
 
 ## Automated workflows
 
-The repository includes CI, portability, release, weekly runtime-report, and formatting workflows under [`.github/workflows/`](.github/workflows/). A local Cline task-completion auto-commit hook is optional and documented in [`hooks/cline/README.md`](hooks/cline/README.md); do not rely on it as a substitute for reviewing or verifying changes.
+The repository includes CI, portability, release, weekly runtime-report, and formatting workflows under [`.github/workflows/`](.github/workflows/).
 
 The formatting workflow is a GitHub push workflow, not a local validation service. Commit and push reviewed implementation changes first, and use the resulting CI status as an additional signal rather than as a replacement for local checks.

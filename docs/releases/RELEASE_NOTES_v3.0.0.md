@@ -23,4 +23,4 @@
 
 ## Compatibility & Verification
 - `no_std`, `thumbv7em`, `wasm32`, Rust `1.89` MSRV, and Python 3.10–3.15 bindings remain fully green with zero breaking changes to `v2.x` `mcp-serve`, `mcp-proxy`, `mcp-view`, `AdaptiveGuard`, or `Kernel` APIs.
-- See the completed [Omega Agent Runtime Roadmap](../../projects/v3.0-agent-runtime/ROADMAP.md) and [Agent Runtime Guide](../AGENT_RUNTIME.md).
+- See the completed Omega Agent Runtime Roadmap and [Agent Runtime Guide](../AGENT_RUNTIME.md).

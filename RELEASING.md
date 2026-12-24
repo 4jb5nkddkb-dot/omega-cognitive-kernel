@@ -106,7 +106,7 @@ Checklist:
 
 Notes:
 
-- The workspace ships `omega-kernel` and `omega-audit-panel` (plus optional `omega-dashboard` behind `--features gui`) from `omega-cognitive-kernel`, and `omega-agent` from `omega-cognitive-cli`.
+- The workspace ships `omega-kernel` (plus optional `omega-dashboard` behind `--features gui`) from `omega-cognitive-kernel`, and `omega-agent` from `omega-cognitive-cli`.
 - The repository tracks `Cargo.lock` for reproducible CLI builds; `bindings/python/Cargo.lock` pins the Python release build.
 - Yank is available if a bad version ships; prefer dry-run + CI green first.
 - Brand: crates.io descriptions may mention Omega; trademark rules in `NOTICE` still apply to product naming.

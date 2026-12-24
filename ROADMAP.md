@@ -26,8 +26,8 @@ The current implementation provides the 4-crate Cargo workspace (`omega-cognitiv
 
 - **`v6.0.0` — Bounded Autonomous Agent Workspace** ([v6.0 Roadmap](docs/ROADMAP_v6.0.md), [v6.0 Contracts](docs/CONTRACTS_v6.0.md))
 - **`v5.0.0`–`v5.0.5` — Subtraction & Contract Freeze** ([v5.0 Roadmap](docs/ROADMAP_v5.0.md), [v5.0 Contracts](docs/CONTRACTS_v5.0.md))
-- **`v4.0.0`–`v4.5.0` — Dual-Brain Computer Use, Docker Sandbox Fleet & Hardening** ([v4.0 Roadmap](projects/v4.0-dual-brain-computer-use/ROADMAP.md), [v4.2 Roadmap](projects/v4.2-hardening-and-adoption/ROADMAP.md))
-- **`v2.0.0`–`v3.2.1` — Omega MCP Guard, Gatekeeper & Agent Runtime** ([v2.0](projects/v2.0-mcp-guard/ROADMAP.md), [v2.1](projects/v2.1-gatekeeper/ROADMAP.md), [v3.0](projects/v3.0-agent-runtime/ROADMAP.md))
+- **`v4.0.0`–`v4.5.0` — Dual-Brain Computer Use, Docker Sandbox Fleet & Hardening** (see `CHANGELOG.md`)
+- **`v2.0.0`–`v3.2.1` — Omega MCP Guard, Gatekeeper & Agent Runtime** (see `CHANGELOG.md`)
 
 ### Language and build compatibility
 
@@ -116,7 +116,7 @@ The paired benchmark now distinguishes commits, counterfactual candidate/selecti
 
 ### Work items
 
-- **Current decision (2026-11-28):** the unchanged `v0.7.1` matrix again failed its primary and independent-replication criteria. Stop this tuning route and do not advertise L2 as a demonstrated external-reward improvement. Preserve the measurement, attribution, and rollback machinery; do not change global defaults from this bounded fixture alone. See [`reports/l2-gain-matrix-2026-11-28.md`](reports/l2-gain-matrix-2026-11-28.md).
+- **Current decision (2026-11-28):** the unchanged `v0.7.1` matrix again failed its primary and independent-replication criteria. Stop this tuning route and do not advertise L2 as a demonstrated external-reward improvement. Preserve the measurement, attribution, and rollback machinery; do not change global defaults from this bounded fixture alone. See [`docs/L2_BENCHMARK.md`](docs/L2_BENCHMARK.md).
 - Extend the fixed-seed scenarios beyond the existing stable, nonstationary, degraded, fixed-point, regime-shift, and cyclic-shift fixtures into noisy, adversarial, and high-risk environments. Prioritize external task outcomes over adding more runs of the same UCB fixture.
 - Evaluate each new controller hypothesis with fixed L1/L2 ablations, paired seeds, confidence intervals, and preregistered acceptance criteria; do not resume stopped parameter-tuning routes without a new hypothesis.
 - Track reward, prediction error, risk, action diversity, switching cost, patch frequency, rollback frequency, and defensive-mode duration.
@@ -343,7 +343,7 @@ Make the dependency graph easier to audit and maintain, strengthen supply-chain 
 
 ## Adaptive Kernel Protocol v1 — proposed adaptive contract
 
-**Status:** Stable v1 protocol (Phases 0–4 complete; crate stays in `0.x` line). See [the design](docs/ADAPTIVE_V1.md), [Phase 3 evaluation](reports/adaptive-v1-eval-2026-11-30.md), and [Phase 4 stabilization review](docs/archive/ADAPTIVE_V1_STABILIZATION_REVIEW.md).
+**Status:** Stable v1 protocol (Phases 0–4 complete). See [the design](docs/ADAPTIVE_V1.md).
 
 ### Goal
 
