@@ -5,11 +5,13 @@
 
 use anyhow::{bail, Context, Result};
 use omega_agent::{
-    ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy, CompositePerception,
-    GitRepoHandler, HybridMemoryStore, PlanExecutor, PlanFileStore, PlanGraph, PlanRunReport,
+    ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy, CollabHub, CollabServer,
+    CollabServerConfig, CollabServerHandle, CompositePerception, GitRepoHandler, HybridMemoryStore,
+    PlanExecutor, PlanFileStore, PlanGraph, PlanNodeStatus, PlanRunReport, PlanStore,
     ReasoningRouter, RepoPerceptionAdapter, WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
 };
 use omega_core::{AutonomyLevel, V6ContractManifest};
+use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -131,6 +133,121 @@ pub fn consolidate_memory_file(path: &Path) -> Result<String> {
     serde_json::to_string_pretty(&summary).context("failed to serialize ConsolidationSummary")
 }
 
+/// Renders a human-readable ASCII DAG overview of a [`PlanGraph`] for `omega-agent top`.
+pub fn render_plan_dag_ascii(
+    graph: &PlanGraph,
+    level: AutonomyLevel,
+    world_fingerprint: Option<&str>,
+) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "=== Omega Cognitive Kernel v6.0 — Agent Top ===");
+    let _ = writeln!(
+        out,
+        "Goal     : {} ({})",
+        graph.goal.goal_id, graph.goal.objective
+    );
+    let _ = writeln!(
+        out,
+        "Autonomy : {} | Replans: {}/{} | Step Cap: {}",
+        level.as_str(),
+        graph.replans_used,
+        graph.goal.max_replans,
+        graph.goal.max_steps
+    );
+    if let Some(fp) = world_fingerprint {
+        let short_fp = fp.get(..16).unwrap_or(fp);
+        let _ = writeln!(out, "World FP : {short_fp}...");
+    }
+    let _ = writeln!(out, "Nodes ({}):", graph.nodes.len());
+
+    let ordered_ids = graph
+        .validate()
+        .unwrap_or_else(|_| graph.nodes.keys().cloned().collect());
+    for node_id in ordered_ids {
+        let Some(node) = graph.nodes.get(&node_id) else {
+            continue;
+        };
+        let badge = match node.status {
+            PlanNodeStatus::Verified => "[OK]",
+            PlanNodeStatus::Ready => "[READY]",
+            PlanNodeStatus::Running => "[RUN]",
+            PlanNodeStatus::WaitingApproval => "[WAIT-HITL]",
+            PlanNodeStatus::Failed => "[FAIL]",
+            PlanNodeStatus::BlockedByUpstream => "[BLOCKED]",
+            PlanNodeStatus::Replanned => "[REPLANNED]",
+            PlanNodeStatus::Pending => "[PEND]",
+            _ => "[UNKNOWN]",
+        };
+        let risk = match node.risk_tier {
+            ActionRiskTier::Read => "read",
+            ActionRiskTier::ClickSafe => "click_safe",
+            ActionRiskTier::ReversibleWrite => "reversible_write",
+            ActionRiskTier::Destructive => "destructive",
+            _ => "other",
+        };
+        let deps = if node.depends_on.is_empty() {
+            "-".to_string()
+        } else {
+            node.depends_on.join(",")
+        };
+        let ckpt = node
+            .rollback_checkpoint_id
+            .map(|id| format!(" ckpt={id}"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "  {badge:<11} {node_id} [{risk}] deps=[{deps}] attempts={}{ckpt} :: {}",
+            node.attempts, node.intent
+        );
+    }
+    out
+}
+
+/// Loads persisted plan state from `state_path` and renders the `omega-agent top` ASCII view.
+pub fn render_top_view(state_path: &Path, repo_root: Option<&Path>) -> Result<String> {
+    let store = PlanFileStore::new(state_path);
+    let Some(graph) = store.load().map_err(|e| anyhow::anyhow!("{e}"))? else {
+        bail!("no persisted PlanGraph found at '{}'", state_path.display());
+    };
+    let world_fp = if let Some(root) = repo_root {
+        let adapter =
+            RepoPerceptionAdapter::new(root, Vec::new()).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let perception = CompositePerception::new().add_adapter(Arc::new(adapter));
+        let mut ws = WorldState::new();
+        let _ = perception
+            .refresh_world(&mut ws, DEFAULT_MIN_SENSOR_CONFIDENCE)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        Some(ws.fingerprint())
+    } else {
+        None
+    };
+    Ok(render_plan_dag_ascii(
+        &graph,
+        graph.goal.autonomy_level,
+        world_fp.as_deref(),
+    ))
+}
+
+/// Starts the authenticated HTTP + SSE [`CollabServer`] reading its Bearer token
+/// from environment variable `token_env` (fail-closed if unset or blank).
+pub fn start_collab_server(
+    bind_addr: &str,
+    token_env: &str,
+    state_path: &Path,
+    level: AutonomyLevel,
+) -> Result<CollabServerHandle> {
+    let token = std::env::var(token_env).with_context(|| {
+        format!("missing required Bearer token environment variable '{token_env}' (fail-closed)")
+    })?;
+    let cfg = CollabServerConfig::new(bind_addr, token).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let store = Arc::new(PlanFileStore::new(state_path));
+    let hub = Arc::new(CollabHub::new(
+        AutonomyPolicy::with_level(level),
+        Some(store),
+    ));
+    CollabServer::start(cfg, hub).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
 /// Returns the current [`V6ContractManifest`] as pretty JSON.
 pub fn render_v6_contract_json() -> Result<String> {
     serde_json::to_string_pretty(&V6ContractManifest::current())
@@ -140,6 +257,7 @@ pub fn render_v6_contract_json() -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use omega_agent::{GoalSpec, PlanNode};
 
     #[test]
     fn cli_autonomy_evaluation_matches_default_l2_invariants() {
@@ -173,5 +291,55 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&json).expect("parse json");
         assert_eq!(value["series"], "v6");
         assert_eq!(value["default_autonomy_level"], "l2_bounded_reversible");
+    }
+
+    #[test]
+    fn render_plan_dag_ascii_displays_goal_autonomy_world_fp_and_nodes() {
+        let goal = GoalSpec {
+            goal_id: "goal-top-1".into(),
+            objective: "Fix off-by-one bug".into(),
+            success_criteria: vec!["tests pass".into()],
+            max_steps: 10,
+            max_replans: 2,
+            autonomy_level: AutonomyLevel::L2BoundedReversible,
+        };
+        let nodes = vec![
+            PlanNode {
+                node_id: "read_bug".into(),
+                depends_on: vec![],
+                intent: "Inspect failing test".into(),
+                expected_postcondition: "bug located".into(),
+                risk_tier: ActionRiskTier::Read,
+                rollback_checkpoint_id: None,
+                expected_state_predicate: None,
+                allowed_mutated_keys: vec![],
+                status: PlanNodeStatus::Verified,
+                attempts: 1,
+            },
+            PlanNode {
+                node_id: "patch_file".into(),
+                depends_on: vec!["read_bug".into()],
+                intent: "Apply reversible patch".into(),
+                expected_postcondition: "tests pass".into(),
+                risk_tier: ActionRiskTier::ReversibleWrite,
+                rollback_checkpoint_id: None,
+                expected_state_predicate: None,
+                allowed_mutated_keys: vec![],
+                status: PlanNodeStatus::WaitingApproval,
+                attempts: 0,
+            },
+        ];
+        let graph = PlanGraph::new(goal, nodes).expect("valid plan graph");
+        let rendered = render_plan_dag_ascii(
+            &graph,
+            AutonomyLevel::L2BoundedReversible,
+            Some("0123456789abcdef99999999"),
+        );
+        assert!(rendered.contains("goal-top-1"));
+        assert!(rendered.contains("l2_bounded_reversible"));
+        assert!(rendered.contains("0123456789abcdef"));
+        assert!(rendered.contains("[OK]"));
+        assert!(rendered.contains("[WAIT-HITL]"));
+        assert!(rendered.contains("deps=[read_bug]"));
     }
 }

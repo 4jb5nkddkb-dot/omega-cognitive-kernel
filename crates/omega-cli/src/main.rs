@@ -4,10 +4,12 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use omega_cli::{
     consolidate_memory_file, evaluate_autonomy, inspect_repo_world_json, parse_autonomy_level,
-    parse_risk_tier, render_v6_contract_json, run_repo_fix_plan, validate_plan_file,
+    parse_risk_tier, render_top_view, render_v6_contract_json, run_repo_fix_plan,
+    start_collab_server, validate_plan_file,
 };
 use omega_core::AutonomyLevel;
 use std::path::PathBuf;
+use std::time::Duration;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -81,6 +83,30 @@ enum Command {
         #[arg(long, default_value = ".omega-runtime/hybrid_memory.json")]
         file: PathBuf,
     },
+    /// Render an ASCII DAG overview of a persisted PlanGraph and optional repo WorldState fingerprint.
+    Top {
+        /// Path to the persisted PlanGraph state JSON file.
+        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+        state: PathBuf,
+        /// Optional Git repository root to compute a live WorldState SHA-256 fingerprint.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Serve the authenticated HTTP + SSE human-agent collaboration protocol (`/api/v6/*`).
+    CollabServe {
+        /// Socket address to bind (defaults to loopback `127.0.0.1:8787`).
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        bind: String,
+        /// Environment variable name supplying the mandatory Bearer token.
+        #[arg(long, default_value = "OMEGA_COLLAB_TOKEN")]
+        token_env: String,
+        /// Durable PlanGraph state JSON path.
+        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+        state: PathBuf,
+        /// Initial autonomy level (defaults to l2_bounded_reversible).
+        #[arg(long, default_value = "l2_bounded_reversible")]
+        level: String,
+    },
 }
 
 fn main() -> Result<()> {
@@ -126,6 +152,37 @@ fn main() -> Result<()> {
         }
         Command::MemoryConsolidate { file } => {
             println!("{}", consolidate_memory_file(&file)?);
+        }
+        Command::Top { state, repo } => {
+            print!("{}", render_top_view(&state, repo.as_deref())?);
+        }
+        Command::CollabServe {
+            bind,
+            token_env,
+            state,
+            level,
+        } => {
+            let level = parse_autonomy_level(&level)?;
+            let handle = start_collab_server(&bind, &token_env, &state, level)?;
+            let banner = serde_json::json!({
+                "status": "listening",
+                "bind_addr": handle.local_addr().to_string(),
+                "autonomy_level": level.as_str(),
+                "state_path": state,
+                "routes": [
+                    "GET /healthz",
+                    "GET /api/v6/status",
+                    "GET /api/v6/events?since=<seq>",
+                    "POST /api/v6/plan",
+                    "POST /api/v6/guidance",
+                    "POST /api/v6/approve",
+                    "POST /api/v6/kill-switch"
+                ]
+            });
+            println!("{}", serde_json::to_string_pretty(&banner)?);
+            loop {
+                std::thread::sleep(Duration::from_secs(3600));
+            }
         }
     }
     Ok(())

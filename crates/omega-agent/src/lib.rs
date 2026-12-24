@@ -32,6 +32,8 @@
 
 /// Graded autonomy policy (`L0`–`L4`, default `L2BoundedReversible`) and signed leases.
 pub mod autonomy;
+/// Authenticated HTTP + SSE human-agent collaboration protocol (`v6.0` Phase 4).
+pub mod collab;
 /// End-to-end bounded autonomous `PlanGraph` executor with checkpoint rollback & replanning.
 pub mod executor;
 /// Hybrid BM25 + vector memory, Alaya v6 `ParameterizedSkill`, and `NegativeConstraint` store.
@@ -53,6 +55,10 @@ pub mod world;
 
 pub use autonomy::{
     ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyLease, AutonomyPolicy,
+};
+pub use collab::{
+    CollabEvent, CollabHub, CollabServer, CollabServerConfig, CollabServerHandle, CollabSnapshot,
+    GuidanceMessage,
 };
 pub use executor::{
     NodeActionHandler, NodeExecutionResult, PlanExecutionTraceEntry, PlanExecutor, PlanRunOutcome,
