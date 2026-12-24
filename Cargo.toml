@@ -150,11 +150,6 @@ path = "src/main.rs"
 required-features = ["cli"]
 
 [[bin]]
-name = "omega-audit-panel"
-path = "src/bin/omega_audit_panel.rs"
-required-features = ["std"]
-
-[[bin]]
 name = "omega-dashboard"
 path = "src/bin/omega_dashboard.rs"
 required-features = ["std", "gui"]
@@ -165,10 +160,6 @@ required-features = ["toml"]
 
 [[example]]
 name = "drop_inbox_loop"
-required-features = ["toml"]
-
-[[example]]
-name = "inbox_vertical"
 required-features = ["toml"]
 
 [[example]]

@@ -7,7 +7,7 @@
 | [`omega-cognitive-core`](https://crates.io/crates/omega-cognitive-core) | lib `omega_core` | Portable `no_std + alloc` / WASM safety, contracts (`V6ContractManifest`, `AutonomyLevel`), crypto (`TokenBook`), and anti-drift core |
 | [`omega-cognitive-agent`](https://crates.io/crates/omega-cognitive-agent) | lib `omega_agent` | `std` Bounded Autonomous Agent engine (`PlanGraph`, `AutonomyPolicy`/`AutonomyLease`, `ReasoningRouter`, `WorldState`, `HybridMemoryStore`, `ToolRegistry`/`SkillSynthesizer`, `CollabHub`) |
 | [`omega-cognitive-cli`](https://crates.io/crates/omega-cognitive-cli) | lib `omega_cli`, bin `omega-agent` | Standalone `v6.0` agent CLI (`contract`, `autonomy-check`, `plan-validate`, `fix-repo`, `world-inspect`, `memory-consolidate`, `top`, `collab-serve`) |
-| [`omega-cognitive-kernel`](https://crates.io/crates/omega-cognitive-kernel) | lib `omega_cognitive_kernel`, bins `omega-kernel`, `omega-audit-panel`, optional `omega-dashboard` | Root compatibility facade crate re-exporting the full Rust API and shipping the `omega-kernel` gatekeeper/runtime CLI |
+| [`omega-cognitive-kernel`](https://crates.io/crates/omega-cognitive-kernel) | lib `omega_cognitive_kernel`, bin `omega-kernel`, optional `omega-dashboard` | Root compatibility facade crate re-exporting the full Rust API and shipping the `omega-kernel` gatekeeper/runtime CLI |
 
 The source tree currently targets **6.0.0**. Use `cargo add omega-cognitive-kernel` (or the individual workspace crate you need) for the latest published release. For an unreleased local checkout, use a path dependency or a verified full Git commit as described in [INTEGRATING.md](./INTEGRATING.md).
 

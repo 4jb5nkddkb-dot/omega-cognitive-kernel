@@ -295,20 +295,10 @@ class ControlPanelHttpTests(unittest.TestCase):
                         self.assertEqual(len(st["screenshots"]), 1)
                         self.assertEqual(st["stop_outcome"]["kind"], "verified_early_stop")
 
-                    # GET /api/export-dataset returns SFT / DPO JSONL and rejects invalid format
-                    with urlopen(f"{base}/api/export-dataset?format=sft", timeout=5) as resp:
-                        self.assertEqual(resp.status, 200)
-                        self.assertIn("omega-sft.jsonl", resp.headers.get("Content-Disposition", ""))
-                        self.assertIsNotNone(resp.headers.get("X-Omega-Record-Count"))
-                        _ = resp.read()
-                    with urlopen(f"{base}/api/export-dataset?format=dpo", timeout=5) as resp:
-                        self.assertEqual(resp.status, 200)
-                        self.assertIn("omega-dpo.jsonl", resp.headers.get("Content-Disposition", ""))
-                        self.assertIsNotNone(resp.headers.get("X-Omega-Record-Count"))
-                        _ = resp.read()
+                    # GET /api/export-dataset returns 410 Gone after legacy DPO exporter removal
                     with self.assertRaises(HTTPError) as ctx:
-                        urlopen(f"{base}/api/export-dataset?format=badfmt", timeout=5)
-                    self.assertEqual(ctx.exception.code, 400)
+                        urlopen(f"{base}/api/export-dataset?format=dpo", timeout=5)
+                    self.assertEqual(ctx.exception.code, 410)
 
                     # Path traversal rejected on /shots/
                     with self.assertRaises(HTTPError) as ctx:
@@ -327,9 +317,6 @@ class ControlPanelHttpTests(unittest.TestCase):
                         self.assertTrue(res["ok"])
                         self.assertEqual(res["removed_shots"], 1)
                     self.assertFalse(audit.exists())
-                    with self.assertRaises(HTTPError) as ctx:
-                        urlopen(f"{base}/api/export-dataset?format=dpo", timeout=5)
-                    self.assertEqual(ctx.exception.code, 404)
                     self.assertFalse(replay.exists())
                     self.assertEqual(list(shots.iterdir()), [])
                     self.assertTrue(macros.exists())
@@ -432,73 +419,25 @@ class CdpBridgeHelperTests(unittest.TestCase):
                     ],
                 )
 
-    def test_lessons_staging_approve_and_download_http_endpoints(self) -> None:
-        html = (REPO_ROOT / "scripts" / "control_panel_ui" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("btn-reflect-now", html)
-        self.assertIn("lessons-staging-list", html)
-        self.assertIn("lessons-approved-list", html)
-        self.assertIn("auto_reflect", html)
-
+    def test_removed_legacy_reflect_and_eval_endpoints_return_410(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp)
-            audit_path = pdir / "audit.jsonl"
-            lessons_md = pdir / "lessons.md"
-            staging_json = pdir / "lessons_staging.json"
-            audit_path.write_text(
-                json.dumps(
-                    {
-                        "step": 1,
-                        "goal": "open releases and expand Assets",
-                        "actor_tier": "Fast",
-                        "regime": "NotShan",
-                        "decision": "require_approval",
-                        "action_name": "click",
-                        "action_target": "a:Sign in(/login)",
-                        "state_changed": False,
-                        "matched_expected": False,
-                    }
-                )
-                + "\n",
-                encoding="utf-8",
-            )
-            with (
-                mock.patch.object(panel, "PANEL_DIR", pdir),
-                mock.patch.object(panel, "AUDIT_LOG", audit_path),
-                mock.patch.object(panel, "LESSONS_FILE", lessons_md),
-                mock.patch.object(panel, "LESSONS_STAGING_FILE", staging_json),
-            ):
+            with mock.patch.object(panel, "PANEL_DIR", pdir):
                 server = panel.ThreadingHTTPServer(("127.0.0.1", 0), panel.ControlPanelHandler)
                 port = server.server_address[1]
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 try:
-                    req = Request(
-                        f"http://127.0.0.1:{port}/api/reflect",
-                        data=json.dumps({"domain": "github.com", "goal": "open releases"}).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
-                        method="POST",
-                    )
-                    with urlopen(req, timeout=5) as resp:
-                        self.assertEqual(resp.status, 200)
-                        body = json.loads(resp.read().decode("utf-8"))
-                        self.assertTrue(body["staged"])
-                        entry_id = body["entry"]["id"]
-
-                    req_appr = Request(
-                        f"http://127.0.0.1:{port}/api/lessons/approve",
-                        data=json.dumps({"id": entry_id}).encode("utf-8"),
-                        headers={"Content-Type": "application/json"},
-                        method="POST",
-                    )
-                    with urlopen(req_appr, timeout=5) as resp2:
-                        self.assertEqual(resp2.status, 200)
-                        appr_body = json.loads(resp2.read().decode("utf-8"))
-                        self.assertGreaterEqual(appr_body["approved"], 1)
-
-                    with urlopen(f"http://127.0.0.1:{port}/api/lessons-file", timeout=5) as resp3:
-                        self.assertEqual(resp3.status, 200)
-                        md_text = resp3.read().decode("utf-8")
-                        self.assertIn("[github.com]", md_text)
+                    for ep in ("/api/eval", "/api/reflect", "/api/lessons/approve"):
+                        req = Request(
+                            f"http://127.0.0.1:{port}{ep}",
+                            data=b"{}",
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        with self.assertRaises(HTTPError) as ctx:
+                            urlopen(req, timeout=5)
+                        self.assertEqual(ctx.exception.code, 410)
                 finally:
                     server.shutdown()
                     server.server_close()

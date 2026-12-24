@@ -23,4 +23,4 @@
 
 ## Compatibility & Verification
 - `no_std`, `thumbv7em`, `wasm32`, Rust `1.89` MSRV, and Python 3.10–3.15 bindings remain fully green with zero breaking changes to prior APIs or CLI flags.
-- Next up: **`v3.0.0`** — Linux/Ubuntu hardened `systemd` + Cgroups v2 deployment suite, `omega-kernel top`, and full Python SDK alignment (see [Omega Agent Runtime Roadmap](../../projects/v3.0-agent-runtime/ROADMAP.md)).
+- Next up: **`v3.0.0`** — Linux/Ubuntu hardened `systemd` + Cgroups v2 deployment suite, `omega-kernel top`, and full Python SDK alignment (see Omega Agent Runtime Roadmap).

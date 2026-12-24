@@ -2,7 +2,7 @@
 
 `omega-kernel daemon` brings **Omega Cognitive Kernel** from a passive safety gatekeeper into a persistent, event-driven autonomous agent runtime while keeping every outbound MCP tool call under Gatekeeper policies, `PositiveCharter` constitutional checks, `SelfModel` reliability tracking, bounded adaptive valves, hard step/token circuit breakers, and `fsync` write-ahead audit logs.
 
-> **Looking for the `v6.0.0` Bounded Autonomous Agent CLI (`omega-agent`)?** See [`ROADMAP_v6.0.md`](ROADMAP_v6.0.md) and [`CONTRACTS_v6.0.md`](CONTRACTS_v6.0.md) for `L2BoundedReversible` autonomy, `PlanGraph` dynamic replanning, `WorldState` drift detection, `HybridMemoryStore`, `omega-agent fix-repo` / `top` / `collab-serve`, and Python `AgentRuntimeV6`. For the historical `v3.0` daemon runtime milestones, see [Omega Agent Runtime Roadmap](../projects/v3.0-agent-runtime/ROADMAP.md).
+> **Looking for the `v6.0.0` Bounded Autonomous Agent CLI (`omega-agent`)?** See [`ROADMAP_v6.0.md`](ROADMAP_v6.0.md) and [`CONTRACTS_v6.0.md`](CONTRACTS_v6.0.md) for `L2BoundedReversible` autonomy, `PlanGraph` dynamic replanning, `WorldState` drift detection, `HybridMemoryStore`, `omega-agent fix-repo` / `top` / `collab-serve`, and Python `AgentRuntimeV6`.
 
 ## Quickstart (30 Seconds)
 

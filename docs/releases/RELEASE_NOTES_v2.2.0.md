@@ -14,7 +14,7 @@
    - Added `TaskRunner<Q, P>` connecting `TaskQueue`, `ModelProvider`, and `McpToolAggregator` under hard `StepBudget` circuit breaking.
 3. **`omega-kernel daemon` & `runtime status` CLI + Quickstart Docs (`#359`):**
    - Added `omega-kernel daemon` (`--daemon-config`, `--state-dir`, `--heartbeat-secs`, `--max-steps`, `--max-tokens`, `--timeout-ms`, `--encrypt-state`, `--foreground`, `--once`, `--max-ticks`) and `omega-kernel runtime status [--json]`.
-   - Added [Omega Agent Runtime Guide](../AGENT_RUNTIME.md) and the multi-release [v2.2.0 → v3.0.0 Roadmap](../../projects/v3.0-agent-runtime/ROADMAP.md) (`#356`).
+   - Added [Omega Agent Runtime Guide](../AGENT_RUNTIME.md) and the multi-release v2.2.0 → v3.0.0 Roadmap (`#356`).
 
 ## Verification
 

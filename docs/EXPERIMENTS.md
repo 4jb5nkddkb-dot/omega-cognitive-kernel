@@ -392,8 +392,7 @@ cargo run --locked --release --bin omega-kernel -- benchmark-l2-gain --json \
 发现集与复验集 `regime_shift` 的 L2-only reward 差分别为 `-0.004630`
 （t95 `[-0.009214, -0.000045]`）和 `-0.009722`
 （t95 `[-0.018134, -0.001311]`），主判据与独立复验再次失败；两组 `stable`
-安全保护均通过，主场景实际干预分别为 18、16 次。完整四臂结果见
-[`reports/l2-gain-matrix-2026-11-28.md`](../reports/l2-gain-matrix-2026-11-28.md)。
+安全保护均通过，主场景实际干预分别为 18、16 次（完整四臂汇总见历史报告 `reports/l2-gain-matrix-2026-11-28.md`）。
 旧版原始 JSON 不在本次环境中，因此只报告当前树结果，不声称完成跨版本统计比较。
 
 处理决定如下：

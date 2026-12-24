@@ -733,8 +733,21 @@ def test_skill_guarded_agent_closed_loop_example(tmp_path):
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
 
-    summary = mod.run_demo(repo_root / "skills", tmp_path)
-    assert summary["skill_count"] >= 7
+    skills_dir = tmp_path / "skills"
+    for name, desc in (
+        ("code-review", "Two-stage spec compliance and code quality review"),
+        ("python-wheel-matrix-ci", "Cross-platform Python wheel matrix verification"),
+        ("release-check", "Release version and artifact verification"),
+    ):
+        skill_path = skills_dir / name / "SKILL.md"
+        skill_path.parent.mkdir(parents=True, exist_ok=True)
+        skill_path.write_text(
+            f"---\nname: {name}\ndescription: {desc}\n---\n\n# {name}\n",
+            encoding="utf-8",
+        )
+
+    summary = mod.run_demo(skills_dir, tmp_path / "state")
+    assert summary["skill_count"] == 3
     assert "python-wheel-matrix-ci" in summary["skills_loaded"]
 
     sh = summary["shadow"]

@@ -25,4 +25,4 @@
 
 ## Compatibility & Verification
 - `no_std`, `thumbv7em`, `wasm32`, Rust `1.89` MSRV, and Python 3.10–3.15 bindings remain fully green with zero breaking changes to `v2.1.0` / `v2.2.0` APIs or CLI flags.
-- See the [Omega Agent Runtime Roadmap](../../projects/v3.0-agent-runtime/ROADMAP.md) for the upcoming `v2.4.0` (3-tier tool risk matrix, HITL approvals, bounded reflection) and `v3.0.0` (`systemd` + Cgroups v2 OS profile) milestones.
+- See the Omega Agent Runtime Roadmap for the upcoming `v2.4.0` (3-tier tool risk matrix, HITL approvals, bounded reflection) and `v3.0.0` (`systemd` + Cgroups v2 OS profile) milestones.

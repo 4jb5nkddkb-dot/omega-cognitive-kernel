@@ -142,4 +142,4 @@ tar -tzf "$ARCHIVE" >/dev/null
 | Version rollback | 未执行 | PH-050/#307 RC 演练与最终升级指南 |
 | Backup restore | 未执行 | 一致性备份、epoch 保持证明和恢复/回滚演练记录 |
 
-PH-032 的其它验收项及未完成依赖跟踪见 [专项任务清单](../../projects/v1.8.2-production-hardening/TASKS.md)；在上述依赖及证据补齐前，本手册和 PH-032 均保持 **In review**，不得据此宣称 v1.8.2 RC 已就绪。
+PH-032 的其它验收项及历史依赖跟踪记录于已归档的 `v1.8.2` 专项任务清单（`PH-000`–`PH-051` 已随 `v1.8.2`/`v1.8.3` 完成）。

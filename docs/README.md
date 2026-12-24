@@ -1,6 +1,6 @@
 # Omega Cognitive Kernel 文档导航
 
-本目录按定位与使用场景分层整理，方便快速找到核心入口、双轨能力（Track A MCP 代理 / Track B 双脑控制台）、内核契约、运维指南与历史归档。项目整体定位与三问准入门槛见 [POSITIONING.md](../POSITIONING.md)，演进路线见 [projects/README.md](../projects/README.md)。
+本目录按定位与使用场景分层整理，方便快速找到核心入口、双轨能力（Track A MCP 代理 / Track B 双脑控制台 / Track C `v6.0` 自主智能体）、内核契约与运维指南。项目整体定位与三问准入门槛见 [POSITIONING.md](../POSITIONING.md)，演进路线见 [ROADMAP.md](../ROADMAP.md)。
 
 ## 1. 核心入口（Quickstart & Product）
 
@@ -36,7 +36,7 @@
 - [INTERVENTION_POLICY.md](./INTERVENTION_POLICY.md) — 人工介入与熔断策略
 - [ADAPTIVE_V1.md](./ADAPTIVE_V1.md) — Adaptive V1 自适应策略与合规规范
 - [STANDARD_BANDIT.md](./STANDARD_BANDIT.md) — 标准 Bandit 决策器说明
-- [DASHBOARD.md](./DASHBOARD.md) — 仪表盘与可视化状态说明
+- [DASHBOARD.md](./DASHBOARD.md) — 桌面 GUI 仪表盘（`omega-dashboard`）与可视化状态说明
 - [EXPERIMENTS.md](./EXPERIMENTS.md) — 实验评估记录
 - [L2_BENCHMARK.md](./L2_BENCHMARK.md) — L2 基准测试方法与数据
 
@@ -53,17 +53,9 @@
 - [HOST_PORTABILITY.md](./HOST_PORTABILITY.md) — 宿主环境可移植性
 - [PORTABILITY.md](./PORTABILITY.md) — 跨平台兼容性说明
 - [ARM64_DISTRIBUTION.md](./ARM64_DISTRIBUTION.md) — Linux `aarch64` / macOS `arm64` 多架构分发与 SHA-256 校验指南
-- [CLOUDFLARE.md](./CLOUDFLARE.md) — Cloudflare 运行环境说明
 - [CRATES_IO.md](./CRATES_IO.md) — crates.io 发布说明
 
-## 5. 运维手册、发布记录与历史归档
+## 5. 运维手册与发布记录
 
 - `operations/` — 生产运维 Runbook（故障处置、安全演练与升级流程）
 - `releases/` — 各版本 Release Notes（`v0.4.x` 至当前版本）
-- `archive/` — 已完成或被后续版本替代的历史阶段文档：
-  - [archive/ADAPTIVE_V1_STABILIZATION_REVIEW.md](./archive/ADAPTIVE_V1_STABILIZATION_REVIEW.md) — Adaptive V1 Phase 4 稳定化评审
-  - [archive/PRODUCTIZATION_NOTES.md](./archive/PRODUCTIZATION_NOTES.md) — 早期产品化筛选笔记
-  - [archive/AUDIT_HTTP_SHIM.md](./archive/AUDIT_HTTP_SHIM.md) — 早期 `v0.4.4` 本地审计 HTTP Shim
-  - [archive/AUDIT_PANEL.md](./archive/AUDIT_PANEL.md) — 早期 `v0.4.x` 审计面板方案
-  - [archive/INBOX_VERTICAL.md](./archive/INBOX_VERTICAL.md) — 早期 `v0.4.1` Inbox 垂直演示
-  - [archive/API_FREEZE_0.4.md](./archive/API_FREEZE_0.4.md) / [archive/API_0.5.md](./archive/API_0.5.md) / [archive/API_0.6.md](./archive/API_0.6.md) / [archive/ROADMAP_0.5.md](./archive/ROADMAP_0.5.md) — 早期 `0.4–0.6` API 冻结与路线图
