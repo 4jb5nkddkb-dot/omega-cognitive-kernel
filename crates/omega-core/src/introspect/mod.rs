@@ -1,6 +1,6 @@
 //! Shannon-entropy dead-loop and attractor watchdog.
 //!
-//! Actively wired into [`crate::dual_brain::DualBrainRouter`] (`v5.0` Phase 2) to
+//! Actively wired into `DualBrainRouter` (`v5.0` Phase 2) to
 //! detect repetitive low-entropy fast-action loops and escalate cleanly to
 //! `SlowPlanner` without ever authorizing direct state mutation.
 

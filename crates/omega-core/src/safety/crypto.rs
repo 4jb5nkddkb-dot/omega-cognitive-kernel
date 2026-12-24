@@ -194,19 +194,19 @@ impl HmacSha256Prepared {
     }
 }
 
-/// Performs sha256 for this type.
+/// Computes the SHA-256 digest of `data`.
 pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256Hasher::new();
     hasher.update(data);
     hasher.finalize()
 }
 
-/// Performs hmac sha256 for this type.
+/// Computes the HMAC-SHA256 authentication tag of `data` using `key`.
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     HmacSha256Prepared::new(key).mac(data)
 }
 
-/// Performs pbkdf2 hmac sha256 for this type.
+/// Derives a 32-byte key using PBKDF2-HMAC-SHA256 with at least 1 iteration.
 pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
     let iters = iterations.max(1);
     let hmac = HmacSha256Prepared::new(password);
@@ -225,19 +225,23 @@ pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8;
     out
 }
 
-/// Performs ct eq for this type.
+/// Compares two equal-length byte slices in constant time using `black_box` to inhibit
+/// short-circuit compiler optimizations.
+///
+/// Note: returns `false` immediately if `a.len() != b.len()`; callers comparing variable-length
+/// secrets should hash both sides to a fixed-length digest first.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
     let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= core::hint::black_box(x ^ y);
     }
-    diff == 0
+    core::hint::black_box(diff) == 0
 }
 
-/// Performs hex encode for this type.
+/// Encodes `bytes` as a lowercase hexadecimal string.
 pub fn hex_encode(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);

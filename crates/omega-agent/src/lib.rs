@@ -25,6 +25,8 @@
 //! - [`executor`]: Autonomous [`executor::PlanExecutor`] wiring policy,
 //!   `EntropyWatchdog`, `WorldState` drift detection, memory constraints,
 //!   checkpoints, and Verifier-checked local replanning.
+//! - [`collab`]: Authenticated HTTP + SSE human-agent collaboration protocol
+//!   with HITL approval/denial, guidance injection, and emergency kill switch.
 //! - [`repo_fix`]: Real Git repository bug-fixing handler & North Star benchmark.
 
 #![forbid(unsafe_code)]
@@ -61,8 +63,8 @@ pub use collab::{
     GuidanceMessage,
 };
 pub use executor::{
-    NodeActionHandler, NodeExecutionResult, PlanExecutionTraceEntry, PlanExecutor, PlanRunOutcome,
-    PlanRunReport,
+    encode_json_intent, NodeActionHandler, NodeExecutionResult, PlanExecutionTraceEntry,
+    PlanExecutor, PlanRunOutcome, PlanRunReport,
 };
 pub use memory::{
     ConsolidationSummary, Embedder, HashedNgramEmbedder, HybridMemoryHit, HybridMemoryStore,

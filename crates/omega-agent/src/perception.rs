@@ -59,7 +59,7 @@ impl RepoPerceptionAdapter {
         })
     }
 
-    fn resolve_watched_file(&self, rel_path: &str) -> Result<PathBuf> {
+    fn resolve_watched_file(&self, rel_path: &str) -> Result<Option<PathBuf>> {
         let rel = Path::new(rel_path);
         if rel_path.trim().is_empty() || rel.is_absolute() {
             return Err(OmegaError::ExecutionBlocked(format!(
@@ -82,9 +82,38 @@ impl RepoPerceptionAdapter {
             }
         }
         let joined = self.repo_root.join(rel);
-        let canonical = fs::canonicalize(&joined).map_err(|err| {
-            OmegaError::ExecutionBlocked(format!("cannot canonicalize '{rel_path}': {err}"))
-        })?;
+        let canonical = match fs::canonicalize(&joined) {
+            Ok(p) => p,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // Verify any existing ancestor does not escape repo_root or enter .git via symlink.
+                let mut cur = joined.parent();
+                while let Some(dir) = cur {
+                    if let Ok(canon_dir) = fs::canonicalize(dir) {
+                        let rel_dir = canon_dir.strip_prefix(&self.repo_root).map_err(|_| {
+                            OmegaError::ExecutionBlocked(format!(
+                                "watched symlink escape rejected: '{rel_path}'"
+                            ))
+                        })?;
+                        if rel_dir
+                            .components()
+                            .any(|c| matches!(c, Component::Normal(seg) if seg == ".git"))
+                        {
+                            return Err(OmegaError::ExecutionBlocked(format!(
+                                "watched symlink resolving into .git internals rejected: '{rel_path}'"
+                            )));
+                        }
+                        break;
+                    }
+                    cur = dir.parent();
+                }
+                return Ok(None);
+            }
+            Err(err) => {
+                return Err(OmegaError::ExecutionBlocked(format!(
+                    "cannot canonicalize '{rel_path}': {err}"
+                )));
+            }
+        };
         let rel_canonical = canonical.strip_prefix(&self.repo_root).map_err(|_| {
             OmegaError::ExecutionBlocked(format!("watched symlink escape rejected: '{rel_path}'"))
         })?;
@@ -96,7 +125,7 @@ impl RepoPerceptionAdapter {
                 "watched symlink resolving into .git internals rejected: '{rel_path}'"
             )));
         }
-        Ok(canonical)
+        Ok(Some(canonical))
     }
 
     fn git_stdout(&self, args: &[&str]) -> Option<String> {
@@ -126,52 +155,98 @@ impl PerceptionAdapter for RepoPerceptionAdapter {
         let now = now_epoch_secs();
         let mut facts = Vec::new();
 
-        if let Some(branch_raw) = self.git_stdout(&["rev-parse", "--abbrev-ref", "HEAD"]) {
-            let branch = branch_raw.trim().to_string();
-            facts.push(WorldFact::new(
-                "repo.branch",
-                json!(branch),
-                Modality::Repository,
-                1.0,
-                "",
-                now,
-            ));
+        match self.git_stdout(&["rev-parse", "--abbrev-ref", "HEAD"]) {
+            Some(branch_raw) => {
+                let branch = branch_raw.trim().to_string();
+                facts.push(WorldFact::new(
+                    "repo.branch",
+                    json!(branch),
+                    Modality::Repository,
+                    1.0,
+                    "",
+                    now,
+                ));
+            }
+            None => {
+                facts.push(WorldFact::new(
+                    "repo.branch",
+                    Value::Null,
+                    Modality::Repository,
+                    0.0,
+                    "",
+                    now,
+                ));
+            }
         }
 
-        if let Some(head_raw) = self.git_stdout(&["rev-parse", "HEAD"]) {
-            let head = head_raw.trim().to_string();
-            facts.push(WorldFact::new(
-                "repo.head_commit",
-                json!(head),
-                Modality::Repository,
-                1.0,
-                head,
-                now,
-            ));
+        match self.git_stdout(&["rev-parse", "HEAD"]) {
+            Some(head_raw) => {
+                let head = head_raw.trim().to_string();
+                facts.push(WorldFact::new(
+                    "repo.head_commit",
+                    json!(head),
+                    Modality::Repository,
+                    1.0,
+                    head,
+                    now,
+                ));
+            }
+            None => {
+                facts.push(WorldFact::new(
+                    "repo.head_commit",
+                    Value::Null,
+                    Modality::Repository,
+                    0.0,
+                    "",
+                    now,
+                ));
+            }
         }
 
-        if let Some(porcelain) = self.git_stdout(&["status", "--porcelain"]) {
-            let mut dirty: Vec<String> = porcelain
-                .lines()
-                .filter_map(|line| {
-                    let trimmed = line.get(3..)?.trim();
-                    (!trimmed.is_empty()).then(|| trimmed.to_string())
-                })
-                .collect();
-            dirty.sort();
-            dirty.dedup();
-            facts.push(WorldFact::new(
-                "repo.dirty_files",
-                json!(dirty),
-                Modality::Repository,
-                1.0,
-                "",
-                now,
-            ));
+        match self.git_stdout(&["status", "--porcelain"]) {
+            Some(porcelain) => {
+                let mut dirty: Vec<String> = porcelain
+                    .lines()
+                    .filter_map(|line| {
+                        let trimmed = line.get(3..)?.trim();
+                        (!trimmed.is_empty()).then(|| trimmed.to_string())
+                    })
+                    .collect();
+                dirty.sort();
+                dirty.dedup();
+                facts.push(WorldFact::new(
+                    "repo.dirty_files",
+                    json!(dirty),
+                    Modality::Repository,
+                    1.0,
+                    "",
+                    now,
+                ));
+            }
+            None => {
+                facts.push(WorldFact::new(
+                    "repo.dirty_files",
+                    Value::Null,
+                    Modality::Repository,
+                    0.0,
+                    "",
+                    now,
+                ));
+            }
         }
 
         for rel in &self.watched_files {
-            let path = self.resolve_watched_file(rel)?;
+            let Some(path) = self.resolve_watched_file(rel)? else {
+                facts.push(WorldFact::new(
+                    format!("file.sha256:{rel}"),
+                    Value::Null,
+                    Modality::Filesystem,
+                    0.2,
+                    "",
+                    now,
+                ));
+                continue;
+            };
             match fs::read(&path) {
                 Ok(bytes) => {
                     let hash = hex_encode(&sha256(&bytes));

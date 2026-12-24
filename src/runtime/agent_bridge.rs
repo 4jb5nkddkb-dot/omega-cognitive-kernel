@@ -1,5 +1,5 @@
 //! Bridge connecting `omega-cognitive-kernel`'s [`ModelProvider`] (e.g.
-//! [`super::OpenAiCompatibleProvider`] for Ollama / OpenAI / DeepSeek / Claude)
+//! `OpenAiCompatibleProvider` for Ollama / OpenAI / DeepSeek / Claude)
 //! into `v6.0` [`omega_agent::ReasoningRouter`].
 
 use crate::error::{OmegaError, Result};

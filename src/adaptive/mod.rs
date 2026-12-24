@@ -3,7 +3,7 @@
 //! This module implements the Phase 0 protocol contract defined in
 //! `docs/ADAPTIVE_V1.md` and verified against
 //! `docs/adaptive-v1-conformance.json`. It is `no_std` + `alloc` compatible,
-//! defaults to [`AdaptiveMode::Keep`], and preserves all legacy `Kernel` and
+//! defaults to `AdaptiveMode::Keep`, and preserves all legacy `Kernel` and
 //! `ClosedLoopSession` APIs unchanged.
 
 /// Decoupled `no_std` + `alloc` bridge from L0 trajectories and attribution to [`AdaptiveStateMachine`].

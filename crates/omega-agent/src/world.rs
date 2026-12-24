@@ -151,9 +151,14 @@ impl StateDelta {
         !self.added.is_empty() || !self.changed.is_empty() || !self.removed.is_empty()
     }
 
-    /// Returns keys that changed or were removed outside `allowed_keys`.
+    /// Returns keys that were added, changed, or removed outside `allowed_keys`.
     pub fn unexpected_mutations(&self, allowed_keys: &[String]) -> Vec<String> {
         let mut unexpected = Vec::new();
+        for key in self.added.keys() {
+            if !key_matches_allowlist(key, allowed_keys) {
+                unexpected.push(key.clone());
+            }
+        }
         for key in self.changed.keys() {
             if !key_matches_allowlist(key, allowed_keys) {
                 unexpected.push(key.clone());
@@ -195,6 +200,28 @@ impl WorldState {
         Self::default()
     }
 
+    /// Removes a fact key from [`WorldState`] and returns the corresponding [`StateDelta`].
+    pub fn remove_fact(&mut self, key: &str) -> StateDelta {
+        let from_revision = self.revision;
+        let fingerprint_before = self.fingerprint();
+        let mut removed = Vec::new();
+        if self.facts.remove(key).is_some() {
+            removed.push(key.to_string());
+        }
+        self.revision = self.revision.saturating_add(1);
+        let fingerprint_after = self.fingerprint();
+        StateDelta {
+            from_revision,
+            to_revision: self.revision,
+            added: BTreeMap::new(),
+            changed: BTreeMap::new(),
+            removed,
+            low_confidence_keys: Vec::new(),
+            fingerprint_before,
+            fingerprint_after,
+        }
+    }
+
     /// Computes a deterministic SHA-256 hex fingerprint over all `(key, value, anchor_hash)` facts.
     pub fn fingerprint(&self) -> String {
         let mut buf = Vec::new();
@@ -220,6 +247,7 @@ impl WorldState {
         let fingerprint_before = self.fingerprint();
         let mut added = BTreeMap::new();
         let mut changed = BTreeMap::new();
+        let mut removed = Vec::new();
         let mut low_confidence_keys = Vec::new();
 
         for mut fact in observation.facts {
@@ -230,6 +258,13 @@ impl WorldState {
             }
             if fact.confidence < min_sensor_confidence {
                 low_confidence_keys.push(fact.key.clone());
+            }
+
+            if fact.value.is_null() && fact.confidence >= min_sensor_confidence {
+                if self.facts.remove(&fact.key).is_some() {
+                    removed.push(fact.key);
+                }
+                continue;
             }
 
             match self.facts.get(&fact.key) {
@@ -254,6 +289,8 @@ impl WorldState {
         }
 
         self.revision = self.revision.saturating_add(1);
+        removed.sort();
+        removed.dedup();
         low_confidence_keys.sort();
         low_confidence_keys.dedup();
         let fingerprint_after = self.fingerprint();
@@ -263,7 +300,7 @@ impl WorldState {
             to_revision: self.revision,
             added,
             changed,
-            removed: Vec::new(),
+            removed,
             low_confidence_keys,
             fingerprint_before,
             fingerprint_after,
@@ -278,7 +315,7 @@ impl WorldState {
         let mut low_confidence_keys = Vec::new();
 
         for (key, fact) in &after.facts {
-            if fact.confidence < min_sensor_confidence {
+            if !fact.confidence.is_finite() || fact.confidence < min_sensor_confidence {
                 low_confidence_keys.push(key.clone());
             }
             match self.facts.get(key) {

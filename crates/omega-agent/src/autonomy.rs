@@ -218,11 +218,16 @@ impl AutonomyLease {
         }
         self.allowed_scopes.iter().any(|allowed| {
             let trimmed = allowed.trim_end_matches('/');
+            // An allowed scope of "/" (or empty after trimming) would match everything.
+            if trimmed.is_empty() {
+                return false;
+            }
+            let allow_colon_suffix = !allowed.contains('/');
             scope == trimmed
                 || scope == allowed
-                || scope
-                    .strip_prefix(trimmed)
-                    .is_some_and(|rest| rest.starts_with('/') || rest.starts_with(':'))
+                || scope.strip_prefix(trimmed).is_some_and(|rest| {
+                    rest.starts_with('/') || (allow_colon_suffix && rest.starts_with(':'))
+                })
         })
     }
 }
@@ -300,6 +305,16 @@ impl AutonomyPolicy {
                 "autonomy lease is expired or not yet active".into(),
             ));
         }
+        if self.kill_switch_tripped {
+            return Err(OmegaError::ExecutionBlocked(
+                "cannot attach autonomy lease while kill switch is engaged".into(),
+            ));
+        }
+        if !lease.max_level.requires_lease() {
+            return Err(OmegaError::ExecutionBlocked(
+                "autonomy lease max_level must be L3 or L4".into(),
+            ));
+        }
         self.level = lease.max_level;
         self.max_steps = lease.max_steps;
         self.max_cost_micros = lease.max_cost_micros;
@@ -321,6 +336,18 @@ impl AutonomyPolicy {
         }
         self.lease = None;
         self.last_downgrade_reason = Some(reason.into());
+    }
+
+    /// Records cost against the budget WITHOUT incrementing `steps_used` or resetting
+    /// `consecutive_drift_events` (e.g., failed replan / schema-repair / verifier costs).
+    pub fn record_cost_only(&mut self, cost_micros: u64) {
+        self.cost_micros_used = self.cost_micros_used.saturating_add(cost_micros);
+        if self.cost_micros_used >= self.max_cost_micros {
+            self.downgrade_to_suggest(format!(
+                "cost budget exhausted ({}/{} micro-USD)",
+                self.cost_micros_used, self.max_cost_micros
+            ));
+        }
     }
 
     /// Records a step and cost against the budget WITHOUT resetting `consecutive_drift_events`.
@@ -385,16 +412,23 @@ impl AutonomyPolicy {
             };
         }
 
+        // M-3: budget exhaustion downgrades to L1Suggest and requires explicit HITL
+        // (even for Read actions) so exhausted runs cannot loop indefinitely.
         if self.steps_used >= self.max_steps {
-            self.downgrade_to_suggest(format!(
+            let reason = format!(
                 "step budget exhausted ({}/{})",
                 self.steps_used, self.max_steps
-            ));
-        } else if self.cost_micros_used >= self.max_cost_micros {
-            self.downgrade_to_suggest(format!(
+            );
+            self.downgrade_to_suggest(reason.clone());
+            return AutonomyDecision::RequireHitl { reason };
+        }
+        if self.cost_micros_used >= self.max_cost_micros {
+            let reason = format!(
                 "cost budget exhausted ({}/{} micro-USD)",
                 self.cost_micros_used, self.max_cost_micros
-            ));
+            );
+            self.downgrade_to_suggest(reason.clone());
+            return AutonomyDecision::RequireHitl { reason };
         }
 
         // Contract invariant: destructive/irreversible actions NEVER bypass HITL.
@@ -413,6 +447,15 @@ impl AutonomyPolicy {
             };
         }
 
+        // M-3: enforce L4 hard-sandbox boundary BEFORE lease downgrade so L4 outside a
+        // hard sandbox fails closed with Deny rather than downgrading to L1 and allowing reads.
+        if self.level.requires_hard_sandbox() && !ctx.in_hard_sandbox {
+            return AutonomyDecision::Deny {
+                reason: "L4SandboxUnattended is strictly restricted to hard-isolated containers"
+                    .into(),
+            };
+        }
+
         // Re-validate lease for L3/L4 on every call (fail-closed + auto-downgrade).
         if self.level.requires_lease() {
             let lease_ok = match (&self.lease, signing_secret) {
@@ -422,6 +465,9 @@ impl AutonomyPolicy {
                         false
                     } else if !lease.is_time_valid(ctx.now_epoch_secs) {
                         self.downgrade_to_suggest("autonomy lease expired");
+                        false
+                    } else if self.level > lease.max_level {
+                        self.downgrade_to_suggest("policy level exceeds signed lease max_level");
                         false
                     } else if !lease.covers_scope(&ctx.scope) {
                         return AutonomyDecision::RequireHitl {
@@ -439,16 +485,9 @@ impl AutonomyPolicy {
                     false
                 }
             };
-            if !lease_ok {
-                // Policy has already been downgraded to L1Suggest; continue evaluation at L1.
-            }
-        }
-
-        if self.level.requires_hard_sandbox() && !ctx.in_hard_sandbox {
-            return AutonomyDecision::Deny {
-                reason: "L4SandboxUnattended is strictly restricted to hard-isolated containers"
-                    .into(),
-            };
+            // When `!lease_ok` the policy has already been downgraded to L1Suggest;
+            // evaluation continues at L1.
+            let _ = lease_ok;
         }
 
         match self.level {

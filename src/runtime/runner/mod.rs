@@ -1,5 +1,5 @@
 //! Bounded autonomous task execution loop connecting [`TaskQueue`], [`ModelProvider`],
-//! and [`McpToolAggregator`] under hard [`StepBudget`] guardrails.
+//! and [`McpToolAggregator`] under hard `StepBudget` guardrails.
 
 use crate::error::Result;
 use crate::runtime::approvals::{ApprovalStore, DEFAULT_APPROVAL_TTL_SECS};

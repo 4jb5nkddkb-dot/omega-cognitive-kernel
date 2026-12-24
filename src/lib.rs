@@ -168,11 +168,11 @@ pub use runtime::{
     CronSchedule, CronSensor, FileWatchConfig, FileWatchSensor, InMemoryCheckpointHook,
     InMemoryTaskQueue, InMemoryVectorIndex, MarkdownMemoryStore, McpServerPolicy,
     McpServerTransport, McpToolAggregator, McpTransport, MemoryEntry, MemoryHit, MemoryProvider,
-    MemoryQuery, ModelProvider, ModelRequest, ModelResponse, OpenAiCompatibleConfig,
-    ReflectionOutcome, ReflectionPolicy, RiskDecision, RuntimeConfig, StepBudget,
-    TaskExecutionReport, TaskQueue, TaskRecord, TaskRunner, TaskStatus, ToolAuditRecord,
-    ToolCallRequest, ToolCheckpointRecord, ToolRiskMatrix, ToolRiskTier, ToolSpec, TraceLog,
-    TraceSpanEntry, TraceStage, TraceTimeline, TriggerEvent, TriggerSource, VectorIndex,
+    MemoryQuery, ModelProvider, ModelProviderReasoningAdapter, ModelRequest, ModelResponse,
+    OpenAiCompatibleConfig, ReflectionOutcome, ReflectionPolicy, RiskDecision, RuntimeConfig,
+    StepBudget, TaskExecutionReport, TaskQueue, TaskRecord, TaskRunner, TaskStatus,
+    ToolAuditRecord, ToolCallRequest, ToolCheckpointRecord, ToolRiskMatrix, ToolRiskTier, ToolSpec,
+    TraceLog, TraceSpanEntry, TraceStage, TraceTimeline, TriggerEvent, TriggerSource, VectorIndex,
     WebhookConfig, WebhookOutcome, WebhookSensor,
 };
 #[cfg(any(feature = "runtime", feature = "async"))]

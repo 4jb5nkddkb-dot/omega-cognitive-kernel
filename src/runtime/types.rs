@@ -15,7 +15,7 @@ pub const DEFAULT_MAX_STEPS: u32 = 16;
 pub const DEFAULT_MAX_TOKENS: u64 = 64_000;
 /// Default wall-clock execution limit (in milliseconds) for a single autonomous task.
 pub const DEFAULT_WALL_CLOCK_TIMEOUT_MS: u64 = 60_000;
-/// Default capacity for the in-process broadcast [`super::EventBus`].
+/// Default capacity for the in-process broadcast `super::EventBus`.
 pub const DEFAULT_EVENT_BUS_CAPACITY: usize = 256;
 /// Default number of tasks the runtime may execute concurrently.
 pub const DEFAULT_MAX_CONCURRENT_TASKS: usize = 4;

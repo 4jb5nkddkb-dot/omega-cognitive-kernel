@@ -15,6 +15,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   WASMTIME_VERSION: v50.0.1
+  WASMTIME_SHA256: "685466455dd42a14774a86c36c8f2e45cbb9bd6d92a850139315df60a75498a5"
 
 jobs:
   changes:
@@ -61,6 +62,9 @@ jobs:
 
       - name: Check formatting
         run: cargo fmt --all -- --check
+
+      - name: Rustdoc intra-doc links
+        run: RUSTDOCFLAGS="-D rustdoc::broken-intra-doc-links" cargo doc --locked --workspace --no-deps
 
       - name: Verify crate package contents
         run: cargo package --workspace --locked --no-verify
@@ -301,6 +305,7 @@ jobs:
           set -euo pipefail
           url="https://github.com/bytecodealliance/wasmtime/releases/download/${WASMTIME_VERSION}/wasmtime-${WASMTIME_VERSION}-x86_64-linux.tar.xz"
           curl --fail --location --retry 3 "$url" -o /tmp/wasmtime.tar.xz
+          echo "${WASMTIME_SHA256}  /tmp/wasmtime.tar.xz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/wasmtime"
           tar -xJf /tmp/wasmtime.tar.xz -C "$RUNNER_TEMP/wasmtime" --strip-components=1
           echo "$RUNNER_TEMP/wasmtime" >> "$GITHUB_PATH"
@@ -334,11 +339,15 @@ jobs:
       # optional network and TOML integrations are exercised by stable CI.
       # Must use --no-default-features to disable default "std" feature.
       - name: Clippy at MSRV
-        run: cargo clippy --locked --all-targets --no-default-features --features msrv -- -D warnings
+        run: |
+          cargo clippy --locked --all-targets --no-default-features --features msrv -- -D warnings
+          cargo clippy --locked -p omega-core -p omega-agent -p omega-cli --all-targets -- -D warnings
 
       - name: Run tests at MSRV
         # --all-targets includes CLI integration tests, so enable their required binary feature.
-        run: cargo test --locked --all-targets --no-default-features --features msrv,cli --verbose
+        run: |
+          cargo test --locked --all-targets --no-default-features --features msrv,cli --verbose
+          cargo test --locked -p omega-core -p omega-agent -p omega-cli --verbose
 
   core-benchmark-smoke:
     needs: changes

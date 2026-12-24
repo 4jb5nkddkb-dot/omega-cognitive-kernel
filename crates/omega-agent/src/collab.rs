@@ -143,7 +143,29 @@ impl Default for CollabHub {
 }
 
 impl CollabHub {
+    /// Creates a new [`CollabHub`] with initial [`AutonomyPolicy`] and optional durable [`PlanStore`],
+    /// propagating any persistence load error fail-closed.
+    pub fn try_new(policy: AutonomyPolicy, plan_store: Option<Arc<dyn PlanStore>>) -> Result<Self> {
+        let initial_plan = match &plan_store {
+            Some(store) => store.load()?,
+            None => None,
+        };
+        Ok(Self {
+            policy: Mutex::new(policy),
+            plan: Mutex::new(initial_plan),
+            world_state: Mutex::new(WorldState::new()),
+            guidance: Mutex::new(VecDeque::new()),
+            events: Mutex::new(VecDeque::with_capacity(MAX_COLLAB_EVENT_HISTORY)),
+            event_seq: AtomicU64::new(0),
+            guidance_seq: AtomicU64::new(0),
+            plan_store,
+        })
+    }
+
     /// Creates a new [`CollabHub`] with initial [`AutonomyPolicy`] and optional durable [`PlanStore`].
+    ///
+    /// Falls back to an empty plan if the initial store read fails; prefer [`CollabHub::try_new`]
+    /// when persistence corruption must fail closed at startup.
     pub fn new(policy: AutonomyPolicy, plan_store: Option<Arc<dyn PlanStore>>) -> Self {
         let initial_plan = plan_store.as_ref().and_then(|s| s.load().ok().flatten());
         Self {
@@ -624,7 +646,15 @@ fn handle_connection(stream: &mut TcpStream, cfg: &CollabServerConfig, hub: &Col
             let _ = write_json_response(stream, 200, "OK", &json!({ "ok": true, "status": snap }));
         }
         ("GET", "/api/v6/events") => {
-            let since = parse_since_query(query);
+            // `?since=` wins; otherwise honour the standard SSE `Last-Event-ID` header.
+            let since = if query.split('&').any(|p| p.starts_with("since=")) {
+                parse_since_query(query)
+            } else {
+                req.headers
+                    .get("last-event-id")
+                    .and_then(|v| v.trim().parse::<u64>().ok())
+                    .unwrap_or(0)
+            };
             let events = hub.events_since(since);
             let _ = write_sse_response(stream, &events);
         }
@@ -831,8 +861,10 @@ fn write_json_response(
     stream.flush()
 }
 
+/// Writes a bounded SSE snapshot-poll response honoring `?since=<id>` / `Last-Event-ID`
+/// with an explicit `retry:` directive so browser `EventSource` clients avoid tight reconnect loops.
 fn write_sse_response(stream: &mut TcpStream, events: &[CollabEvent]) -> std::io::Result<()> {
-    let mut body = String::new();
+    let mut body = String::from("retry: 2000\n");
     if events.is_empty() {
         body.push_str(": no new events\n\n");
     } else {

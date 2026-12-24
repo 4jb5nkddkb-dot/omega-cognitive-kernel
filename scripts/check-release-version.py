@@ -44,6 +44,10 @@ def main() -> int:
         python_version = tomllib.load(handle)["package"]["version"]
 
     expected = {"Rust package": rust_version, "Python package": python_version}
+    for crate_name in ("omega-core", "omega-agent", "omega-cli"):
+        crate_toml = ROOT / "crates" / crate_name / "Cargo.toml"
+        with crate_toml.open("rb") as handle:
+            expected[f"Workspace crate ({crate_name})"] = tomllib.load(handle)["package"]["version"]
     lock_version = cargo_lock_version()
     expected["Cargo.lock (via cargo metadata)"] = lock_version
     if args.tag:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from os import PathLike
 from typing import Any, TypeAlias
+from types import TracebackType
 
 
 class Kernel:
@@ -743,10 +744,20 @@ class AgentRuntimeV6:
 
     def __init__(
         self,
-        state_dir: str = ".omega-runtime",
+        state_dir: str | PathLike[str] | None = None,
         autonomy_level: str = "l2_bounded_reversible",
     ) -> None: ...
     def autonomy_level(self) -> str: ...
+    def attach_lease(
+        self,
+        lease_id: str,
+        max_level: str,
+        allowed_scopes: list[str],
+        ttl_secs: int,
+        max_steps: int,
+        max_cost_micros: int,
+        signing_secret: bytes,
+    ) -> dict[str, Any]: ...
     def evaluate_autonomy(
         self,
         risk_tier: str,
@@ -758,7 +769,7 @@ class AgentRuntimeV6:
     def validate_plan_json(self, plan_json: str) -> dict[str, Any]: ...
     def inspect_repo_world(
         self,
-        repo_root: str,
+        repo_root: str | PathLike[str],
         watched_files: list[str] | None = None,
     ) -> dict[str, Any]: ...
     def record_negative_constraint(

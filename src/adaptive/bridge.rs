@@ -5,7 +5,7 @@
 //! - Defaults to [`AdaptiveMode::Shadow`] (non-mutating unless explicitly opened in `Active`).
 //! - Settles any pending active proposal with observed consequence feedback before issuing
 //!   a new proposal.
-//! - Only proposes bounded parameter adjustments when attribution points to [`ErrorAttribution::Model`],
+//! - Only proposes bounded parameter adjustments when attribution points to `ErrorAttribution::Model`,
 //!   ignoring `Sensor` and `Input` faults so bad sensors never corrupt policy parameters.
 
 use alloc::collections::BTreeMap;
