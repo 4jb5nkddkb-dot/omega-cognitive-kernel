@@ -299,68 +299,6 @@ impl KernelConfig {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn l2_config_bounds_nonfinite_values_and_preserves_bandit_settings() {
-        let mut layer = crate::l2::L2MetaLayer::new();
-        let config = L2Config {
-            enabled: false,
-            commit_threshold: f64::NAN,
-            commit_cooldown_steps: u64::MAX,
-            alpha_max: f64::NAN,
-            alpha_rise_rate: f64::INFINITY,
-            error_margin: f64::NAN,
-            reward_drop_margin: f64::NEG_INFINITY,
-            beta_max: f64::NAN,
-            lyapunov_gamma: f64::NAN,
-            lyapunov_epsilon: f64::INFINITY,
-            hedge_forgetting: f64::NAN,
-            hedge_learning_rate: f64::INFINITY,
-            dayan_relaxation: f64::NAN,
-            meta_cache_hit_threshold: f64::NAN,
-            ..L2Config::default()
-        };
-        config.apply_to(&mut layer);
-        assert_eq!(layer.commit_threshold, 0.82);
-        assert_eq!(layer.commit_cooldown_steps, 10_000);
-        assert_eq!(layer.controller.trust.alpha_max, 0.35);
-        assert_eq!(layer.controller.trust.rise_rate, 0.08);
-        assert_eq!(layer.controller.error_margin, 0.04);
-        assert_eq!(layer.controller.reward_drop_margin, 0.18);
-        assert_eq!(layer.controller.beta_max, 2.0);
-        assert_eq!(layer.controller.certificate.gamma, 0.05);
-        assert_eq!(layer.controller.certificate.epsilon, 0.01);
-        assert_eq!(layer.controller.experts.forgetting, 0.97);
-        assert_eq!(layer.controller.experts.learning_rate, 0.35);
-        assert_eq!(layer.controller.dayan_relaxation, 0.35);
-        assert_eq!(layer.controller.cache.hit_threshold, 0.78);
-        assert!(!layer.enabled);
-        assert!(!layer.pending_policy.committed);
-        assert!(!layer.applied_policy.committed);
-    }
-
-    #[test]
-    fn intervention_strict_blocks_alternative() {
-        let p = InterventionPolicy {
-            mode: InterventionMode::Strict,
-            max_level: InterventionLevel::SuggestAlternative,
-            friction_threshold: 1,
-            audit_escalations: true,
-        };
-        assert!(!p.may_suggest_alternative(5));
-        assert_eq!(p.effective_max_level(), InterventionLevel::RefuseToDecide);
-    }
-
-    #[test]
-    fn intervention_exploration_allows_after_threshold() {
-        let p = InterventionPolicy::default();
-        assert!(!p.may_suggest_alternative(1));
-        assert!(p.may_suggest_alternative(2));
-    }
-}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 /// Enablement settings for the L0, L1, and L2 layers.
 pub struct LayerSwitches {
@@ -615,5 +553,68 @@ impl KernelConfig {
                 l2: self.l2.enabled,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn l2_config_bounds_nonfinite_values_and_preserves_bandit_settings() {
+        let mut layer = crate::l2::L2MetaLayer::new();
+        let config = L2Config {
+            enabled: false,
+            commit_threshold: f64::NAN,
+            commit_cooldown_steps: u64::MAX,
+            alpha_max: f64::NAN,
+            alpha_rise_rate: f64::INFINITY,
+            error_margin: f64::NAN,
+            reward_drop_margin: f64::NEG_INFINITY,
+            beta_max: f64::NAN,
+            lyapunov_gamma: f64::NAN,
+            lyapunov_epsilon: f64::INFINITY,
+            hedge_forgetting: f64::NAN,
+            hedge_learning_rate: f64::INFINITY,
+            dayan_relaxation: f64::NAN,
+            meta_cache_hit_threshold: f64::NAN,
+            ..L2Config::default()
+        };
+        config.apply_to(&mut layer);
+        assert_eq!(layer.commit_threshold, 0.82);
+        assert_eq!(layer.commit_cooldown_steps, 10_000);
+        assert_eq!(layer.controller.trust.alpha_max, 0.35);
+        assert_eq!(layer.controller.trust.rise_rate, 0.08);
+        assert_eq!(layer.controller.error_margin, 0.04);
+        assert_eq!(layer.controller.reward_drop_margin, 0.18);
+        assert_eq!(layer.controller.beta_max, 2.0);
+        assert_eq!(layer.controller.certificate.gamma, 0.05);
+        assert_eq!(layer.controller.certificate.epsilon, 0.01);
+        assert_eq!(layer.controller.experts.forgetting, 0.97);
+        assert_eq!(layer.controller.experts.learning_rate, 0.35);
+        assert_eq!(layer.controller.dayan_relaxation, 0.35);
+        assert_eq!(layer.controller.cache.hit_threshold, 0.78);
+        assert!(!layer.enabled);
+        assert!(!layer.pending_policy.committed);
+        assert!(!layer.applied_policy.committed);
+    }
+
+    #[test]
+    fn intervention_strict_blocks_alternative() {
+        let p = InterventionPolicy {
+            mode: InterventionMode::Strict,
+            max_level: InterventionLevel::SuggestAlternative,
+            friction_threshold: 1,
+            audit_escalations: true,
+        };
+        assert!(!p.may_suggest_alternative(5));
+        assert_eq!(p.effective_max_level(), InterventionLevel::RefuseToDecide);
+    }
+
+    #[test]
+    fn intervention_exploration_allows_after_threshold() {
+        let p = InterventionPolicy::default();
+        assert!(!p.may_suggest_alternative(1));
+        assert!(p.may_suggest_alternative(2));
     }
 }
