@@ -2580,29 +2580,40 @@ dependencies = [
 ]
 
 [[package]]
-name = "omega-agent"
-version = "5.0.5"
+name = "omega-cognitive-agent"
+version = "6.0.0"
 dependencies = [
- "omega-core",
+ "omega-cognitive-core",
  "serde",
  "serde_json",
  "uuid",
 ]
 
 [[package]]
-name = "omega-cli"
-version = "5.0.5"
+name = "omega-cognitive-cli"
+version = "6.0.0"
 dependencies = [
  "anyhow",
  "clap",
- "omega-agent",
- "omega-core",
+ "omega-cognitive-agent",
+ "omega-cognitive-core",
  "serde_json",
 ]
 
 [[package]]
+name = "omega-cognitive-core"
+version = "6.0.0"
+dependencies = [
+ "anyhow",
+ "libm",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "omega-cognitive-kernel"
-version = "5.0.5"
+version = "6.0.0"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
@@ -2617,8 +2628,8 @@ dependencies = [
  "libm",
  "notify",
  "notify-types",
- "omega-agent",
- "omega-core",
+ "omega-cognitive-agent",
+ "omega-cognitive-core",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
@@ -2635,17 +2646,6 @@ dependencies = [
  "tracing-subscriber",
  "ureq",
  "url",
- "uuid",
-]
-
-[[package]]
-name = "omega-core"
-version = "5.0.5"
-dependencies = [
- "anyhow",
- "libm",
- "serde",
- "serde_json",
  "uuid",
 ]
 

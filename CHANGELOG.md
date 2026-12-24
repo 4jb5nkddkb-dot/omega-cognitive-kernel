@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [6.0.0] - 2026-12-24
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v6.0.0.md).
+
+### Architecture & Workspace (`#534`, `#535`)
+- **Cargo Workspace & Frozen `v6.0` Contracts:** Split the codebase into a clean Cargo workspace (`omega-cognitive-core` `no_std + alloc`, `omega-cognitive-agent`, `omega-cognitive-cli` shipping the `omega-agent` binary, plus the root `omega-cognitive-kernel` facade crate) while preserving `no_std`, WASM, MSRV 1.89, `#![forbid(unsafe_code)]`, and zero new external dependencies.
+- **Graded Autonomy (`L0`–`L4`, default `L2BoundedReversible`):** Added `AutonomyLevel`, `AutonomyPolicy`, and HMAC-SHA256 signed `AutonomyLease` with automatic downgrade on budget, TTL, or consecutive drift violations; `ActionRiskTier::Destructive` remains fail-closed behind single-use HITL approval across all levels.
+
+### Planning, Reasoning & North Star Repo Bug-Fixing (`#536`)
+- **Durable `PlanGraph` & Tiered `ReasoningRouter`:** Added `GoalSpec`, acyclic `PlanGraph` DAG scheduling, fail-closed downstream freezing, bounded `PlanPatch` local replanning, `PlanFileStore` atomic persistence, and multi-tier `ReasoningRouter` (`Fast` / `Planner` / `Verifier`) with automatic failover, circuit breaker cooldown, and JSON schema repair.
+- **Autonomous Git Repo Bug-Fixing (`GitRepoHandler`):** Added canonical path-containment validation, strict bare-binary allowlists, exact byte-level + Git `HEAD` rollback checkpoints, and the `PlanExecutor` autonomous execution loop (plus `ModelProviderReasoningAdapter` bridging Ollama/OpenAI-compatible providers).
+
+### World Model, Memory & Active Tool Orchestration (`#537`, `#538`)
+- **Explicit Multimodal `WorldState` & Drift Attribution (`#537`):** Added `WorldState`, `StateDelta`, `StatePredicate`, `RepoPerceptionAdapter`, `MultimodalSummaryAdapter`, and `CompositePerception` distinguishing `SensorDegraded`, `EnvironmentTampered`, and `ModelMismatch`.
+- **Hybrid Memory, Alaya v6 Skills & Tool Synthesis (`#538`):** Added `HybridMemoryStore` (BM25 + signed-hash dense vector RRF + Unicode/CJK tokenization), SHA-256 tamper-sealed & revocable `ParameterizedSkill` distillation, `NegativeConstraint` failure-lesson injection, `ToolRegistry` Top-K semantic selection, `ToolPipeline`, and fail-closed `SkillSynthesizer`.
+
+### Collaboration, CLI, Python `AgentRuntimeV6` & Security Hardening (`#539`, `#540`, `#541`)
+- **Authenticated HTTP + SSE Collab Protocol & `omega-agent` CLI (`#539`):** Added `CollabHub` / `CollabServer` (`/api/v6/*` with constant-time Bearer auth, strict CSRF `Origin` + `Sec-Fetch-Site` enforcement, bounded concurrency, `Last-Event-ID` + `retry` SSE), `omega-agent` CLI (`contract`, `autonomy-check`, `plan-validate`, `fix-repo`, `world-inspect`, `memory-consolidate`, `top`, `collab-serve`), and Python `AgentRuntimeV6` + `v6_contract_manifest()`.
+- **Comprehensive P0 & P1 Security & Reliability Hardening (`#540`, `#541`):** Closed all 22 audit findings (3 Critical, 8 High, 7 Medium, 4 Low): `effective_risk_tier` cross-checking, command-flag/path-prefix & `git push` option-injection blocking, ASCII token-based `SkillSynthesizer` static auditing + Verifier-first gate order + bounded `0o700` isolated test runner, post-canonical `.git` symlink blocking, drift-streak preservation across replans, Slowloris/HTTP-smuggling defenses, half-open per-role circuit breakers, full-field length-prefixed skill SHA-256 + single-pass JSON-safe substitution, `PlanNodeStatus::Approved` HITL handoff with KillSwitch enforcement, transitive LIFO multi-checkpoint rollback, capacity caps & TOCTOU-free persistence, `black_box` `ct_eq`, `TokenBook` bounds, `mypy`-clean `.pyi` stubs + Python `AgentRuntimeV6` pytest coverage, zero broken `rustdoc` links, Wasmtime SHA-256 pinning, and MSRV workspace CI coverage.
+
 ## [5.0.5] - 2026-12-23
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v5.0.5.md).

@@ -76,7 +76,7 @@ jobs:
               )
               assert n == 1, f"Failed to bump {path}"
               updated = re.sub(
-                  r'(omega-(?:core|agent|cli)\s*=\s*\{\s*version\s*=\s*")'
+                  r'(omega-(?:core|agent|cli)\s*=\s*\{[^}]*version\s*=\s*")'
                   + re.escape(old_ver)
                   + r'"',
                   rf'\g<1>{new_ver}"',
@@ -100,15 +100,20 @@ jobs:
 
           bump_lock(
               "Cargo.lock",
-              ["omega-cognitive-kernel", "omega-core", "omega-agent", "omega-cli"],
+              [
+                  "omega-cognitive-kernel",
+                  "omega-cognitive-core",
+                  "omega-cognitive-agent",
+                  "omega-cognitive-cli",
+              ],
           )
           bump_lock(
               "bindings/python/Cargo.lock",
               [
                   "omega-cognitive-kernel",
                   "omega-cognitive-kernel-python",
-                  "omega-core",
-                  "omega-agent",
+                  "omega-cognitive-core",
+                  "omega-cognitive-agent",
               ],
           )
 

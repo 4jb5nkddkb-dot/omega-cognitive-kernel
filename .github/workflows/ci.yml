@@ -71,8 +71,8 @@ jobs:
 
       - name: Check std-only library dependency surface
         run: cargo check --locked --lib --no-default-features --features std
-      - name: Check omega-core no_std crate boundary
-        run: cargo check --locked -p omega-core --no-default-features
+      - name: Check omega-cognitive-core no_std crate boundary
+        run: cargo check --locked -p omega-cognitive-core --no-default-features
       - name: Check all feature combinations
         run: cargo check --locked --all-features
       - name: Clippy
@@ -341,13 +341,13 @@ jobs:
       - name: Clippy at MSRV
         run: |
           cargo clippy --locked --all-targets --no-default-features --features msrv -- -D warnings
-          cargo clippy --locked -p omega-core -p omega-agent -p omega-cli --all-targets -- -D warnings
+          cargo clippy --locked -p omega-cognitive-core -p omega-cognitive-agent -p omega-cognitive-cli --all-targets -- -D warnings
 
       - name: Run tests at MSRV
         # --all-targets includes CLI integration tests, so enable their required binary feature.
         run: |
           cargo test --locked --all-targets --no-default-features --features msrv,cli --verbose
-          cargo test --locked -p omega-core -p omega-agent -p omega-cli --verbose
+          cargo test --locked -p omega-cognitive-core -p omega-cognitive-agent -p omega-cognitive-cli --verbose
 
   core-benchmark-smoke:
     needs: changes
