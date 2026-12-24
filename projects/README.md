@@ -6,16 +6,30 @@
 
 | 项目 | 基线 | 状态 | 入口 |
 | --- | --- | --- | --- |
-| **v4.2 Hardening & Adoption** | `v4.1.2` | 进行中（`v4.1.3` 减熵收敛与首跑收工 → `v4.2.0` ARM64 分发与低门槛采用） | [路线图](./v4.2-hardening-and-adoption/ROADMAP.md) |
+| **v6.0 Bounded Autonomous Agent** | `v5.0.5` | 已发布（`v6.0.0` 三端已发：4-crate Cargo Workspace、`L2BoundedReversible`、`PlanGraph`、`WorldState`、`HybridMemoryStore`、`omega-agent`、Python `AgentRuntimeV6` 与 P0/P1 安全加固） | [路线图](../docs/ROADMAP_v6.0.md) / [契约](../docs/CONTRACTS_v6.0.md) |
+| **v5.0 Subtraction & Contracts** | `v4.5.0` | 已发布（`v5.0.0`–`v5.0.5` 三端已发：减法清理孤立模块、冻结 `V5ContractManifest`、`Vault v3` 与全链路安全加固） | [路线图](../docs/ROADMAP_v5.0.md) / [契约](../docs/CONTRACTS_v5.0.md) |
+| **v4.2 Hardening & Adoption** | `v4.1.2` | 已发布（`v4.1.3`–`v4.5.0` 三端已发，含 ARM64 分发、3 分钟双轨上手与 Docker 沙箱集群） | [路线图](./v4.2-hardening-and-adoption/ROADMAP.md) |
 | **v4.0 Dual-Brain Computer Use** | `v3.2.1` | 已发布（`v4.0.0`–`v4.1.2` 三端已发，实机跑通公网自愈与百倍宏复现） | [路线图](./v4.0-dual-brain-computer-use/ROADMAP.md) |
-| **v3.0 Omega Agent Runtime** | `v2.1.0` | 已发布（`v3.0.0`–`v3.2.0` 三端已发，`PH-052`+ 持续加固） | [路线图](./v3.0-agent-runtime/ROADMAP.md) |
+| **v3.0 Omega Agent Runtime** | `v2.1.0` | 已发布（`v3.0.0`–`v3.2.1` 三端已发，`PH-052`+ 持续加固） | [路线图](./v3.0-agent-runtime/ROADMAP.md) |
 | **v2.1 Omega Gatekeeper** | `v2.0.0` | 已发布（`v2.1.0` 三端已发） | [路线图](./v2.1-gatekeeper/ROADMAP.md) |
 | **v2.0 MCP Guard** | `v1.8.3` | 已发布（`v2.0.0` 三端已发） | [路线图](./v2.0-mcp-guard/ROADMAP.md) |
 | **v1.8.2 Production Hardening** | `v1.8.1` | 已完成（`v1.8.2` / `v1.8.3` 三端已发） | [项目章程](./v1.8.2-production-hardening/README.md) |
 
-### v4.2 Hardening & Adoption
+### v6.0 Bounded Autonomous Agent（已发布 `v6.0.0`）
 
-该项目在 `v4.1.2`（及 `PR #463` 阿赖耶宏复现自动收工）全仓库实测基线上推进 `v4.1.3 → v4.2.0` 演进，严格对齐 [POSITIONING.md](../POSITIONING.md)，不堆砌新概念模块，聚焦首跑 `Witness #1` 即时收工、拆分超千行热点文件、`docs/` 归档分层、补齐 ARM64 分发路径与降低外部开发者 3 分钟上手门槛。
+该项目在 `v5.0.5` 安全控制面基线上演进为双层有界自主智能体工作区，落地 4 个可发布 crate（`omega-cognitive-core` / `omega-cognitive-agent` / `omega-cognitive-cli` / `omega-cognitive-kernel`）、默认 `L2BoundedReversible` 自主阶梯、HMAC 签名 `AutonomyLease`、`PlanGraph` DAG 局部重规划、多模态 `WorldState` 漂移归因、`HybridMemoryStore` 与阿赖耶 v6 `ParameterizedSkill`、`ToolRegistry`/`SkillSynthesizer`、鉴权 HTTP+SSE 协作协议、`omega-agent` CLI 与 Python `AgentRuntimeV6`，并完成 22 项 P0/P1 安全加固后三端发布。
+
+执行入口：[v6.0 路线图](../docs/ROADMAP_v6.0.md)、[v6.0 冻结契约](../docs/CONTRACTS_v6.0.md)、[v6.0.0 发布说明](../docs/releases/RELEASE_NOTES_v6.0.0.md)。
+
+### v5.0 Subtraction & Contracts（已发布 `v5.0.0`–`v5.0.5`）
+
+该项目聚焦大版本减法与契约冻结，清理零调用孤立模块、冻结 `V5ContractManifest` 并完成 `Vault v3`、单调租约时钟与多轮安全审计修复。
+
+执行入口：[v5.0 路线图](../docs/ROADMAP_v5.0.md)、[v5.0 冻结契约](../docs/CONTRACTS_v5.0.md)。
+
+### v4.2 Hardening & Adoption（已发布）
+
+该项目在 `v4.1.2`（及 `PR #463` 阿赖耶宏复现自动收工）全仓库实测基线上完成了 `v4.1.3 → v4.2.0`（及后续 `v4.3.0`–`v4.5.0`）演进，严格对齐 [POSITIONING.md](../POSITIONING.md)，聚焦首跑 `Witness #1` 即时收工、拆分热点文件、`docs/` 归档分层、ARM64 分发路径与 3 分钟上手门槛。
 
 执行入口：[v4.2 Hardening & Adoption 路线图](./v4.2-hardening-and-adoption/ROADMAP.md)。
 

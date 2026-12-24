@@ -4,13 +4,16 @@
 
 ## 1. 核心入口（Quickstart & Product）
 
+- [ROADMAP_v6.0.md](./ROADMAP_v6.0.md) — `v6.0.0` 有界自主智能体路线图（4-crate Cargo Workspace、`L2BoundedReversible`、`PlanGraph`、`WorldState`、`HybridMemoryStore`、`omega-agent` CLI）
+- [CONTRACTS_v6.0.md](./CONTRACTS_v6.0.md) — `v6.0` 冻结契约规范（`V6ContractManifest`、`AutonomyLevel`、`PlanGraph`、`WorldState`、工作区边界）
 - [THREE_MINUTE_QUICKSTART.md](./THREE_MINUTE_QUICKSTART.md) — 3 分钟双轨外部体验路径（Track A MCP 代理 & Track B 一键控制台 `/sandbox`）
 - [quickstart.md](./quickstart.md) — 5 分钟快速上手与基本用法
 - [PRODUCT.md](./PRODUCT.md) — 产品定位、核心价值与交付形态
+- [CORE_CONCEPTS_ZH.md](./CORE_CONCEPTS_ZH.md) — L0/L1/L2 核心概念中文对照说明
 - [INTEGRATING.md](./INTEGRATING.md) — Rust / Python / HTTP 集成指南
 - [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) — 常见报错与排查手册
 - [BACKLOG_IDEAS.md](./BACKLOG_IDEAS.md) — 创意冷冻箱（未达三问门槛的暂缓想法）
-- [MODULE_AND_FEATURE_AUDIT.md](./MODULE_AND_FEATURE_AUDIT.md) — 边缘模块与 17 个 Cargo Feature 矩阵治理审计（v4.2.0）
+- [MODULE_AND_FEATURE_AUDIT.md](./MODULE_AND_FEATURE_AUDIT.md) — 边缘模块与 Cargo Feature 矩阵治理审计（历史 `v4.2.0` 审计记录）
 
 ## 2. Track A：MCP 安全代理与多租户治理
 
@@ -24,10 +27,11 @@
 - [TOOL_GATE.md](./TOOL_GATE.md) — 工具门控与安全边界
 - [PYTHON_GATEKEEPER.md](./PYTHON_GATEKEEPER.md) — Python 侧门控集成
 
-## 3. Track B：双脑防漂移、控制台与自适应执行
+## 3. Track B & Track C：双脑防漂移、沙箱集群与自主智能体运行时
 
 - [CONTROL_PANEL_QUICKSTART.md](./CONTROL_PANEL_QUICKSTART.md) — Omega 双脑本地控制台（`omega-control-panel.py`）与 `/sandbox` 练兵场指南
-- [AGENT_RUNTIME.md](./AGENT_RUNTIME.md) — Agent 运行时架构与执行契约
+- [DOCKER_SANDBOX_FLEET.md](./DOCKER_SANDBOX_FLEET.md) — 硬隔离 Docker 沙箱集群与工程工具链（OpenSCAD / SolveSpace / KiCad）指南
+- [AGENT_RUNTIME.md](./AGENT_RUNTIME.md) — Agent 运行时架构与执行契约（`omega-kernel daemon` 与 `v6.0` `omega-agent`）
 - [CLOSED_LOOP.md](./CLOSED_LOOP.md) — `Shan -> NotShan -> ShanAgain` 见证闭环机制
 - [INTERVENTION_POLICY.md](./INTERVENTION_POLICY.md) — 人工介入与熔断策略
 - [ADAPTIVE_V1.md](./ADAPTIVE_V1.md) — Adaptive V1 自适应策略与合规规范
@@ -38,6 +42,7 @@
 
 ## 4. 内核契约、安全与跨平台
 
+- [CONTRACTS_v5.0.md](./CONTRACTS_v5.0.md) / [ROADMAP_v5.0.md](./ROADMAP_v5.0.md) — `v5.0` 减法路线图与冻结契约（`V5ContractManifest`）
 - [KERNEL_V1_CONTRACTS.md](./KERNEL_V1_CONTRACTS.md) — 内核 V1 稳定契约
 - [persistence-privacy.md](./persistence-privacy.md) — 持久化与隐私保护
 - [vault-encryption.md](./vault-encryption.md) — 本地加密保险库

@@ -2,7 +2,7 @@
 
 Python bindings for the training-free, auditable `RuleEffect` adaptation runtime. The package version is read dynamically from `bindings/python/Cargo.toml`, keeping it aligned with the Rust source.
 
-**Status:** stable `v3.2.1` release (source version **3.2.1**). The default observer and executor are simulations; L1 self-modification is disabled by default and bounded L2 modulation is enabled.
+**Status:** stable `v6.0.0` release (source version **6.0.0**). Includes the `v6.0` Bounded Autonomous Agent runtime (`AgentRuntimeV6`, defaulting to `L2BoundedReversible` with fail-closed HITL destructive gates), `AdaptiveGuard` / `ScopedAdaptiveGuard`, `RuntimeController`, `DualBrainController`, and the simulated L0/L1/L2 `Kernel` (L1 self-modification disabled by default; bounded L2 modulation enabled).
 
 ## Install
 
@@ -35,16 +35,35 @@ with ok.AdaptiveGuard.active({"max_concurrency": 4.0, "retry_backoff_ms": 40.0})
 
 For an end-to-end live local HTTP `429` comparison (`Shadow` vs `Active`), see [examples/python/http_rate_limit_guard.py](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/examples/python/http_rate_limit_guard.py) and its measured report [reports/http-rate-limit-guard-2026-12-01.md](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/blob/main/reports/http-rate-limit-guard-2026-12-01.md).
 
-| Class | When to use |
+| Class / Function | When to use |
 | :--- | :--- |
+| **`AgentRuntimeV6` / `v6_contract_manifest()`** | **`v6.0` Bounded Autonomous Agent bridge:** default `L2BoundedReversible` autonomy evaluation, HMAC-signed `AutonomyLease` attachment, `PlanGraph` validation, repo `WorldState` inspection, `NegativeConstraint` hybrid memory, and top-K semantic tool selection. |
 | **`AdaptiveGuard`** | Default choice for external apps: thread-safe, auto-managed IDs, native `dict` returns, `keep`/`shadow`/`active` modes, optional `ParameterBound` clamping. |
 | **`ScopedAdaptiveGuard`** | Multi-route / multi-upstream namespace manager isolating one `AdaptiveGuard` per scope with aggregated `scope="..."` Prometheus metrics. |
 | **`AdaptiveSession`** | Low-level Adaptive Kernel Protocol v1 host integration with caller-controlled idempotency keys and JSON receipts. |
 | **`ClosedLoopSession`** | Preset-driven external telemetry loop with `PolicySchema` bounds and checkpoint rollback. |
 | **`Kernel`** | Full simulated L0/L1/L2 kernel loop, checkpoints, trajectory replay, and Prometheus metrics. |
-| **`RuntimeController`** | Autonomous Agent Runtime control plane (`v3.0.0`): inject daemon trigger events, inspect runtime/memory/trace status, and manage HITL approval tickets. |
+| **`RuntimeController`** | Autonomous Agent Runtime control plane (`v3.0.0+`): inject daemon trigger events, inspect runtime/memory/trace status, and manage HITL approval tickets. |
+| **`DualBrainController`** | Dual-brain Fast/Slow escalation and Alaya macro distillation controller (`v4.0.0+`). |
 
-### `RuntimeController` Quick start (`v3.0.0` Agent Runtime)
+### `AgentRuntimeV6` Quick start (`v6.0.0` Bounded Autonomous Agent)
+
+```python
+import omega_cognitive_kernel_python as ok
+
+manifest = ok.v6_contract_manifest()
+print(manifest["series"], manifest["default_autonomy_level"])  # v6 l2_bounded_reversible
+
+rt = ok.AgentRuntimeV6(state_dir=".omega-v6")
+# Reversible checkpointed write executes autonomously at L2:
+print(rt.evaluate_autonomy("input", "src/lib.rs", has_checkpoint=True))
+# Destructive actions always fail closed behind HITL approval:
+print(rt.evaluate_autonomy("destructive", "git:push", has_checkpoint=True))
+# Inspect git/workspace WorldState (releases GIL):
+world = rt.inspect_repo_world(".")
+```
+
+### `RuntimeController` Quick start (`v3.0.0+` Agent Runtime)
 
 ```python
 import omega_cognitive_kernel_python as ok
@@ -136,6 +155,8 @@ You can also pass the optional `policy_schema_json` parameter to `ClosedLoopSess
 - Observability: `KernelMetricsSnapshot` is a read-only snapshot of current counts, scalar gauges, and L2 gate state; `replay_trajectory`, `AuditLog.beside_state`, `read_all`, `tail`, `poll_after`, and `summarize`.
 - `CheckpointStore`: read persisted checkpoint metadata and snapshots.
 - `ClosedLoopSession`: closed-loop control session supporting all 7 `(L0, L1, L2)` presets (`deterministic`, `hot_patcher`, `meta_guard`, `fast_adapt`, `steady_prior`, `control_plane`, `full_kernel`), with `from_preset`, `switches_json`, `step_internal_json`, and `step_external_json`.
+- `AgentRuntimeV6` & `v6_contract_manifest()`: `v6.0` Bounded Autonomous Agent bridge (`autonomy_level`, `attach_lease`, `evaluate_autonomy`, `trip_kill_switch`, `validate_plan_json`, `inspect_repo_world`, `record_negative_constraint`, `matching_constraints`, `consolidate_memory`, `select_top_k_tools`).
+- `RuntimeController` & `DualBrainController`: daemon/approval control plane (`inject_event`, `status`, `list_approvals`, `approve`) and dual-brain Fast/Slow + Alaya macro controller.
 - `AttributionTracker`: Rust-core-backed thread-safe error attribution classifier (`none`/`sensor`/`model`/`input`) and `shan`/`not_shan` hysteresis streak tracker.
 - `AdaptiveGuard` & `ScopedAdaptiveGuard`: Rust-core-backed thread-safe guardrails for single-route and multi-route adaptive control (`keep`/`shadow`/`active`, `set_bounds`, `clamp_params`, `propose_and_apply`, `record_outcome`, `record_unknown`, `recommend_recovery`, `stats`/`all_stats`, and `to_prometheus_text`).
 

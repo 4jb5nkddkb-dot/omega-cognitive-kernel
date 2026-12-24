@@ -38,21 +38,21 @@ Replaces all-or-nothing execution toggles with an explicit 5-level autonomy cont
 
 - **Model-Agnostic Tiered Routing:** `ReasoningRouter` separates `Fast`, `Planner`, and `Verifier` roles so verification never relies on uncorroborated self-scoring by the same unchecked execution step.
 - **Schema Enforcement & Failover:** Planner outputs and tool arguments undergo JSON Schema validation with bounded repair retries (`<= 2`), failing closed if still invalid; upstream 429/5xx failures route through `AdaptiveGuard`-backed failover.
-- **Active Tool Orchestration:** `ToolRegistry` provides top-K semantic tool selection, `ToolPipeline` executes deterministic read/transform chains without redundant LLM round-trips, and synthesized skills must pass hard-isolated `omega-sandbox` static audits and unit tests before registration.
+- **Active Tool Orchestration:** `ToolRegistry` provides top-K semantic tool selection, `ToolPipeline` executes deterministic read/transform chains without redundant LLM round-trips, and `SkillSynthesizer` enforces Verifier-first review, ASCII token-based static auditing, and isolated `0o700` unit-test execution before registration.
 
 ---
 
 ## Contract 4 — WorldState, Hybrid Memory & Alaya v6 Skills (`world_state_contract_version = 1`, `skill_schema_version = 1`)
 
-- **Explicit Incremental `WorldState`:** Unifies repository/compiler/test state, filesystem snapshots, process/container status, and browser DOM/vision summaries with timestamps, confidence, and source anchor hashes.
-- **Structured `StateDelta`:** Every `PlanNode` compares expected vs. observed state deltas, feeding structured error attribution into `AttributionTracker` and the replanner.
-- **Hybrid Memory & `ParameterizedSkill` (Alaya v6):** Combines persistent SQLite vector search and FTS5 (BM25) via Reciprocal Rank Fusion (RRF), distills verified `ShanAgain` trajectories into typed, revocable, TTL-bounded skills, and injects `NegativeConstraint` lessons from past failures and HITL denials into future planning prompts.
+- **Explicit Incremental `WorldState`:** Unifies repository/compiler/test state, filesystem snapshots, process/container status, and multimodal summaries with timestamps, confidence, and source anchor hashes.
+- **Structured `StateDelta`:** Every `PlanNode` compares expected vs. observed state deltas, separating `SensorDegraded`, `EnvironmentTampered`, and `ModelMismatch` for `AttributionTracker` and the replanner.
+- **Hybrid Memory & `ParameterizedSkill` (Alaya v6):** `HybridMemoryStore` combines BM25 lexical search (with Unicode/CJK tokenization) and signed feature-hashed dense vector search via Reciprocal Rank Fusion (RRF), distills verified `ShanAgain` trajectories into SHA-256 tamper-sealed, instantly revocable, TTL-bounded skills, and injects `NegativeConstraint` lessons from past failures and HITL denials into future planning prompts.
 
 ---
 
 ## Contract 5 — Workspace Core Surface & v5 Heritage (`workspace_layout_version = 1`)
 
-- **Cargo Workspace Split:** `crates/omega-core` (`no_std + alloc`), `crates/omega-agent` (`std`), `crates/omega-cli` (`omega-kernel` binary), and the root `omega-cognitive-kernel` facade crate preserving downstream Rust, Python (`PyO3`), and `portable/no_std_probe` compatibility.
-- **Inherited v5 Contracts:** Preserves `policy_version = 5`, `akashic_ledger_version = 5`, `core_surface_version = 5`, `weights_payload_version = 2`, and `snapshot_schema_version` (anchored at `7` until Phase 1 introduces forward-migrating schema `8`).
+- **Cargo Workspace Split:** `crates/omega-core` (published crate `omega-cognitive-core`, lib `omega_core`, `no_std + alloc`), `crates/omega-agent` (published crate `omega-cognitive-agent`, lib `omega_agent`, `std`), `crates/omega-cli` (published crate `omega-cognitive-cli`, lib `omega_cli`, binary `omega-agent`), and the root `omega-cognitive-kernel` facade crate (shipping `omega-kernel`, `omega-audit-panel`, optional `omega-dashboard`, and preserving downstream Rust, Python `PyO3`, and `portable/no_std_probe` compatibility).
+- **Inherited v5 Contracts:** Preserves `policy_version = 5`, `akashic_ledger_version = 5`, `core_surface_version = 5`, `weights_payload_version = 2`, and `snapshot_schema_version = 7`.
 - **Portability & Safety Invariants:** `#![forbid(unsafe_code)]`, `no_std + alloc`, `wasm32`, Rust `1.89` MSRV, Python `3.10–3.15` wheels, and zero production `unwrap()`/`expect()`.
 - **Compatibility Rule (`V6ContractManifest::is_compatible_with`):** Series (`"v6"`) and all contract version numbers must match exactly; peer on-disk schema versions (`snapshot_schema_version`, `weights_payload_version`) must be `<=` the local build's supported versions.

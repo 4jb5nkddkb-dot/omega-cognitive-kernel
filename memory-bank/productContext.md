@@ -8,7 +8,7 @@ The product is an auditable adaptive loop for agents and applications that need 
 
 A Rust integrator can call `Kernel::new`, `Kernel::open`, `Kernel::with_state_path`, or `Kernel::with_adapters_and_path`. The main operations are `step`, `run`, `status`, `save`, `load`, `checkpoint`, `rollback`, `audit_summary`, `audit_tail`, `replay_trajectory`, `set_event_hook`, `set_strategy_weight`, `set_l2_enabled`, and `observe_l2_consequence`.
 
-The CLI exposes the same operational model through the `omega-kernel` binary, including demo, run, status/status JSON, audit, replay, and L2 benchmark flows. The optional GUI dashboard and audit panel consume persisted state/audit/replay data. Python exposes `Kernel`, `AuditLog`, and `CheckpointStore` through the PyO3 module `omega_cognitive_kernel_python`.
+The CLI exposes the operational model through `omega-kernel` (demo, run, status, audit, replay, MCP proxy/view, daemon, dual-brain control panel, and L2 benchmarks) and `omega-agent` (`v6.0` contract, autonomy-check, plan-validate, fix-repo, world-inspect, memory-consolidate, top, collab-serve). The optional GUI dashboard and audit panel consume persisted state/audit/replay data. Python exposes `AgentRuntimeV6`, `v6_contract_manifest()`, `AdaptiveGuard`, `ScopedAdaptiveGuard`, `RuntimeController`, `DualBrainController`, `Kernel`, `ClosedLoopSession`, `AdaptiveSession`, `AuditLog`, and `CheckpointStore` through the PyO3 module `omega_cognitive_kernel_python`.
 
 ## Product behavior users must understand
 
@@ -24,4 +24,4 @@ Checkpoints store complete snapshots beside the state file. A rollback restores 
 
 ## Licensing and boundary
 
-The public core is MIT-licensed. The repository documentation keeps hosted multi-tenant services, managed policy packs, and enterprise control-plane concepts outside the default public core. These are product boundary statements, not implemented runtime capabilities in the current source tree.
+The public core is dual-licensed under `MIT OR Apache-2.0`. The repository documentation keeps hosted multi-tenant services, managed policy packs, and enterprise control-plane concepts outside the default public core. These are product boundary statements, not implemented runtime capabilities in the current source tree.

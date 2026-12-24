@@ -14,9 +14,9 @@ Every feature merged into `main` must directly strengthen at least one of these 
 2. **Long-Horizon Planning, World State & Anti-Drift Control**
    - Durable `PlanGraph` decomposition with explicit postconditions and bounded local `PlanPatch` replanning, incremental `WorldState` / `StateDelta` perception, `Shan -> NotShan -> ShanAgain` state machine with hysteresis, `EntropyWatchdog`, and multi-tier `ReasoningRouter` (`Fast` / `Planner` / `Verifier`).
 3. **Auditable Experience Generalization & Active Tool Orchestration**
-   - Hybrid SQLite vector + FTS5 memory, durable revocable `ParameterizedSkill` (Alaya v6) macros, `NegativeConstraint` failure-lesson injection, semantic `ToolRegistry`, deterministic `ToolPipeline`, and hard-isolated sandbox skill synthesis — without black-box online weight mutation.
+   - `HybridMemoryStore` (BM25 + signed feature-hashed dense vector RRF), durable SHA-256 tamper-sealed & revocable `ParameterizedSkill` (Alaya v6) macros, `NegativeConstraint` failure-lesson injection, semantic `ToolRegistry`, deterministic `ToolPipeline`, and fail-closed sandbox skill synthesis (`SkillSynthesizer`) — without black-box online weight mutation.
 4. **Tamper-Evident Audit & Portable Workspace Core**
-   - Append-only hash-chained audit ledger (Akashic), encrypted local persistence (`Vault v3` / `ChaCha20-Poly1305`), `#![forbid(unsafe_code)]`, and Cargo Workspace separation (`omega-core` `no_std + alloc` / WASM + `omega-agent` + `omega-cli` + Python SDK).
+   - Append-only hash-chained audit ledger (Akashic), encrypted local persistence (`Vault v3` / `XChaCha20-Poly1305`), `#![forbid(unsafe_code)]`, and Cargo Workspace separation (`omega-cognitive-core` `no_std + alloc` / WASM + `omega-cognitive-agent` + `omega-cognitive-cli` shipping `omega-agent` + root `omega-cognitive-kernel` facade + Python SDK).
 
 ---
 
