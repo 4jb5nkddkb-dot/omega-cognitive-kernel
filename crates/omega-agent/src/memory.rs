@@ -1,7 +1,7 @@
 //! Hybrid Episodic/Semantic/Procedural Memory (BM25 + Persistent Dense Vector RRF),
 //! Alaya v6 [`ParameterizedSkill`] distillation with SHA-256 tamper verification &
 //! instant revocation, [`NegativeConstraint`] failure-lesson injection, and offline
-//! [`ConsolidationJob`] (`v6.0` Phase 3).
+//! `ConsolidationJob` (`v6.0` Phase 3).
 //!
 //! No black-box online model weight mutation: all learned experience is explicit,
 //! inspectable, bounded by TTL, cryptographically fingerprinted, and revocable.
@@ -13,8 +13,8 @@ use omega_core::safety::crypto::{hex_encode, sha256};
 use omega_core::{OmegaError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,6 +22,18 @@ static MEMORY_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Default embedding dimension for the built-in deterministic [`HashedNgramEmbedder`].
 pub const DEFAULT_EMBEDDING_DIM: usize = 64;
+
+/// Maximum persisted [`MemoryRecord`] entries retained in [`HybridMemoryStore`].
+pub const MAX_MEMORY_RECORDS: usize = 4_096;
+
+/// Maximum persisted [`ParameterizedSkill`] entries retained in [`HybridMemoryStore`].
+pub const MAX_SKILLS: usize = 1_024;
+
+/// Maximum persisted [`NegativeConstraint`] entries retained in [`HybridMemoryStore`].
+pub const MAX_NEGATIVE_CONSTRAINTS: usize = 1_024;
+
+/// Maximum serialized [`HybridMemoryStore`] file size accepted by [`HybridMemoryStore::load_from`] (16 MiB).
+pub const MAX_MEMORY_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Default Reciprocal Rank Fusion smoothing constant (`k = 60`).
 const RRF_K: f64 = 60.0;
@@ -75,16 +87,20 @@ impl HashedNgramEmbedder {
 impl Embedder for HashedNgramEmbedder {
     fn embed(&self, text: &str) -> Vec<f32> {
         let mut vec = vec![0.0_f32; self.dim];
-        let lower = text.to_ascii_lowercase();
+        let lower = text.to_lowercase();
 
         for token in tokenize(&lower) {
-            let bucket = fnv1a_64(token.as_bytes()) as usize % self.dim;
-            vec[bucket] += 2.0;
+            let h = fnv1a_64(token.as_bytes());
+            let bucket = (h as usize) % self.dim;
+            let sign = if (h >> 63) == 0 { 1.0_f32 } else { -1.0_f32 };
+            vec[bucket] += sign * 2.0;
             let bytes = token.as_bytes();
             if bytes.len() >= 3 {
                 for tri in bytes.windows(3) {
-                    let b = fnv1a_64(tri) as usize % self.dim;
-                    vec[b] += 1.0;
+                    let th = fnv1a_64(tri);
+                    let b = (th as usize) % self.dim;
+                    let tsign = if (th >> 63) == 0 { 1.0_f32 } else { -1.0_f32 };
+                    vec[b] += tsign;
                 }
             }
         }
@@ -454,7 +470,7 @@ pub struct NegativeConstraint {
     pub hit_count: u32,
 }
 
-/// Summary produced by [`ConsolidationJob::run`].
+/// Summary produced by `ConsolidationJob::run`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConsolidationSummary {
     /// Expired skills pruned during consolidation.
@@ -515,13 +531,56 @@ impl HybridMemoryStore {
         }
         self.memories.retain(|m| m.id != record.id);
         self.memories.push(record);
+        self.enforce_memory_cap();
         Ok(())
+    }
+
+    fn enforce_memory_cap(&mut self) {
+        if self.memories.len() <= MAX_MEMORY_RECORDS {
+            return;
+        }
+        // Evict lowest-importance, oldest entries first.
+        self.memories.sort_by(|a, b| {
+            b.importance
+                .total_cmp(&a.importance)
+                .then_with(|| b.created_at_epoch_secs.cmp(&a.created_at_epoch_secs))
+        });
+        self.memories.truncate(MAX_MEMORY_RECORDS);
+    }
+
+    fn enforce_skill_cap(&mut self) {
+        while self.skills.len() > MAX_SKILLS {
+            let evict_id = self
+                .skills
+                .iter()
+                .min_by_key(|(_, s)| (s.success_count, s.issued_at_epoch_secs))
+                .map(|(id, _)| id.clone());
+            match evict_id {
+                Some(id) => {
+                    self.skills.remove(&id);
+                }
+                None => break,
+            }
+        }
+    }
+
+    fn enforce_constraint_cap(&mut self) {
+        if self.negative_constraints.len() <= MAX_NEGATIVE_CONSTRAINTS {
+            return;
+        }
+        self.negative_constraints.sort_by(|a, b| {
+            b.hit_count
+                .cmp(&a.hit_count)
+                .then_with(|| b.created_at_epoch_secs.cmp(&a.created_at_epoch_secs))
+        });
+        self.negative_constraints.truncate(MAX_NEGATIVE_CONSTRAINTS);
     }
 
     /// Registers a verified [`ParameterizedSkill`] into the Alaya v6 skill library.
     pub fn register_skill(&mut self, skill: ParameterizedSkill, now_epoch_secs: u64) -> Result<()> {
         skill.verify_usable(now_epoch_secs)?;
         self.skills.insert(skill.skill_id.clone(), skill);
+        self.enforce_skill_cap();
         Ok(())
     }
 
@@ -544,9 +603,11 @@ impl HybridMemoryStore {
             return;
         }
         self.negative_constraints.push(constraint);
+        self.enforce_constraint_cap();
     }
 
-    /// Retrieves up to `limit` [`NegativeConstraint`]s relevant to `context_text`.
+    /// Retrieves up to `limit` [`NegativeConstraint`]s relevant to `context_text`
+    /// (requiring at least one overlapping token).
     pub fn matching_constraints(
         &self,
         context_text: &str,
@@ -555,21 +616,23 @@ impl HybridMemoryStore {
         if limit == 0 || self.negative_constraints.is_empty() {
             return Vec::new();
         }
-        let query_tokens: BTreeSet<String> = tokenize(&context_text.to_ascii_lowercase())
-            .into_iter()
-            .collect();
+        let query_tokens: BTreeSet<String> =
+            tokenize(&context_text.to_lowercase()).into_iter().collect();
+        if query_tokens.is_empty() {
+            return Vec::new();
+        }
 
         let mut scored: Vec<(usize, u32, &NegativeConstraint)> = self
             .negative_constraints
             .iter()
-            .map(|c| {
+            .filter_map(|c| {
                 let text = format!("{} {} {}", c.scope, c.pattern_summary, c.avoid_instruction)
-                    .to_ascii_lowercase();
+                    .to_lowercase();
                 let overlap = tokenize(&text)
                     .into_iter()
                     .filter(|t| query_tokens.contains(t))
                     .count();
-                (overlap, c.hit_count, c)
+                (overlap > 0).then_some((overlap, c.hit_count, c))
             })
             .collect();
 
@@ -582,7 +645,8 @@ impl HybridMemoryStore {
     }
 
     /// Performs hybrid BM25 + dense vector cosine Reciprocal Rank Fusion (RRF) retrieval
-    /// with importance weighting and recency decay, excluding expired & revoked entries.
+    /// with importance weighting and recency decay, excluding expired, revoked, and
+    /// zero-relevance entries.
     pub fn search_hybrid(
         &self,
         query: &str,
@@ -608,14 +672,14 @@ impl HybridMemoryStore {
             return Vec::new();
         }
 
-        let query_tokens = tokenize(&query.to_ascii_lowercase());
+        let query_tokens = tokenize(&query.to_lowercase());
         let query_vec = embedder.embed(query);
 
         let docs: Vec<Vec<String>> = candidates
             .iter()
             .map(|m| {
                 let text = format!("{} {} {}", m.title, m.content, m.tags.join(" "));
-                tokenize(&text.to_ascii_lowercase())
+                tokenize(&text.to_lowercase())
             })
             .collect();
         let bm25_scores = compute_bm25_scores(&query_tokens, &docs);
@@ -630,6 +694,7 @@ impl HybridMemoryStore {
         let mut hits: Vec<HybridMemoryHit> = candidates
             .iter()
             .enumerate()
+            .filter(|(i, _)| bm25_scores[*i] > 0.0 || vec_scores[*i] >= 0.25)
             .map(|(i, rec)| {
                 let rrf =
                     (1.0 / (RRF_K + bm25_ranks[i] as f64)) + (1.0 / (RRF_K + vec_ranks[i] as f64));
@@ -673,14 +738,14 @@ impl HybridMemoryStore {
             return Vec::new();
         }
 
-        let query_tokens = tokenize(&query.to_ascii_lowercase());
+        let query_tokens = tokenize(&query.to_lowercase());
         let query_vec = embedder.embed(query);
 
         let docs: Vec<Vec<String>> = candidates
             .iter()
             .map(|s| {
                 let text = format!("{} {} {}", s.name, s.description, s.tags.join(" "));
-                tokenize(&text.to_ascii_lowercase())
+                tokenize(&text.to_lowercase())
             })
             .collect();
         let bm25_scores = compute_bm25_scores(&query_tokens, &docs);
@@ -709,8 +774,8 @@ impl HybridMemoryStore {
         ranked
     }
 
-    /// Runs offline sleep-phase consolidation: prunes expired/revoked items and
-    /// deduplicates identical [`NegativeConstraint`] rules.
+    /// Runs offline sleep-phase consolidation: prunes expired/revoked items,
+    /// deduplicates identical [`NegativeConstraint`] rules, and enforces capacity bounds.
     pub fn consolidate(&mut self, now_epoch_secs: u64) -> ConsolidationSummary {
         let mut summary = ConsolidationSummary::default();
 
@@ -725,6 +790,7 @@ impl HybridMemoryStore {
             }
         }
         self.skills = keep_skills;
+        self.enforce_skill_cap();
 
         let before_mem = self.memories.len();
         self.memories.retain(|m| {
@@ -732,6 +798,7 @@ impl HybridMemoryStore {
                 && m.expires_at_epoch_secs
                     .is_none_or(|exp| now_epoch_secs < exp)
         });
+        self.enforce_memory_cap();
         summary.pruned_memories = before_mem.saturating_sub(self.memories.len());
 
         let mut deduped: Vec<NegativeConstraint> = Vec::new();
@@ -747,6 +814,7 @@ impl HybridMemoryStore {
             }
         }
         self.negative_constraints = deduped;
+        self.enforce_constraint_cap();
 
         summary.active_skills_remaining = self.skills.len();
         summary.active_memories_remaining = self.memories.len();
@@ -815,25 +883,90 @@ impl HybridMemoryStore {
         Ok(())
     }
 
-    /// Loads a persisted [`HybridMemoryStore`] from `path` (returns empty store if absent).
+    /// Loads a persisted [`HybridMemoryStore`] from `path` (returns empty store if absent,
+    /// enforcing [`MAX_MEMORY_FILE_BYTES`] fail-closed without `exists()` TOCTOU).
     pub fn load_from(path: &Path) -> Result<Self> {
-        if !path.exists() {
-            return Ok(Self::new());
+        let file = match File::open(path) {
+            Ok(f) => f,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Self::new()),
+            Err(err) => {
+                return Err(OmegaError::Persist(format!(
+                    "open memory store '{}': {err}",
+                    path.display()
+                )));
+            }
+        };
+        let mut buf = Vec::new();
+        file.take(MAX_MEMORY_FILE_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|err| {
+                OmegaError::Persist(format!("read memory store '{}': {err}", path.display()))
+            })?;
+        if buf.len() as u64 > MAX_MEMORY_FILE_BYTES {
+            return Err(OmegaError::Persist(format!(
+                "memory store '{}' exceeds maximum size limit ({MAX_MEMORY_FILE_BYTES} bytes)",
+                path.display()
+            )));
         }
-        let raw = fs::read_to_string(path).map_err(|err| {
-            OmegaError::Persist(format!("read memory store '{}': {err}", path.display()))
-        })?;
-        serde_json::from_str(&raw).map_err(|err| {
+        serde_json::from_slice(&buf).map_err(|err| {
             OmegaError::Persist(format!("parse memory store '{}': {err}", path.display()))
         })
     }
 }
 
+fn is_cjk_char(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3040..=0x30FF // Hiragana & Katakana
+        | 0x3400..=0x4DBF // CJK Unified Ideographs Extension A
+        | 0x4E00..=0x9FFF // CJK Unified Ideographs
+        | 0xAC00..=0xD7AF // Hangul Syllables
+        | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+    )
+}
+
+/// Unicode- and CJK-aware tokenizer emitting word tokens (length >= 2) plus
+/// unigrams and overlapping bigrams for CJK character runs.
 pub(crate) fn tokenize(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .filter(|s| s.len() >= 2)
-        .map(String::from)
-        .collect()
+    let mut tokens = Vec::new();
+    let mut word = String::new();
+    let mut cjk_run: Vec<char> = Vec::new();
+
+    let flush_word = |word: &mut String, out: &mut Vec<String>| {
+        if word.chars().count() >= 2 {
+            out.push(std::mem::take(word));
+        } else {
+            word.clear();
+        }
+    };
+    let flush_cjk = |run: &mut Vec<char>, out: &mut Vec<String>| {
+        for &ch in run.iter() {
+            out.push(ch.to_string());
+        }
+        for pair in run.windows(2) {
+            let mut bi = String::with_capacity(8);
+            bi.push(pair[0]);
+            bi.push(pair[1]);
+            out.push(bi);
+        }
+        run.clear();
+    };
+
+    for ch in text.chars() {
+        if is_cjk_char(ch) {
+            flush_word(&mut word, &mut tokens);
+            cjk_run.push(ch);
+        } else if ch.is_alphanumeric() || ch == '_' {
+            flush_cjk(&mut cjk_run, &mut tokens);
+            word.push(ch);
+        } else {
+            flush_word(&mut word, &mut tokens);
+            flush_cjk(&mut cjk_run, &mut tokens);
+        }
+    }
+    flush_word(&mut word, &mut tokens);
+    flush_cjk(&mut cjk_run, &mut tokens);
+    tokens
 }
 
 pub(crate) fn compute_bm25_scores(query_tokens: &[String], docs: &[Vec<String>]) -> Vec<f64> {
@@ -897,12 +1030,27 @@ pub(crate) fn cosine_similarity(a: &[f32], b: &[f32]) -> f64 {
     }
 }
 
+/// Tie-aware competition ranking (1-indexed): equal scores receive identical ranks so
+/// zero-score entries never receive arbitrary insertion-order preference in RRF.
 pub(crate) fn dense_ranks(scores: &[f64]) -> Vec<usize> {
-    let mut indexed: Vec<(usize, f64)> = scores.iter().copied().enumerate().collect();
+    let mut indexed: Vec<(usize, f64)> = scores
+        .iter()
+        .copied()
+        .map(|s| if s.is_finite() { s } else { f64::NEG_INFINITY })
+        .enumerate()
+        .collect();
     indexed.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let mut ranks = vec![scores.len(); scores.len()];
-    for (rank, (orig_idx, _)) in indexed.into_iter().enumerate() {
-        ranks[orig_idx] = rank + 1;
+    let mut ranks = vec![scores.len().max(1); scores.len()];
+    let mut current_rank = 1usize;
+    let mut prev_score: Option<f64> = None;
+    for (pos, (orig_idx, score)) in indexed.into_iter().enumerate() {
+        if let Some(prev) = prev_score {
+            if (prev - score).abs() > 1e-12 {
+                current_rank = pos + 1;
+            }
+        }
+        ranks[orig_idx] = current_rank;
+        prev_score = Some(score);
     }
     ranks
 }

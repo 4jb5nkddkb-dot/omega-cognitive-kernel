@@ -3,13 +3,16 @@
 
 use crate::planner::PlanGraph;
 use omega_core::{OmegaError, Result};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 static TEMP_FILE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Maximum serialized [`PlanGraph`] size accepted by [`PlanFileStore::load`] (16 MiB).
+pub const MAX_PLAN_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Persistence abstraction for durable multi-step [`PlanGraph`] execution and HITL resume.
 pub trait PlanStore: Send + Sync {
@@ -145,16 +148,32 @@ impl PlanStore for PlanFileStore {
     }
 
     fn load(&self) -> Result<Option<PlanGraph>> {
-        if !self.path.exists() {
-            return Ok(None);
-        }
-        let raw = fs::read_to_string(&self.path).map_err(|err| {
-            OmegaError::Persist(format!(
-                "failed to read plan file '{}': {err}",
+        let file = match File::open(&self.path) {
+            Ok(f) => f,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                return Err(OmegaError::Persist(format!(
+                    "failed to open plan file '{}': {err}",
+                    self.path.display()
+                )));
+            }
+        };
+        let mut buf = Vec::new();
+        file.take(MAX_PLAN_FILE_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|err| {
+                OmegaError::Persist(format!(
+                    "failed to read plan file '{}': {err}",
+                    self.path.display()
+                ))
+            })?;
+        if buf.len() as u64 > MAX_PLAN_FILE_BYTES {
+            return Err(OmegaError::Persist(format!(
+                "plan file '{}' exceeds maximum size limit ({MAX_PLAN_FILE_BYTES} bytes)",
                 self.path.display()
-            ))
-        })?;
-        let graph: PlanGraph = serde_json::from_str(&raw).map_err(|err| {
+            )));
+        }
+        let graph: PlanGraph = serde_json::from_slice(&buf).map_err(|err| {
             OmegaError::Persist(format!(
                 "failed to parse plan file '{}': {err}",
                 self.path.display()

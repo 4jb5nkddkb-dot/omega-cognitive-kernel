@@ -1,9 +1,9 @@
 //! `no_std + alloc` Dual-Brain Computer Use routing protocol (`v3.3.0` Phase 1).
 //!
-//! Coordinates a low-latency local small model ([`FastActor`], System 1) with a
-//! high-reasoning planner ([`SlowPlanner`], System 2) behind the deterministic
-//! `Shan -> NotShan -> ShanAgain` state machine ([`AttributionTracker`]), a
-//! four-tier desktop risk matrix ([`ActionRiskTier`]), post-action state verification,
+//! Coordinates a low-latency local small model (`FastActor`, System 1) with a
+//! high-reasoning planner (`SlowPlanner`, System 2) behind the deterministic
+//! `Shan -> NotShan -> ShanAgain` state machine (`AttributionTracker`), a
+//! four-tier desktop risk matrix (`ActionRiskTier`), post-action state verification,
 //! and a fail-closed kill switch.
 
 use alloc::collections::BTreeMap;

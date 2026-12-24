@@ -242,10 +242,10 @@ pub fn start_collab_server(
     })?;
     let cfg = CollabServerConfig::new(bind_addr, token).map_err(|e| anyhow::anyhow!("{e}"))?;
     let store = Arc::new(PlanFileStore::new(state_path));
-    let hub = Arc::new(CollabHub::new(
-        AutonomyPolicy::with_level(level),
-        Some(store),
-    ));
+    let hub = Arc::new(
+        CollabHub::try_new(AutonomyPolicy::with_level(level), Some(store))
+            .map_err(|e| anyhow::anyhow!("{e}"))?,
+    );
     CollabServer::start(cfg, hub).map_err(|e| anyhow::anyhow!("{e}"))
 }
 

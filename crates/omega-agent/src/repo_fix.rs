@@ -12,7 +12,7 @@ use crate::executor::{NodeActionHandler, NodeExecutionResult};
 use crate::planner::{GoalSpec, PlanGraph, PlanNode, PlanNodeStatus};
 use omega_core::{AutonomyLevel, OmegaError, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -31,6 +31,8 @@ pub const DEFAULT_MAX_INSPECT_BYTES: usize = 64 * 1024;
 const MAX_REPO_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum bytes buffered per stdout/stderr stream from a subprocess.
 const MAX_SUBPROCESS_STREAM_BYTES: u64 = 64 * 1024;
+/// Maximum in-memory rollback checkpoints retained per [`GitRepoHandler`] (FIFO eviction).
+const MAX_REPO_CHECKPOINTS: usize = 64;
 
 /// Explicit allowlist of bare test/build/git executables permitted by [`GitRepoHandler`].
 const ALLOWED_REPO_BINARIES: &[&str] = &[
@@ -140,12 +142,38 @@ struct RepoCheckpoint {
     head_commit: Option<String>,
 }
 
+#[derive(Debug, Default)]
+struct CheckpointStore {
+    entries: BTreeMap<Uuid, RepoCheckpoint>,
+    order: VecDeque<Uuid>,
+}
+
+impl CheckpointStore {
+    fn insert(&mut self, id: Uuid, cp: RepoCheckpoint) {
+        while self.entries.len() >= MAX_REPO_CHECKPOINTS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.entries.insert(id, cp);
+        self.order.push_back(id);
+    }
+
+    fn take(&mut self, id: &Uuid) -> Option<RepoCheckpoint> {
+        let cp = self.entries.remove(id)?;
+        self.order.retain(|queued| queued != id);
+        Some(cp)
+    }
+}
+
 /// Real Git repository [`NodeActionHandler`] enforcing path containment, binary allowlists,
 /// and exact byte-level + git `HEAD` rollback checkpoints.
 #[derive(Debug)]
 pub struct GitRepoHandler {
     repo_root: PathBuf,
-    checkpoints: Mutex<BTreeMap<Uuid, RepoCheckpoint>>,
+    checkpoints: Mutex<CheckpointStore>,
 }
 
 impl GitRepoHandler {
@@ -165,7 +193,7 @@ impl GitRepoHandler {
         }
         Ok(Self {
             repo_root: canonical,
-            checkpoints: Mutex::new(BTreeMap::new()),
+            checkpoints: Mutex::new(CheckpointStore::default()),
         })
     }
 
@@ -612,11 +640,11 @@ impl NodeActionHandler for GitRepoHandler {
 
     fn rollback_checkpoint(&self, checkpoint_id: Uuid) -> Result<()> {
         let cp = {
-            let guard = match self.checkpoints.lock() {
+            let mut guard = match self.checkpoints.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            guard.get(&checkpoint_id).cloned()
+            guard.take(&checkpoint_id)
         };
         let Some(cp) = cp else {
             return Err(OmegaError::Persist(format!(

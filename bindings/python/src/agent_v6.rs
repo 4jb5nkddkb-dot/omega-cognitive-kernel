@@ -1,8 +1,8 @@
 use crate::error::{PyResult, PythonBindingError};
 use omega_cognitive_kernel::agent::{
-    audit_synthesized_source, ActionRiskTier, AutonomyContext, AutonomyPolicy, CompositePerception,
-    HashedNgramEmbedder, HybridMemoryStore, NegativeConstraint, PlanGraph, RegisteredTool,
-    RepoPerceptionAdapter, ToolRegistry, WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
+    audit_synthesized_source, ActionRiskTier, AutonomyContext, AutonomyLease, AutonomyPolicy,
+    CompositePerception, HashedNgramEmbedder, HybridMemoryStore, NegativeConstraint, PlanGraph,
+    RegisteredTool, RepoPerceptionAdapter, ToolRegistry, WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
 };
 use omega_cognitive_kernel::contracts::AutonomyLevel;
 use pyo3::prelude::*;
@@ -56,6 +56,7 @@ fn current_epoch_secs() -> u64 {
 
 struct AgentRuntimeV6Inner {
     policy: AutonomyPolicy,
+    signing_secret: Option<Vec<u8>>,
     memory_store_path: PathBuf,
     memory: HybridMemoryStore,
     embedder: HashedNgramEmbedder,
@@ -84,18 +85,16 @@ impl AgentRuntimeV6 {
 impl AgentRuntimeV6 {
     /// Creates or loads an [`AgentRuntimeV6`] rooted at `state_dir`.
     #[new]
-    #[pyo3(signature = (state_dir = ".omega-runtime", autonomy_level = "l2_bounded_reversible"))]
-    pub fn new(state_dir: &str, autonomy_level: &str) -> PyResult<Self> {
+    #[pyo3(signature = (state_dir = None, autonomy_level = "l2_bounded_reversible"))]
+    pub fn new(state_dir: Option<PathBuf>, autonomy_level: &str) -> PyResult<Self> {
         let level = parse_autonomy_level(autonomy_level)?;
-        let memory_store_path = PathBuf::from(state_dir).join("hybrid_memory.json");
-        let memory = if memory_store_path.exists() {
-            HybridMemoryStore::load_from(&memory_store_path)?
-        } else {
-            HybridMemoryStore::new()
-        };
+        let base_dir = state_dir.unwrap_or_else(|| PathBuf::from(".omega-runtime"));
+        let memory_store_path = base_dir.join("hybrid_memory.json");
+        let memory = HybridMemoryStore::load_from(&memory_store_path)?;
         Ok(Self {
             inner: Arc::new(Mutex::new(AgentRuntimeV6Inner {
                 policy: AutonomyPolicy::with_level(level),
+                signing_secret: None,
                 memory_store_path,
                 memory,
                 embedder: HashedNgramEmbedder::default(),
@@ -109,6 +108,44 @@ impl AgentRuntimeV6 {
         Ok(inner.policy.level.as_str())
     }
 
+    /// Issues and attaches a signed [`AutonomyLease`] for `L3`/`L4` scoped execution.
+    #[pyo3(signature = (lease_id, max_level, allowed_scopes, ttl_secs, max_steps, max_cost_micros, signing_secret))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn attach_lease(
+        &self,
+        py: Python<'_>,
+        lease_id: &str,
+        max_level: &str,
+        allowed_scopes: Vec<String>,
+        ttl_secs: u64,
+        max_steps: u64,
+        max_cost_micros: u64,
+        signing_secret: &[u8],
+    ) -> PyResult<Py<PyAny>> {
+        let level = parse_autonomy_level(max_level)?;
+        let now = current_epoch_secs();
+        let expires = now.saturating_add(ttl_secs.max(1));
+        let lease = AutonomyLease::issue(
+            lease_id,
+            level,
+            allowed_scopes,
+            now,
+            expires,
+            max_steps,
+            max_cost_micros,
+            signing_secret,
+        )?;
+        let value = {
+            let mut inner = self.lock_inner()?;
+            inner
+                .policy
+                .attach_lease(lease.clone(), signing_secret, now)?;
+            inner.signing_secret = Some(signing_secret.to_vec());
+            serde_json::to_value(&lease)?
+        };
+        json_value_to_py(py, &value)
+    }
+
     /// Evaluates a candidate action against the `v6.0` [`AutonomyPolicy`].
     #[pyo3(signature = (risk_tier, scope, has_checkpoint = false, in_hard_sandbox = false))]
     pub fn evaluate_autonomy(
@@ -120,16 +157,19 @@ impl AgentRuntimeV6 {
         in_hard_sandbox: bool,
     ) -> PyResult<Py<PyAny>> {
         let tier = parse_risk_tier(risk_tier)?;
-        let mut inner = self.lock_inner()?;
-        let ctx = AutonomyContext {
-            scope: scope.to_string(),
-            risk_tier: tier,
-            has_rollback_checkpoint: has_checkpoint,
-            in_hard_sandbox,
-            now_epoch_secs: current_epoch_secs(),
+        let value = {
+            let mut inner = self.lock_inner()?;
+            let ctx = AutonomyContext {
+                scope: scope.to_string(),
+                risk_tier: tier,
+                has_rollback_checkpoint: has_checkpoint,
+                in_hard_sandbox,
+                now_epoch_secs: current_epoch_secs(),
+            };
+            let secret = inner.signing_secret.clone();
+            let decision = inner.policy.evaluate(&ctx, secret.as_deref());
+            serde_json::to_value(&decision)?
         };
-        let decision = inner.policy.evaluate(&ctx, None);
-        let value = serde_json::to_value(&decision)?;
         json_value_to_py(py, &value)
     }
 
@@ -161,18 +201,21 @@ impl AgentRuntimeV6 {
     pub fn inspect_repo_world(
         &self,
         py: Python<'_>,
-        repo_root: &str,
+        repo_root: PathBuf,
         watched_files: Option<Vec<String>>,
     ) -> PyResult<Py<PyAny>> {
-        let adapter = RepoPerceptionAdapter::new(repo_root, watched_files.unwrap_or_default())?;
-        let perception = CompositePerception::new().add_adapter(Arc::new(adapter));
-        let mut state = WorldState::new();
-        let _ = perception.refresh_world(&mut state, DEFAULT_MIN_SENSOR_CONFIDENCE)?;
-        let payload = json!({
-            "revision": state.revision,
-            "fingerprint": state.fingerprint(),
-            "facts": state.facts,
-        });
+        let payload = py.detach(move || -> PyResult<Value> {
+            let adapter =
+                RepoPerceptionAdapter::new(&repo_root, watched_files.unwrap_or_default())?;
+            let perception = CompositePerception::new().add_adapter(Arc::new(adapter));
+            let mut state = WorldState::new();
+            let _ = perception.refresh_world(&mut state, DEFAULT_MIN_SENSOR_CONFIDENCE)?;
+            Ok(json!({
+                "revision": state.revision,
+                "fingerprint": state.fingerprint(),
+                "facts": state.facts,
+            }))
+        })?;
         json_value_to_py(py, &payload)
     }
 
@@ -205,19 +248,23 @@ impl AgentRuntimeV6 {
         context: &str,
         limit: usize,
     ) -> PyResult<Py<PyAny>> {
-        let inner = self.lock_inner()?;
-        let matched = inner.memory.matching_constraints(context, limit);
-        let value = serde_json::to_value(&matched)?;
+        let value = {
+            let inner = self.lock_inner()?;
+            let matched = inner.memory.matching_constraints(context, limit);
+            serde_json::to_value(&matched)?
+        };
         json_value_to_py(py, &value)
     }
 
     /// Runs offline sleep-phase memory consolidation and persists the compacted store atomically.
     pub fn consolidate_memory(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let mut inner = self.lock_inner()?;
-        let summary = inner.memory.consolidate(current_epoch_secs());
-        let path = inner.memory_store_path.clone();
-        inner.memory.save_to(&path)?;
-        let value = serde_json::to_value(&summary)?;
+        let value = {
+            let mut inner = self.lock_inner()?;
+            let summary = inner.memory.consolidate(current_epoch_secs());
+            let path = inner.memory_store_path.clone();
+            inner.memory.save_to(&path)?;
+            serde_json::to_value(&summary)?
+        };
         json_value_to_py(py, &value)
     }
 
@@ -231,13 +278,15 @@ impl AgentRuntimeV6 {
         top_k: usize,
     ) -> PyResult<Py<PyAny>> {
         let tools: Vec<RegisteredTool> = serde_json::from_str(tools_json)?;
-        let inner = self.lock_inner()?;
-        let mut registry = ToolRegistry::new();
-        for tool in tools {
-            registry.register(tool, &inner.embedder)?;
-        }
-        let selected = registry.select_top_k(intent, top_k, &inner.embedder);
-        let value = serde_json::to_value(&selected)?;
+        let value = {
+            let inner = self.lock_inner()?;
+            let mut registry = ToolRegistry::new();
+            for tool in tools {
+                registry.register(tool, &inner.embedder)?;
+            }
+            let selected = registry.select_top_k(intent, top_k, &inner.embedder);
+            serde_json::to_value(&selected)?
+        };
         json_value_to_py(py, &value)
     }
 

@@ -1,5 +1,5 @@
 //! Autonomous [`PlanExecutor`] driving [`PlanGraph`] nodes through
-//! [`AutonomyPolicy`] (default `L2BoundedReversible`), [`EntropyWatchdog`],
+//! [`AutonomyPolicy`] (default `L2BoundedReversible`), `EntropyWatchdog`,
 //! rollback checkpoints, durable [`PlanStore`], and bounded [`ReasoningRouter`]
 //! local replanning (`v6.0`).
 
@@ -15,10 +15,11 @@ use crate::reasoning::{
 use crate::world::{
     classify_world_drift, DriftCause, WorldDriftReport, WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
 };
+use omega_core::safety::crypto::{hex_encode, sha256};
 use omega_core::{AutonomyLevel, EntropyWatchdog, OmegaError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -263,7 +264,21 @@ where
         graph.refresh_readiness();
         self.store.save(&graph)?;
 
-        // Establish baseline WorldState before the first step runs.
+        // M-2: Re-baseline WorldState and action window on a fresh run (no in-flight/verified nodes)
+        // so reusing PlanExecutor across independent runs never leaks stale baseline facts.
+        let is_fresh_run = !graph.nodes.values().any(|n| {
+            matches!(
+                n.status,
+                PlanNodeStatus::Verified
+                    | PlanNodeStatus::Running
+                    | PlanNodeStatus::WaitingApproval
+                    | PlanNodeStatus::Approved
+            )
+        });
+        if is_fresh_run {
+            self.world_state = WorldState::new();
+            self.recent_action_window.clear();
+        }
         if let Some(perception) = &self.perception {
             if self.world_state.revision == 0 {
                 let _ =
@@ -397,6 +412,7 @@ where
                             ));
                         }
 
+                        let cost_before = self.router.ledger().total_cost_micros;
                         match self.request_local_replan(
                             &graph,
                             &node_id,
@@ -421,6 +437,14 @@ where
                                 continue;
                             }
                             Err(replan_err) => {
+                                let spent = self
+                                    .router
+                                    .ledger()
+                                    .total_cost_micros
+                                    .saturating_sub(cost_before);
+                                if spent > 0 {
+                                    self.policy.record_cost_only(spent);
+                                }
                                 return Ok(self.finish_report(
                                     PlanRunOutcome::Failed {
                                         node_id,
@@ -630,6 +654,32 @@ where
                     &[]
                 };
                 let drift = classify_world_drift(post_delta, allowed_keys, predicate_verdict);
+                if drift.cause == DriftCause::SensorDegraded {
+                    // M-2: Treat post-step SensorDegraded identically to pre-step:
+                    // halt cleanly without blaming the model or running rollback/replan.
+                    world_drift_events = world_drift_events.saturating_add(1);
+                    if exec_result.cost_micros > 0 {
+                        self.policy.record_cost_only(exec_result.cost_micros);
+                    }
+                    trace.push(PlanExecutionTraceEntry {
+                        node_id: node_id.clone(),
+                        event: "sensor_degraded".into(),
+                        detail: drift.summary.clone(),
+                    });
+                    self.store.save(&graph)?;
+                    return Ok(self.finish_report(
+                        PlanRunOutcome::Failed {
+                            node_id,
+                            reason: drift.summary,
+                        },
+                        graph,
+                        steps_executed,
+                        rollbacks_performed,
+                        replans_applied,
+                        world_drift_events,
+                        trace,
+                    ));
+                }
                 if drift.cause != DriftCause::Healthy {
                     world_drift_events = world_drift_events.saturating_add(1);
                     post_drift_report = Some(drift);
@@ -655,9 +705,12 @@ where
                 continue;
             }
 
-            // Failure path: rollback checkpoint (own or direct upstream reversible write),
-            // resync WorldState after rollback, freeze downstream nodes fail-closed,
-            // record drift, and attempt bounded replan.
+            // Failure path: bill execution cost, roll back own checkpoint or transitive
+            // upstream reversible-write checkpoints in LIFO order, resync WorldState,
+            // freeze downstream nodes fail-closed, record drift, and attempt bounded replan.
+            if exec_result.cost_micros > 0 {
+                self.policy.record_cost_only(exec_result.cost_micros);
+            }
             let failure_reason = if let Some(drift) = &post_drift_report {
                 if exec_result.succeeded && exec_result.postcondition_passed {
                     drift.summary.clone()
@@ -673,20 +726,39 @@ where
                     .unwrap_or_else(|| format!("postcondition failed: {}", exec_result.summary))
             };
 
-            let rollback_target = captured_checkpoint
-                .or_else(|| find_upstream_reversible_checkpoint(&graph, &node_snapshot.depends_on));
-            if let Some(cp_id) = rollback_target {
-                self.handler.rollback_checkpoint(cp_id)?;
-                rollbacks_performed = rollbacks_performed.saturating_add(1);
+            let mut rollback_targets: Vec<(Option<String>, Uuid)> = Vec::new();
+            if let Some(cp_id) = captured_checkpoint {
+                rollback_targets.push((None, cp_id));
+            } else {
+                for (up_id, cp_id) in
+                    find_upstream_reversible_checkpoints(&graph, &node_snapshot.depends_on)
+                {
+                    rollback_targets.push((Some(up_id), cp_id));
+                }
+            }
+            if !rollback_targets.is_empty() {
+                for (up_node_id, cp_id) in rollback_targets {
+                    self.handler.rollback_checkpoint(cp_id)?;
+                    rollbacks_performed = rollbacks_performed.saturating_add(1);
+                    if let Some(ref uid) = up_node_id {
+                        if let Some(up_node) = graph.nodes.get_mut(uid) {
+                            // M-2: Rolled-back upstream writes are no longer Verified.
+                            up_node.status = PlanNodeStatus::Replanned;
+                            up_node.rollback_checkpoint_id = None;
+                        }
+                    } else if let Some(cur_node) = graph.nodes.get_mut(&node_id) {
+                        cur_node.rollback_checkpoint_id = None;
+                    }
+                    trace.push(PlanExecutionTraceEntry {
+                        node_id: up_node_id.unwrap_or_else(|| node_id.clone()),
+                        event: "rolled_back".into(),
+                        detail: format!("restored rollback checkpoint {cp_id}"),
+                    });
+                }
                 if let Some(perception) = &self.perception {
                     let _ = perception
                         .refresh_world(&mut self.world_state, self.min_sensor_confidence)?;
                 }
-                trace.push(PlanExecutionTraceEntry {
-                    node_id: node_id.clone(),
-                    event: "rolled_back".into(),
-                    detail: format!("restored rollback checkpoint {cp_id}"),
-                });
             }
 
             let frozen = graph.mark_failed(&node_id)?;
@@ -715,6 +787,7 @@ where
                 ));
             }
 
+            let cost_before = self.router.ledger().total_cost_micros;
             match self.request_local_replan(
                 &graph,
                 &node_id,
@@ -736,6 +809,14 @@ where
                     });
                 }
                 Err(replan_err) => {
+                    let spent = self
+                        .router
+                        .ledger()
+                        .total_cost_micros
+                        .saturating_sub(cost_before);
+                    if spent > 0 {
+                        self.policy.record_cost_only(spent);
+                    }
                     return Ok(self.finish_report(
                         PlanRunOutcome::Failed {
                             node_id,
@@ -830,6 +911,9 @@ where
             self.store.save(&graph)?;
             self.run(graph)
         } else {
+            if result.cost_micros > 0 {
+                self.policy.record_cost_only(result.cost_micros);
+            }
             let err = predicate_err
                 .or(result.error)
                 .unwrap_or_else(|| format!("approved node failed: {}", result.summary));
@@ -882,8 +966,9 @@ where
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
+            let reason_hash = &hex_encode(&sha256(failure_reason.as_bytes()))[..12];
             guard.record_negative_constraint(NegativeConstraint {
-                constraint_id: format!("nc-{}-{failed_node_id}", graph.goal.goal_id),
+                constraint_id: format!("nc-{}-{failed_node_id}-{reason_hash}", graph.goal.goal_id),
                 scope: graph.goal.goal_id.clone(),
                 pattern_summary: failure_reason.to_string(),
                 avoid_instruction: format!(
@@ -973,17 +1058,46 @@ where
     }
 }
 
-fn find_upstream_reversible_checkpoint(graph: &PlanGraph, deps: &[String]) -> Option<Uuid> {
-    for dep_id in deps.iter().rev() {
-        if let Some(dep) = graph.nodes.get(dep_id) {
-            if dep.risk_tier == ActionRiskTier::ReversibleWrite {
-                if let Some(cp) = dep.rollback_checkpoint_id {
-                    return Some(cp);
+/// Collects all transitive upstream `Verified` `ReversibleWrite` nodes holding a
+/// rollback checkpoint, ordered in reverse topological (LIFO) order so the most
+/// recent mutations are unwound first.
+fn find_upstream_reversible_checkpoints(graph: &PlanGraph, deps: &[String]) -> Vec<(String, Uuid)> {
+    let mut ancestors = BTreeSet::new();
+    let mut queue: VecDeque<String> = deps.iter().cloned().collect();
+    while let Some(id) = queue.pop_front() {
+        if !ancestors.insert(id.clone()) {
+            continue;
+        }
+        if let Some(node) = graph.nodes.get(&id) {
+            for parent in &node.depends_on {
+                if !ancestors.contains(parent) {
+                    queue.push_back(parent.clone());
                 }
             }
         }
     }
-    None
+    if ancestors.is_empty() {
+        return Vec::new();
+    }
+    let topo = graph
+        .validate()
+        .unwrap_or_else(|_| graph.nodes.keys().cloned().collect());
+    let mut out = Vec::new();
+    for id in topo.into_iter().rev() {
+        if !ancestors.contains(&id) {
+            continue;
+        }
+        if let Some(node) = graph.nodes.get(&id) {
+            if node.status == PlanNodeStatus::Verified
+                && node.risk_tier == ActionRiskTier::ReversibleWrite
+            {
+                if let Some(cp) = node.rollback_checkpoint_id {
+                    out.push((id, cp));
+                }
+            }
+        }
+    }
+    out
 }
 
 fn current_epoch_secs() -> u64 {

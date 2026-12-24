@@ -106,6 +106,9 @@ enum Command {
         /// Initial autonomy level (defaults to l2_bounded_reversible).
         #[arg(long, default_value = "l2_bounded_reversible")]
         level: String,
+        /// Optional graceful shutdown duration in seconds (for supervised/smoke runs).
+        #[arg(long)]
+        max_uptime_secs: Option<u64>,
     },
 }
 
@@ -161,9 +164,10 @@ fn main() -> Result<()> {
             token_env,
             state,
             level,
+            max_uptime_secs,
         } => {
             let level = parse_autonomy_level(&level)?;
-            let handle = start_collab_server(&bind, &token_env, &state, level)?;
+            let mut handle = start_collab_server(&bind, &token_env, &state, level)?;
             let banner = serde_json::json!({
                 "status": "listening",
                 "bind_addr": handle.local_addr().to_string(),
@@ -180,8 +184,13 @@ fn main() -> Result<()> {
                 ]
             });
             println!("{}", serde_json::to_string_pretty(&banner)?);
-            loop {
-                std::thread::sleep(Duration::from_secs(3600));
+            if let Some(secs) = max_uptime_secs {
+                std::thread::sleep(Duration::from_secs(secs));
+                handle.shutdown();
+            } else {
+                loop {
+                    std::thread::sleep(Duration::from_secs(3600));
+                }
             }
         }
     }
