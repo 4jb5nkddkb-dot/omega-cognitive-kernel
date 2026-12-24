@@ -172,6 +172,7 @@ pub fn render_plan_dag_ascii(
             PlanNodeStatus::Ready => "[READY]",
             PlanNodeStatus::Running => "[RUN]",
             PlanNodeStatus::WaitingApproval => "[WAIT-HITL]",
+            PlanNodeStatus::Approved => "[APPROVED]",
             PlanNodeStatus::Failed => "[FAIL]",
             PlanNodeStatus::BlockedByUpstream => "[BLOCKED]",
             PlanNodeStatus::Replanned => "[REPLANNED]",

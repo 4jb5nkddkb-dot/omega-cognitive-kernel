@@ -13,23 +13,47 @@ use crate::planner::{GoalSpec, PlanGraph, PlanNode, PlanNodeStatus};
 use omega_core::{AutonomyLevel, OmegaError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 static CHECKPOINT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Maximum file bytes returned by [`RepoFixAction::InspectFile`].
 pub const DEFAULT_MAX_INSPECT_BYTES: usize = 64 * 1024;
+/// Maximum wall-clock timeout for a single test/git subprocess in [`GitRepoHandler`].
+const MAX_REPO_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+/// Maximum bytes buffered per stdout/stderr stream from a subprocess.
+const MAX_SUBPROCESS_STREAM_BYTES: u64 = 64 * 1024;
 
-/// Explicit allowlist of test/build/git executables permitted by [`GitRepoHandler`].
+/// Explicit allowlist of bare test/build/git executables permitted by [`GitRepoHandler`].
 const ALLOWED_REPO_BINARIES: &[&str] = &[
     "cargo", "python3", "python", "pytest", "npm", "node", "go", "git",
 ];
+
+/// Safe environment variables forwarded to repository test/git subprocesses.
+const ALLOWED_SUBPROCESS_ENV_VARS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "VIRTUAL_ENV",
+];
+
+/// Read-only `git` subcommands allowed when invoked via `ReproduceBug`/`RunTests`.
+const ALLOWED_READONLY_GIT_SUBCOMMANDS: &[&str] =
+    &["status", "diff", "log", "rev-parse", "show", "branch"];
 
 /// Typed repository bug-fixing action serialized as JSON in [`PlanNode::intent`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,7 +175,7 @@ impl GitRepoHandler {
     }
 
     /// Resolves a repository-relative path while failing closed on traversal (`..`),
-    /// absolute paths, `.git/` tampering, or symlinks escaping `repo_root`.
+    /// absolute paths, symlinks, `.git/` tampering (including via symlinks), or escapes outside `repo_root`.
     pub fn resolve_safe_path(&self, relative_path: &str) -> Result<PathBuf> {
         let rel = Path::new(relative_path);
         if relative_path.trim().is_empty() || rel.is_absolute() {
@@ -176,18 +200,102 @@ impl GitRepoHandler {
         }
 
         let joined = self.repo_root.join(rel);
+        // Reject symlinks directly at target path to close symlink-to-.git and TOCTOU escapes.
+        if let Ok(meta) = fs::symlink_metadata(&joined) {
+            if meta.file_type().is_symlink() {
+                return Err(OmegaError::ExecutionBlocked(format!(
+                    "symlink target rejected for '{relative_path}'"
+                )));
+            }
+        }
+
         let canonical = fs::canonicalize(&joined).map_err(|err| {
             OmegaError::ExecutionBlocked(format!(
                 "cannot resolve repository path '{}': {err}",
                 relative_path
             ))
         })?;
-        if !canonical.starts_with(&self.repo_root) {
+        self.verify_canonical_inside_repo(&canonical, relative_path)?;
+        Ok(canonical)
+    }
+
+    fn verify_canonical_inside_repo(&self, canonical: &Path, label: &str) -> Result<()> {
+        let rel_canonical = canonical.strip_prefix(&self.repo_root).map_err(|_| {
+            OmegaError::ExecutionBlocked(format!("symlink/path escape detected for '{label}'"))
+        })?;
+        if rel_canonical
+            .components()
+            .any(|c| matches!(c, Component::Normal(seg) if seg == ".git"))
+        {
             return Err(OmegaError::ExecutionBlocked(format!(
-                "symlink/path escape detected for '{relative_path}'"
+                "canonical path resolving into .git internals rejected for '{label}'"
             )));
         }
-        Ok(canonical)
+        Ok(())
+    }
+
+    fn spawn_bounded_command(&self, program: &str, args: &[String]) -> Result<(bool, String)> {
+        let mut cmd = Command::new(program);
+        cmd.args(args)
+            .current_dir(&self.repo_root)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for var in ALLOWED_SUBPROCESS_ENV_VARS {
+            if let Ok(val) = std::env::var(var) {
+                cmd.env(var, val);
+            }
+        }
+
+        let mut child = cmd.spawn().map_err(|err| {
+            OmegaError::ExecutionBlocked(format!(
+                "failed to spawn command '{program} {}': {err}",
+                args.join(" ")
+            ))
+        })?;
+
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let stdout_handle = thread::spawn(move || read_capped_stream(stdout_pipe));
+        let stderr_handle = thread::spawn(move || read_capped_stream(stderr_pipe));
+
+        let deadline = Instant::now() + MAX_REPO_COMMAND_TIMEOUT;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = stdout_handle.join();
+                        let _ = stderr_handle.join();
+                        return Err(OmegaError::ExecutionBlocked(format!(
+                            "command '{program}' timed out after {}s",
+                            MAX_REPO_COMMAND_TIMEOUT.as_secs()
+                        )));
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(OmegaError::ExecutionBlocked(format!(
+                        "failed waiting for command '{program}': {err}"
+                    )));
+                }
+            }
+        };
+
+        let stdout = stdout_handle.join().unwrap_or_default();
+        let stderr = stderr_handle.join().unwrap_or_default();
+        let raw_combined = format!("{stdout}\n{stderr}");
+        let combined = truncate_tail(raw_combined.trim(), 4096);
+        Ok((status.success(), combined))
+    }
+
+    fn run_internal_git(&self, args: &[String]) -> Result<(bool, String)> {
+        self.spawn_bounded_command("git", args)
     }
 
     fn run_allowed_command(&self, argv: &[String]) -> Result<(bool, String)> {
@@ -196,49 +304,127 @@ impl GitRepoHandler {
                 "command argv must not be empty".into(),
             ));
         };
-        let bin_name = Path::new(program)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("");
-        if !ALLOWED_REPO_BINARIES.contains(&bin_name) {
+        if program.contains('/')
+            || program.contains('\\')
+            || !ALLOWED_REPO_BINARIES.contains(&program.as_str())
+        {
             return Err(OmegaError::ExecutionBlocked(format!(
-                "binary '{program}' is not in ALLOWED_REPO_BINARIES"
+                "binary '{program}' must be a bare executable name in ALLOWED_REPO_BINARIES"
             )));
         }
 
-        let output = Command::new(program)
-            .args(args)
-            .current_dir(&self.repo_root)
-            .output()
-            .map_err(|err| {
-                OmegaError::ExecutionBlocked(format!(
-                    "failed to spawn command '{}': {err}",
-                    argv.join(" ")
-                ))
-            })?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let raw_combined = format!("{stdout}\n{stderr}");
-        let combined = truncate_tail(raw_combined.trim(), 4096);
-        Ok((output.status.success(), combined))
+        validate_test_command_args(program, args)?;
+        self.spawn_bounded_command(program, args)
     }
 
     fn current_head_commit(&self) -> Option<String> {
-        let out = Command::new("git")
-            .args(["rev-parse", "HEAD"])
-            .current_dir(&self.repo_root)
-            .output()
+        let (ok, out) = self
+            .run_internal_git(&["rev-parse".into(), "HEAD".into()])
             .ok()?;
-        if out.status.success() {
-            Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        if ok && !out.trim().is_empty() {
+            Some(out.trim().to_string())
         } else {
             None
         }
     }
 }
 
+fn read_capped_stream<R: Read>(pipe: Option<R>) -> String {
+    let Some(reader) = pipe else {
+        return String::new();
+    };
+    let mut buf = Vec::new();
+    let _ = reader
+        .take(MAX_SUBPROCESS_STREAM_BYTES)
+        .read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn validate_test_command_args(program: &str, args: &[String]) -> Result<()> {
+    match program {
+        "python" | "python3" => {
+            for arg in args {
+                if matches!(arg.as_str(), "-c" | "-" | "--command") || arg.starts_with("-c") {
+                    return Err(OmegaError::ExecutionBlocked(format!(
+                        "inline code execution flag '{arg}' is blocked for '{program}' test commands"
+                    )));
+                }
+            }
+        }
+        "node" => {
+            for arg in args {
+                if matches!(
+                    arg.as_str(),
+                    "-e" | "--eval" | "-p" | "--print" | "-r" | "--require"
+                ) || arg.starts_with("--eval=")
+                    || arg.starts_with("--print=")
+                    || arg.starts_with("--require=")
+                {
+                    return Err(OmegaError::ExecutionBlocked(format!(
+                        "inline/preload execution flag '{arg}' is blocked for 'node' test commands"
+                    )));
+                }
+            }
+        }
+        "git" => {
+            let Some(subcmd) = args.first() else {
+                return Err(OmegaError::ExecutionBlocked(
+                    "git test command must specify an allowed read-only subcommand".into(),
+                ));
+            };
+            if !ALLOWED_READONLY_GIT_SUBCOMMANDS.contains(&subcmd.as_str()) {
+                return Err(OmegaError::ExecutionBlocked(format!(
+                    "git subcommand '{subcmd}' is not allowed in ClickSafe test commands"
+                )));
+            }
+            for arg in args {
+                if matches!(
+                    arg.as_str(),
+                    "-c" | "--config-env" | "--exec-path" | "--git-dir" | "--work-tree"
+                ) || arg.starts_with("--upload-pack")
+                    || arg.starts_with("--receive-pack")
+                    || arg.starts_with("--exec-path=")
+                    || arg.starts_with("--git-dir=")
+                    || arg.starts_with("--work-tree=")
+                {
+                    return Err(OmegaError::ExecutionBlocked(format!(
+                        "git configuration/override flag '{arg}' is blocked in test commands"
+                    )));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_safe_git_ref(label: &str, value: &str) -> Result<()> {
+    if value.trim().is_empty()
+        || value.starts_with('-')
+        || value.contains("..")
+        || value.contains(':')
+        || value.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(OmegaError::ExecutionBlocked(format!(
+            "unsafe git {label} '{value}' rejected fail-closed"
+        )));
+    }
+    Ok(())
+}
+
 impl NodeActionHandler for GitRepoHandler {
+    fn effective_risk_tier(&self, node: &PlanNode) -> Result<ActionRiskTier> {
+        let action = RepoFixAction::from_intent_json(&node.intent)?;
+        let required = action.risk_tier();
+        if node.risk_tier < required {
+            return Err(OmegaError::ExecutionBlocked(format!(
+                "PlanNode '{}' declares risk_tier '{}' lower than required '{}' for {:?}",
+                node.node_id, node.risk_tier, required, action
+            )));
+        }
+        Ok(node.risk_tier.max(required))
+    }
+
     fn scope_for_node(&self, node: &PlanNode) -> String {
         match RepoFixAction::from_intent_json(&node.intent) {
             Ok(RepoFixAction::InspectFile { relative_path, .. })
@@ -257,7 +443,15 @@ impl NodeActionHandler for GitRepoHandler {
         let cp = match action {
             RepoFixAction::ApplySearchReplace { relative_path, .. } => {
                 let path = self.resolve_safe_path(&relative_path)?;
-                let original_bytes = fs::read(&path).ok();
+                let original_bytes = match fs::read(&path) {
+                    Ok(bytes) => Some(bytes),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(err) => {
+                        return Err(OmegaError::Persist(format!(
+                            "failed to capture rollback checkpoint bytes for '{relative_path}': {err}"
+                        )));
+                    }
+                };
                 RepoCheckpoint {
                     target_file: Some(path),
                     original_bytes,
@@ -286,6 +480,8 @@ impl NodeActionHandler for GitRepoHandler {
     }
 
     fn execute_node(&self, node: &PlanNode) -> Result<NodeExecutionResult> {
+        // Defense-in-depth (C-1): fail closed if declared node risk_tier understates action risk.
+        let _ = self.effective_risk_tier(node)?;
         let action = RepoFixAction::from_intent_json(&node.intent)?;
         match action {
             RepoFixAction::ReproduceBug { test_command } => {
@@ -305,18 +501,22 @@ impl NodeActionHandler for GitRepoHandler {
                 max_bytes,
             } => {
                 let path = self.resolve_safe_path(&relative_path)?;
-                let bytes = fs::read(&path).map_err(|err| {
-                    OmegaError::ExecutionBlocked(format!(
-                        "failed to read '{}': {err}",
-                        relative_path
-                    ))
-                })?;
                 let limit = max_bytes.min(DEFAULT_MAX_INSPECT_BYTES);
-                let slice = &bytes[..bytes.len().min(limit)];
-                let preview = String::from_utf8_lossy(slice).to_string();
+                let file = File::open(&path).map_err(|err| {
+                    OmegaError::ExecutionBlocked(format!("failed to open '{relative_path}': {err}"))
+                })?;
+                let mut buf = Vec::with_capacity(limit.min(8192));
+                file.take(limit as u64)
+                    .read_to_end(&mut buf)
+                    .map_err(|err| {
+                        OmegaError::ExecutionBlocked(format!(
+                            "failed to read '{relative_path}': {err}"
+                        ))
+                    })?;
+                let preview = String::from_utf8_lossy(&buf).to_string();
                 Ok(NodeExecutionResult::verified(format!(
                     "read {} bytes from {relative_path}:\n{preview}",
-                    slice.len()
+                    buf.len()
                 )))
             }
             RepoFixAction::ApplySearchReplace {
@@ -376,17 +576,12 @@ impl NodeActionHandler for GitRepoHandler {
                         "GitCommitLocal message must not be empty",
                     ));
                 }
-                let (added, add_out) =
-                    self.run_allowed_command(&["git".into(), "add".into(), "-A".into()])?;
+                let (added, add_out) = self.run_internal_git(&["add".into(), "-A".into()])?;
                 if !added {
                     return Ok(NodeExecutionResult::failed("git add failed", add_out));
                 }
-                let (committed, commit_out) = self.run_allowed_command(&[
-                    "git".into(),
-                    "commit".into(),
-                    "-m".into(),
-                    message,
-                ])?;
+                let (committed, commit_out) =
+                    self.run_internal_git(&["commit".into(), "-m".into(), message])?;
                 if committed {
                     Ok(NodeExecutionResult::verified(format!(
                         "local git commit created: {commit_out}"
@@ -396,9 +591,11 @@ impl NodeActionHandler for GitRepoHandler {
                 }
             }
             RepoFixAction::GitPush { remote, branch } => {
-                let (pushed, out) = self.run_allowed_command(&[
-                    "git".into(),
+                validate_safe_git_ref("remote", &remote)?;
+                validate_safe_git_ref("branch", &branch)?;
+                let (pushed, out) = self.run_internal_git(&[
                     "push".into(),
+                    "--".into(),
                     remote.clone(),
                     branch.clone(),
                 ])?;
@@ -428,6 +625,16 @@ impl NodeActionHandler for GitRepoHandler {
         };
 
         if let Some(target_file) = cp.target_file {
+            if let Ok(meta) = fs::symlink_metadata(&target_file) {
+                if meta.file_type().is_symlink() {
+                    return Err(OmegaError::ExecutionBlocked(format!(
+                        "rollback refused: target '{}' became a symlink",
+                        target_file.display()
+                    )));
+                }
+            }
+            let check_path = fs::canonicalize(&target_file).unwrap_or_else(|_| target_file.clone());
+            self.verify_canonical_inside_repo(&check_path, &target_file.display().to_string())?;
             match cp.original_bytes {
                 Some(bytes) => fs::write(&target_file, bytes).map_err(|err| {
                     OmegaError::Persist(format!(
@@ -440,8 +647,9 @@ impl NodeActionHandler for GitRepoHandler {
                 }
             }
         } else if let Some(head) = cp.head_commit {
+            validate_safe_git_ref("head commit", &head)?;
             let _ =
-                self.run_allowed_command(&["git".into(), "reset".into(), "--mixed".into(), head])?;
+                self.run_internal_git(&["reset".into(), "--mixed".into(), "--".into(), head])?;
         }
         Ok(())
     }

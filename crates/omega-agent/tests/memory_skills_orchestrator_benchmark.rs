@@ -337,7 +337,7 @@ fn cold_start_vs_warm_memory_paired_repo_fix_reduces_slow_escalations_and_errors
     params_b.insert("search".into(), "    return total_cents - qty".into());
     params_b.insert(
         "replace".into(),
-        "    if qty == 0:\\n        return None\\n    return total_cents // qty".into(),
+        "    if qty == 0:\n        return None\n    return total_cents // qty".into(),
     );
     params_b.insert("python_bin".into(), python_bin());
     params_b.insert("test_file".into(), "test_billing.py".into());

@@ -66,6 +66,12 @@ impl NodeExecutionResult {
 
 /// Domain adapter executing individual [`PlanNode`] steps and managing rollback checkpoints.
 pub trait NodeActionHandler: Send + Sync {
+    /// Returns the effective [`ActionRiskTier`] for `node`, failing closed if the node's
+    /// declared `risk_tier` understates the underlying action's actual risk.
+    fn effective_risk_tier(&self, node: &PlanNode) -> Result<ActionRiskTier> {
+        Ok(node.risk_tier)
+    }
+
     /// Scope string evaluated by [`AutonomyPolicy`] for `node` (e.g., `"repo/src/lib.rs"`).
     fn scope_for_node(&self, node: &PlanNode) -> String;
 
@@ -401,7 +407,8 @@ where
                                 let patch_id = patch.patch_id.clone();
                                 let patch_reason = patch.reason.clone();
                                 graph.apply_patch(patch)?;
-                                self.policy.record_step(replan_cost);
+                                // H-2: preserve consecutive_drift_events across replan steps.
+                                self.policy.record_cost_and_step(replan_cost);
                                 replans_applied = replans_applied.saturating_add(1);
                                 self.store.save(&graph)?;
                                 trace.push(PlanExecutionTraceEntry {
@@ -434,14 +441,38 @@ where
                 }
             }
 
+            // C-1: cross-check declared PlanNode.risk_tier against the handler's actual action risk.
+            let effective_tier = match self.handler.effective_risk_tier(&node_snapshot) {
+                Ok(tier) => tier,
+                Err(err) => {
+                    let reason = err.to_string();
+                    graph.mark_failed(&node_id)?;
+                    self.store.save(&graph)?;
+                    trace.push(PlanExecutionTraceEntry {
+                        node_id: node_id.clone(),
+                        event: "halted".into(),
+                        detail: reason.clone(),
+                    });
+                    return Ok(self.finish_report(
+                        PlanRunOutcome::Halted { node_id, reason },
+                        graph,
+                        steps_executed,
+                        rollbacks_performed,
+                        replans_applied,
+                        world_drift_events,
+                        trace,
+                    ));
+                }
+            };
+
             let scope = self.handler.scope_for_node(&node_snapshot);
             let now_epoch_secs = current_epoch_secs();
 
             // Pre-evaluate kill switch / destructive gate / non-checkpointable permissions first.
             let pre_ctx = AutonomyContext {
                 scope: scope.clone(),
-                risk_tier: node_snapshot.risk_tier,
-                has_rollback_checkpoint: node_snapshot.risk_tier == ActionRiskTier::ReversibleWrite
+                risk_tier: effective_tier,
+                has_rollback_checkpoint: effective_tier == ActionRiskTier::ReversibleWrite
                     || node_snapshot.rollback_checkpoint_id.is_some(),
                 in_hard_sandbox: self.handler.in_hard_sandbox(),
                 now_epoch_secs,
@@ -491,9 +522,7 @@ where
 
             // Capture a real rollback checkpoint for ReversibleWrite before executing.
             let mut captured_checkpoint: Option<Uuid> = node_snapshot.rollback_checkpoint_id;
-            if node_snapshot.risk_tier == ActionRiskTier::ReversibleWrite
-                && captured_checkpoint.is_none()
-            {
+            if effective_tier == ActionRiskTier::ReversibleWrite && captured_checkpoint.is_none() {
                 let cp = self.handler.capture_checkpoint(&node_snapshot)?;
                 if let Some(n) = graph.nodes.get_mut(&node_id) {
                     n.rollback_checkpoint_id = Some(cp);
@@ -502,45 +531,66 @@ where
                 self.store.save(&graph)?;
             }
 
-            // Re-evaluate with exact checkpoint presence (fail-closed if checkpoint missing).
+            // Re-evaluate with exact checkpoint presence (fail-closed on RequireHitl AND Deny).
             let exec_ctx = AutonomyContext {
                 scope,
-                risk_tier: node_snapshot.risk_tier,
+                risk_tier: effective_tier,
                 has_rollback_checkpoint: captured_checkpoint.is_some(),
                 in_hard_sandbox: self.handler.in_hard_sandbox(),
                 now_epoch_secs,
             };
-            if let AutonomyDecision::RequireHitl { reason } = self
+            match self
                 .policy
                 .evaluate(&exec_ctx, self.signing_secret.as_deref())
             {
-                graph.mark_waiting_approval(&node_id)?;
-                self.store.save(&graph)?;
-                trace.push(PlanExecutionTraceEntry {
-                    node_id: node_id.clone(),
-                    event: "paused_hitl".into(),
-                    detail: reason.clone(),
-                });
-                return Ok(self.finish_report(
-                    PlanRunOutcome::PausedForHitl { node_id, reason },
-                    graph,
-                    steps_executed,
-                    rollbacks_performed,
-                    replans_applied,
-                    world_drift_events,
-                    trace,
-                ));
+                AutonomyDecision::Allow => {}
+                AutonomyDecision::RequireHitl { reason } => {
+                    graph.mark_waiting_approval(&node_id)?;
+                    self.store.save(&graph)?;
+                    trace.push(PlanExecutionTraceEntry {
+                        node_id: node_id.clone(),
+                        event: "paused_hitl".into(),
+                        detail: reason.clone(),
+                    });
+                    return Ok(self.finish_report(
+                        PlanRunOutcome::PausedForHitl { node_id, reason },
+                        graph,
+                        steps_executed,
+                        rollbacks_performed,
+                        replans_applied,
+                        world_drift_events,
+                        trace,
+                    ));
+                }
+                AutonomyDecision::Deny { reason } => {
+                    self.store.save(&graph)?;
+                    trace.push(PlanExecutionTraceEntry {
+                        node_id: node_id.clone(),
+                        event: "halted".into(),
+                        detail: reason.clone(),
+                    });
+                    return Ok(self.finish_report(
+                        PlanRunOutcome::Halted { node_id, reason },
+                        graph,
+                        steps_executed,
+                        rollbacks_performed,
+                        replans_applied,
+                        world_drift_events,
+                        trace,
+                    ));
+                }
             }
 
             graph.mark_running(&node_id)?;
             self.store.save(&graph)?;
             steps_executed = steps_executed.saturating_add(1);
 
-            let action_sig = format!("{}:{}", node_snapshot.risk_tier, node_snapshot.intent);
+            let action_sig = format!("{effective_tier}:{}", node_snapshot.intent);
             if self.recent_action_window.len() >= 6 {
                 self.recent_action_window.pop_front();
             }
             self.recent_action_window.push_back(action_sig);
+            let mut entropy_flagged = false;
             if self.recent_action_window.len() >= 4 {
                 let mut counts: BTreeMap<&str, f64> = BTreeMap::new();
                 for sig in &self.recent_action_window {
@@ -549,6 +599,7 @@ where
                 let freqs: Vec<f64> = counts.values().copied().collect();
                 let entropy_report = self.watchdog.inspect(&freqs);
                 if entropy_report.dead_loop_detected {
+                    entropy_flagged = true;
                     self.policy
                         .record_drift("entropy watchdog dead-loop detected");
                 }
@@ -572,7 +623,7 @@ where
                 let default_allowed: Vec<String>;
                 let allowed_keys: &[String] = if !node_snapshot.allowed_mutated_keys.is_empty() {
                     &node_snapshot.allowed_mutated_keys
-                } else if node_snapshot.risk_tier == ActionRiskTier::ReversibleWrite {
+                } else if effective_tier == ActionRiskTier::ReversibleWrite {
                     default_allowed = vec!["repo.*".into(), "file.sha256:*".into()];
                     &default_allowed
                 } else {
@@ -590,7 +641,11 @@ where
                 && post_drift_report.is_none()
             {
                 graph.mark_verified(&node_id)?;
-                self.policy.record_step(exec_result.cost_micros);
+                if entropy_flagged {
+                    self.policy.record_cost_and_step(exec_result.cost_micros);
+                } else {
+                    self.policy.record_step(exec_result.cost_micros);
+                }
                 self.store.save(&graph)?;
                 trace.push(PlanExecutionTraceEntry {
                     node_id,
@@ -670,7 +725,8 @@ where
                     let patch_id = patch.patch_id.clone();
                     let patch_reason = patch.reason.clone();
                     graph.apply_patch(patch)?;
-                    self.policy.record_step(replan_cost);
+                    // H-2: preserve consecutive_drift_events across replan steps.
+                    self.policy.record_cost_and_step(replan_cost);
                     replans_applied = replans_applied.saturating_add(1);
                     self.store.save(&graph)?;
                     trace.push(PlanExecutionTraceEntry {
@@ -713,13 +769,18 @@ where
         ))
     }
 
-    /// Explicitly executes a single `WaitingApproval` node after an operator presents
-    /// a verified single-use HITL approval token, then resumes the remaining [`PlanGraph`].
+    /// Explicitly executes a single `WaitingApproval` or HITL-`Approved` node after an operator
+    /// presents a verified single-use HITL approval token, then resumes the remaining [`PlanGraph`].
     pub fn resume_after_hitl_approval(
         &mut self,
         node_id: &str,
         approved_token_verified: bool,
     ) -> Result<PlanRunReport> {
+        if self.policy.kill_switch_tripped {
+            return Err(OmegaError::ExecutionBlocked(
+                "cannot resume HITL node while emergency kill switch is engaged".into(),
+            ));
+        }
         if !approved_token_verified {
             return Err(OmegaError::ExecutionBlocked(
                 "cannot resume WaitingApproval node without a verified HITL approval token".into(),
@@ -734,24 +795,43 @@ where
             .get(node_id)
             .cloned()
             .ok_or_else(|| OmegaError::Config(format!("unknown PlanNode '{node_id}'")))?;
-        if node.status != PlanNodeStatus::WaitingApproval {
+        if !matches!(
+            node.status,
+            PlanNodeStatus::WaitingApproval | PlanNodeStatus::Approved
+        ) {
             return Err(OmegaError::ConstraintViolation(format!(
-                "PlanNode '{node_id}' is {:?}, expected WaitingApproval",
+                "PlanNode '{node_id}' is {:?}, expected WaitingApproval or Approved",
                 node.status
             )));
         }
+        let _ = self.handler.effective_risk_tier(&node)?;
+        if let Some(slot) = graph.nodes.get_mut(node_id) {
+            slot.status = PlanNodeStatus::Approved;
+        }
+        graph.mark_running(node_id)?;
+        self.store.save(&graph)?;
+
         let result = self.handler.execute_node(&node)?;
+        let mut predicate_ok = true;
+        let mut predicate_err: Option<String> = None;
         if let Some(perception) = &self.perception {
             let _ = perception.refresh_world(&mut self.world_state, self.min_sensor_confidence)?;
+            if let Some(pred) = &node.expected_state_predicate {
+                let verdict = pred.evaluate(&self.world_state);
+                if !verdict.passed {
+                    predicate_ok = false;
+                    predicate_err = Some(verdict.detail);
+                }
+            }
         }
-        if result.succeeded && result.postcondition_passed {
+        if result.succeeded && result.postcondition_passed && predicate_ok {
             graph.mark_verified(node_id)?;
             self.policy.record_step(result.cost_micros);
             self.store.save(&graph)?;
             self.run(graph)
         } else {
-            let err = result
-                .error
+            let err = predicate_err
+                .or(result.error)
                 .unwrap_or_else(|| format!("approved node failed: {}", result.summary));
             graph.mark_failed(node_id)?;
             self.store.save(&graph)?;

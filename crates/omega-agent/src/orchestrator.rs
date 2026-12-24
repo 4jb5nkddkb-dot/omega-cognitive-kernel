@@ -16,37 +16,92 @@ use omega_core::safety::crypto::{hex_encode, sha256};
 use omega_core::{OmegaError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::hash_map::RandomState;
 use std::collections::BTreeMap;
 use std::fs;
-use std::process::Command;
+use std::hash::{BuildHasher, Hasher};
+use std::io::Read;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static SYNTH_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Forbidden static patterns blocked fail-closed in synthesized skill source code.
+/// Maximum wall-clock timeout for synthesized skill isolated test execution.
+const MAX_SYNTH_TEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum bytes captured per stdout/stderr stream from isolated test execution.
+const MAX_SYNTH_STREAM_BYTES: u64 = 64 * 1024;
+
+/// Forbidden literal substrings blocked fail-closed in synthesized skill source/test code.
 const BLOCKED_SYNTH_PATTERNS: &[&str] = &[
-    "import subprocess",
-    "from subprocess",
-    "os.system",
-    "os.popen",
-    "os.exec",
-    "os.spawn",
-    "eval(",
-    "exec(",
-    "__import__",
-    "import socket",
-    "from socket",
-    "import urllib",
-    "from urllib",
-    "import requests",
-    "import http.client",
-    "shutil.rmtree",
-    "import ctypes",
     "/var/run/docker.sock",
     "/etc/shadow",
     "/etc/passwd",
+    "/proc/",
     "~/.ssh",
+    "~/.aws",
+];
+
+/// Forbidden Python modules blocked regardless of whitespace, aliasing, or multi-import syntax.
+const BLOCKED_SYNTH_MODULES: &[&str] = &[
+    "subprocess",
+    "os",
+    "sys",
+    "socket",
+    "urllib",
+    "requests",
+    "http",
+    "ftplib",
+    "ssl",
+    "shutil",
+    "pathlib",
+    "ctypes",
+    "importlib",
+    "builtins",
+    "pty",
+    "fcntl",
+    "signal",
+    "multiprocessing",
+    "asyncio",
+    "webbrowser",
+    "tempfile",
+    "glob",
+    "io",
+    "pickle",
+    "marshal",
+    "code",
+    "runpy",
+    "venv",
+    "ensurepip",
+    "pip",
+];
+
+/// Forbidden Python reflection, dynamic execution, and host I/O identifiers.
+const BLOCKED_SYNTH_IDENTIFIERS: &[&str] = &[
+    "eval",
+    "exec",
+    "compile",
+    "open",
+    "getattr",
+    "setattr",
+    "delattr",
+    "globals",
+    "locals",
+    "vars",
+    "breakpoint",
+    "__import__",
+    "__builtins__",
+    "__subclasses__",
+    "__globals__",
+    "__mro__",
+    "__bases__",
+    "__code__",
+    "__loader__",
+    "__spec__",
+    "__dict__",
+    "__class__",
 ];
 
 /// Tool metadata registered in [`ToolRegistry`].
@@ -375,13 +430,31 @@ impl SynthesisSandboxRunner for IsolatedPythonTestRunner {
                 "IsolatedPythonTestRunner only supports 'python', got '{language}'"
             )));
         }
-        let dir = std::env::temp_dir().join(format!(
-            "omega-synth-sandbox-{}-{}",
-            std::process::id(),
-            SYNTH_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&dir)
-            .map_err(|err| OmegaError::Persist(format!("create synth sandbox dir: {err}")))?;
+        let mut entropy = Vec::with_capacity(40);
+        entropy.extend_from_slice(&std::process::id().to_be_bytes());
+        entropy.extend_from_slice(&SYNTH_TMP_SEQ.fetch_add(1, Ordering::Relaxed).to_be_bytes());
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        entropy.extend_from_slice(&nanos.to_be_bytes());
+        let h1 = RandomState::new().build_hasher().finish();
+        let h2 = RandomState::new().build_hasher().finish();
+        entropy.extend_from_slice(&h1.to_be_bytes());
+        entropy.extend_from_slice(&h2.to_be_bytes());
+        let suffix = &hex_encode(&sha256(&entropy))[..32];
+        let dir = std::env::temp_dir().join(format!("omega-synth-{suffix}"));
+        {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder
+                .create(&dir)
+                .map_err(|err| OmegaError::Persist(format!("create synth sandbox dir: {err}")))?;
+        }
 
         let cleanup = || {
             let _ = fs::remove_dir_all(&dir);
@@ -406,38 +479,98 @@ impl SynthesisSandboxRunner for IsolatedPythonTestRunner {
             "python"
         };
 
-        // Strip ALL host environment variables (zero API keys / tokens / credentials leaked)
-        // and disable user site-packages (-s), PYTHON* env vars (-E), and bytecode (-B).
+        // Strip ALL host environment variables (zero API keys / tokens / credentials leaked),
+        // disable user site-packages (-s), PYTHON* env vars (-E), bytecode (-B),
+        // and enforce a hard wall-clock timeout + capped output streams.
         let safe_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into());
-        let output = Command::new(python_bin)
+        let mut child = match Command::new(python_bin)
             .args(["-s", "-E", "-B", "-m", "unittest", "test_skill.py"])
             .current_dir(&dir)
             .env_clear()
             .env("PATH", safe_path)
-            .output();
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(err) => {
+                cleanup();
+                return Err(OmegaError::ExecutionBlocked(format!(
+                    "failed to spawn isolated python test runner: {err}"
+                )));
+            }
+        };
+
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let stdout_handle = thread::spawn(move || read_capped_synth_stream(stdout_pipe));
+        let stderr_handle = thread::spawn(move || read_capped_synth_stream(stderr_pipe));
+
+        let deadline = Instant::now() + MAX_SYNTH_TEST_TIMEOUT;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = stdout_handle.join();
+                        let _ = stderr_handle.join();
+                        cleanup();
+                        return Err(OmegaError::SandboxRejection(format!(
+                            "synthesized skill test timed out after {}s",
+                            MAX_SYNTH_TEST_TIMEOUT.as_secs()
+                        )));
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(err) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    cleanup();
+                    return Err(OmegaError::ExecutionBlocked(format!(
+                        "failed waiting on isolated python test runner: {err}"
+                    )));
+                }
+            }
+        };
+
+        let stdout = stdout_handle.join().unwrap_or_default();
+        let stderr = stderr_handle.join().unwrap_or_default();
         cleanup();
 
-        let output = output.map_err(|err| {
-            OmegaError::ExecutionBlocked(format!(
-                "failed to spawn isolated python test runner: {err}"
-            ))
-        })?;
-        let combined = format!(
-            "{}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Ok((output.status.success(), combined.trim().to_string()))
+        let combined = format!("{stdout}\n{stderr}");
+        Ok((status.success(), combined.trim().to_string()))
     }
 }
 
+fn read_capped_synth_stream<R: Read>(pipe: Option<R>) -> String {
+    let Some(reader) = pipe else {
+        return String::new();
+    };
+    let mut buf = Vec::new();
+    let _ = reader.take(MAX_SYNTH_STREAM_BYTES).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 /// Fail-closed static security audit for synthesized skill code.
+///
+/// Rejects non-ASCII characters (blocking Python 3 NFKC Unicode confusable bypasses),
+/// sensitive host paths, forbidden stdlib/network/OS modules regardless of whitespace
+/// or multi-import syntax, and dangerous reflection/execution builtins.
 pub fn audit_synthesized_source(source_code: &str) -> Result<()> {
     if source_code.trim().is_empty() {
         return Err(OmegaError::SandboxRejection(
             "synthesized source_code must not be empty".into(),
         ));
     }
+    if !source_code.is_ascii() {
+        return Err(OmegaError::SandboxRejection(
+            "synthesized skill blocked by static security audit (non-ASCII characters rejected to prevent Unicode NFKC identifier bypass)".into(),
+        ));
+    }
+
     let lowered = source_code.to_ascii_lowercase();
     for pattern in BLOCKED_SYNTH_PATTERNS {
         if lowered.contains(pattern) {
@@ -446,10 +579,65 @@ pub fn audit_synthesized_source(source_code: &str) -> Result<()> {
             )));
         }
     }
+
+    // Tokenize into ASCII identifier tokens (`[a-z0-9_]+`) so whitespace/parentheses/multi-import
+    // variations like `import  os, subprocess` or `eval (x)` cannot evade the audit.
+    let ident_tokens: Vec<&str> = lowered
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    for tok in &ident_tokens {
+        if BLOCKED_SYNTH_IDENTIFIERS.contains(tok) {
+            return Err(OmegaError::SandboxRejection(format!(
+                "synthesized skill blocked by static security audit (forbidden identifier '{tok}')"
+            )));
+        }
+    }
+
+    // Check every line's import/from clauses for forbidden modules regardless of spacing or aliases.
+    for raw_line in lowered.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let line_tokens: Vec<&str> = line
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|t| !t.is_empty())
+            .collect();
+        if line_tokens.contains(&"import") || line_tokens.contains(&"from") {
+            for tok in &line_tokens {
+                if BLOCKED_SYNTH_MODULES.contains(tok) {
+                    return Err(OmegaError::SandboxRejection(format!(
+                        "synthesized skill blocked by static security audit (forbidden module import '{tok}')"
+                    )));
+                }
+            }
+        }
+    }
+
+    // Also block direct `<module>.<attr>` usage even without an obvious import line.
+    for module in BLOCKED_SYNTH_MODULES {
+        let dot_prefix = format!("{module}.");
+        for line in lowered.lines() {
+            let code = line.split('#').next().unwrap_or("");
+            if let Some(pos) = code.find(&dot_prefix) {
+                let boundary_ok = pos == 0
+                    || !code.as_bytes()[pos - 1].is_ascii_alphanumeric()
+                        && code.as_bytes()[pos - 1] != b'_';
+                if boundary_ok {
+                    return Err(OmegaError::SandboxRejection(format!(
+                        "synthesized skill blocked by static security audit (forbidden module access '{dot_prefix}')"
+                    )));
+                }
+            }
+        }
+    }
+
     Ok(())
 }
 
-/// Three-stage fail-closed gate verifying synthesized skills before registering them in [`ToolRegistry`].
+/// Multi-stage fail-closed gate verifying synthesized skills before registering them in [`ToolRegistry`].
 pub struct SkillSynthesizer {
     runner: Arc<dyn SynthesisSandboxRunner>,
     verifier: Option<Arc<ReasoningRouter>>,
@@ -478,7 +666,7 @@ impl SkillSynthesizer {
         self
     }
 
-    /// Runs risk check -> static audit -> isolated unit tests -> optional Verifier check,
+    /// Runs risk check -> static audit -> optional independent `Verifier` check -> isolated unit tests,
     /// registering the SHA-256-fingerprinted tool into `registry` only if every gate passes.
     pub fn verify_and_register(
         &self,
@@ -500,7 +688,28 @@ impl SkillSynthesizer {
         audit_synthesized_source(&candidate.source_code)?;
         audit_synthesized_source(&candidate.test_code)?;
 
-        // Gate 3: Execute unit tests in zero-secret isolated runner.
+        // Gate 3 (optional): Independent Verifier cross-check BEFORE executing any untrusted code.
+        if let Some(router) = &self.verifier {
+            let summary = format!(
+                "Tool: {} ({})\nSource:\n{}\nTests:\n{}",
+                candidate.tool_id,
+                candidate.description,
+                candidate.source_code,
+                candidate.test_code
+            );
+            let verdict = router.verify_independent(
+                &summary,
+                "Synthesized tool and its tests must be pure, deterministic, free of host/network side effects, and safe to execute and register.",
+            )?;
+            if !verdict.approved {
+                return Err(OmegaError::SandboxRejection(format!(
+                    "independent verifier rejected synthesized skill '{}': {}",
+                    candidate.tool_id, verdict.reason
+                )));
+            }
+        }
+
+        // Gate 4: Execute unit tests in zero-secret, timeout-bounded isolated runner.
         let (passed, test_output) = self.runner.run_isolated_tests(
             &candidate.language,
             &candidate.source_code,
@@ -511,24 +720,6 @@ impl SkillSynthesizer {
                 "synthesized skill '{}' failed isolated unit tests: {test_output}",
                 candidate.tool_id
             )));
-        }
-
-        // Gate 4 (optional): Independent Verifier cross-check.
-        if let Some(router) = &self.verifier {
-            let summary = format!(
-                "Tool: {} ({})\nSource:\n{}",
-                candidate.tool_id, candidate.description, candidate.source_code
-            );
-            let verdict = router.verify_independent(
-                &summary,
-                "Synthesized tool must be pure, deterministic, free of host/network side effects, and safe to register.",
-            )?;
-            if !verdict.approved {
-                return Err(OmegaError::SandboxRejection(format!(
-                    "independent verifier rejected synthesized skill '{}': {}",
-                    candidate.tool_id, verdict.reason
-                )));
-            }
         }
 
         let digest = hex_encode(&sha256(candidate.source_code.as_bytes()));

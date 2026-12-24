@@ -323,12 +323,14 @@ impl AutonomyPolicy {
         self.last_downgrade_reason = Some(reason.into());
     }
 
-    /// Records a completed step and cost; automatically downgrades to `L1Suggest`
-    /// if the step or cost ceiling is exhausted.
-    pub fn record_step(&mut self, cost_micros: u64) {
+    /// Records a step and cost against the budget WITHOUT resetting `consecutive_drift_events`.
+    ///
+    /// Use this on replan steps or entropy-flagged steps so repeated drift/dead-loop
+    /// cycles accumulate toward `max_consecutive_drift` and trigger automatic downgrade
+    /// to [`AutonomyLevel::L1Suggest`].
+    pub fn record_cost_and_step(&mut self, cost_micros: u64) {
         self.steps_used = self.steps_used.saturating_add(1);
         self.cost_micros_used = self.cost_micros_used.saturating_add(cost_micros);
-        self.consecutive_drift_events = 0;
 
         if self.steps_used >= self.max_steps {
             self.downgrade_to_suggest(format!(
@@ -341,6 +343,18 @@ impl AutonomyPolicy {
                 self.cost_micros_used, self.max_cost_micros
             ));
         }
+    }
+
+    /// Resets the consecutive drift counter after a verified, non-drifted step.
+    pub fn reset_drift_streak(&mut self) {
+        self.consecutive_drift_events = 0;
+    }
+
+    /// Records a clean completed step and cost, resetting `consecutive_drift_events`
+    /// and automatically downgrading to `L1Suggest` if the step or cost ceiling is exhausted.
+    pub fn record_step(&mut self, cost_micros: u64) {
+        self.reset_drift_streak();
+        self.record_cost_and_step(cost_micros);
     }
 
     /// Records a drift / `NotShan` / `EntropyWatchdog` event; automatically downgrades
