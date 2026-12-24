@@ -258,7 +258,10 @@ fn collab_server_enforces_auth_csrf_sse_and_hitl_controls() {
         .load()
         .expect("load approved plan")
         .expect("plan exists");
-    assert_eq!(updated.nodes["push_remote"].status, PlanNodeStatus::Ready);
+    assert_eq!(
+        updated.nodes["push_remote"].status,
+        PlanNodeStatus::Approved
+    );
 
     // 8. Trip emergency kill switch -> 200 & reflected in GET /api/v6/status.
     let (status, _, _) = send_http(

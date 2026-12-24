@@ -39,6 +39,8 @@ pub enum PlanNodeStatus {
     Running,
     /// Paused awaiting single-use HITL approval token.
     WaitingApproval,
+    /// Approved by an operator via HITL (ready for `PlanExecutor::resume_after_hitl_approval`).
+    Approved,
     /// Executed and postcondition verified.
     Verified,
     /// Execution or postcondition verification failed.
@@ -222,7 +224,8 @@ impl PlanGraph {
     }
 
     /// Recomputes [`PlanNodeStatus::Ready`] for pending nodes whose upstream
-    /// dependencies are all [`PlanNodeStatus::Verified`] (or [`PlanNodeStatus::Replanned`]).
+    /// dependencies are all [`PlanNodeStatus::Verified`], and demotes any
+    /// `Ready` node whose dependencies are no longer all `Verified` back to `Pending`.
     pub fn refresh_readiness(&mut self) {
         let ready_ids: Vec<String> = self
             .nodes
@@ -230,12 +233,23 @@ impl PlanGraph {
             .filter(|(_, node)| node.status == PlanNodeStatus::Pending)
             .filter(|(_, node)| {
                 node.depends_on.iter().all(|dep| {
-                    self.nodes.get(dep).is_some_and(|d| {
-                        matches!(
-                            d.status,
-                            PlanNodeStatus::Verified | PlanNodeStatus::Replanned
-                        )
-                    })
+                    self.nodes
+                        .get(dep)
+                        .is_some_and(|d| d.status == PlanNodeStatus::Verified)
+                })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+
+        let demote_ids: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.status == PlanNodeStatus::Ready)
+            .filter(|(_, node)| {
+                !node.depends_on.iter().all(|dep| {
+                    self.nodes
+                        .get(dep)
+                        .is_some_and(|d| d.status == PlanNodeStatus::Verified)
                 })
             })
             .map(|(id, _)| id.clone())
@@ -244,6 +258,11 @@ impl PlanGraph {
         for id in ready_ids {
             if let Some(node) = self.nodes.get_mut(&id) {
                 node.status = PlanNodeStatus::Ready;
+            }
+        }
+        for id in demote_ids {
+            if let Some(node) = self.nodes.get_mut(&id) {
+                node.status = PlanNodeStatus::Pending;
             }
         }
     }
@@ -257,15 +276,18 @@ impl PlanGraph {
             .collect()
     }
 
-    /// Transitions a `Ready` node to `Running` and increments its attempt counter.
+    /// Transitions a `Ready` (or HITL-`Approved`) node to `Running` and increments its attempt counter.
     pub fn mark_running(&mut self, node_id: &str) -> Result<()> {
         let node = self
             .nodes
             .get_mut(node_id)
             .ok_or_else(|| OmegaError::Config(format!("unknown PlanNode '{node_id}'")))?;
-        if node.status != PlanNodeStatus::Ready {
+        if !matches!(
+            node.status,
+            PlanNodeStatus::Ready | PlanNodeStatus::Approved
+        ) {
             return Err(OmegaError::ConstraintViolation(format!(
-                "PlanNode '{node_id}' is {:?}, expected Ready",
+                "PlanNode '{node_id}' is {:?}, expected Ready or Approved",
                 node.status
             )));
         }
@@ -362,6 +384,15 @@ impl PlanGraph {
                     patch.patch_id
                 ))
             })?;
+            if matches!(
+                node.status,
+                PlanNodeStatus::Verified | PlanNodeStatus::Running
+            ) {
+                return Err(OmegaError::ConstraintViolation(format!(
+                    "PlanPatch '{}' cannot replace {:?} node '{replaced_id}'",
+                    patch.patch_id, node.status
+                )));
+            }
             node.status = PlanNodeStatus::Replanned;
         }
 
@@ -395,6 +426,38 @@ impl PlanGraph {
                 )));
             }
             target.depends_on = new_deps;
+        }
+
+        // Reject patches that leave any active/pending/blocked node still depending on a
+        // Replanned node (prevents silently bypassing newly inserted recovery nodes).
+        for (id, node) in &candidate.nodes {
+            if node.status == PlanNodeStatus::Replanned {
+                continue;
+            }
+            for dep in &node.depends_on {
+                if candidate
+                    .nodes
+                    .get(dep)
+                    .is_some_and(|d| d.status == PlanNodeStatus::Replanned)
+                {
+                    return Err(OmegaError::ConstraintViolation(format!(
+                        "PlanPatch '{}' left active node '{id}' depending on Replanned node '{dep}' without rewiring",
+                        patch.patch_id
+                    )));
+                }
+            }
+        }
+
+        // Prevent vacuous completion where all nodes are marked Replanned with zero active/verified work.
+        let has_non_replanned = candidate
+            .nodes
+            .values()
+            .any(|node| node.status != PlanNodeStatus::Replanned);
+        if !has_non_replanned {
+            return Err(OmegaError::ConstraintViolation(format!(
+                "PlanPatch '{}' cannot mark all nodes Replanned without replacement nodes",
+                patch.patch_id
+            )));
         }
 
         // Transitively unblock downstream nodes whose upstream failures have all been replanned.
@@ -432,14 +495,18 @@ impl PlanGraph {
         Ok(())
     }
 
-    /// Returns `true` when every non-replanned node has reached [`PlanNodeStatus::Verified`].
+    /// Returns `true` when at least one node is [`PlanNodeStatus::Verified`] and every
+    /// non-replanned node has reached [`PlanNodeStatus::Verified`].
     pub fn is_complete(&self) -> bool {
-        self.nodes.values().all(|node| {
-            matches!(
-                node.status,
-                PlanNodeStatus::Verified | PlanNodeStatus::Replanned
-            )
-        })
+        let mut verified_count = 0usize;
+        for node in self.nodes.values() {
+            match node.status {
+                PlanNodeStatus::Verified => verified_count += 1,
+                PlanNodeStatus::Replanned => {}
+                _ => return false,
+            }
+        }
+        verified_count > 0
     }
 }
 

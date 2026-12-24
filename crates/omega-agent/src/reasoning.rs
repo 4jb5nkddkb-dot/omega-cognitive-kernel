@@ -191,18 +191,29 @@ pub struct VerificationVerdict {
     pub cost_micros: u64,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CircuitState {
+    consecutive_failures: u32,
+    opened_at: Option<std::time::Instant>,
+}
+
 #[derive(Debug, Default)]
 struct RouterState {
-    consecutive_failures: BTreeMap<String, u32>,
+    circuits: BTreeMap<(ReasoningRole, String), CircuitState>,
     ledger: ReasoningLedger,
 }
 
+/// Default cooldown window before a tripped backend circuit breaker allows a half-open probe.
+pub const DEFAULT_CIRCUIT_BREAKER_COOLDOWN: std::time::Duration =
+    std::time::Duration::from_secs(30);
+
 /// Routes `Fast` / `Planner` / `Verifier` reasoning requests across ordered
-/// failover backend chains with circuit-breaking and strict JSON schema repair.
+/// failover backend chains with half-open cooldown circuit-breaking and strict JSON schema repair.
 pub struct ReasoningRouter {
     routes: BTreeMap<ReasoningRole, Vec<Arc<dyn ReasoningBackend>>>,
     max_schema_repairs: u32,
     circuit_breaker_threshold: u32,
+    circuit_breaker_cooldown: std::time::Duration,
     state: Mutex<RouterState>,
 }
 
@@ -214,12 +225,13 @@ impl Default for ReasoningRouter {
 
 impl ReasoningRouter {
     /// Creates an empty [`ReasoningRouter`] with bounded defaults (`max_schema_repairs = 2`,
-    /// `circuit_breaker_threshold = 3`).
+    /// `circuit_breaker_threshold = 3`, `circuit_breaker_cooldown = 30s`).
     pub fn new() -> Self {
         Self {
             routes: BTreeMap::new(),
             max_schema_repairs: 2,
             circuit_breaker_threshold: 3,
+            circuit_breaker_cooldown: DEFAULT_CIRCUIT_BREAKER_COOLDOWN,
             state: Mutex::new(RouterState::default()),
         }
     }
@@ -234,6 +246,21 @@ impl ReasoningRouter {
     pub fn with_circuit_breaker_threshold(mut self, threshold: u32) -> Self {
         self.circuit_breaker_threshold = threshold.max(1);
         self
+    }
+
+    /// Overrides the cooldown window after which a tripped backend circuit allows a half-open probe.
+    pub fn with_circuit_breaker_cooldown(mut self, cooldown: std::time::Duration) -> Self {
+        self.circuit_breaker_cooldown = cooldown;
+        self
+    }
+
+    /// Resets all tripped circuit breakers immediately so primary backends can be retried.
+    pub fn reset_circuit_breakers(&self) {
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.circuits.clear();
     }
 
     /// Appends a backend to the ordered failover chain for `role`.
@@ -273,14 +300,22 @@ impl ReasoningRouter {
         let mut attempted = 0usize;
 
         for (idx, backend) in backends.iter().enumerate() {
-            let name = backend.backend_name().to_string();
+            let key = (request.role, backend.backend_name().to_string());
             let skipped = {
                 let guard = match self.state.lock() {
                     Ok(g) => g,
                     Err(p) => p.into_inner(),
                 };
-                let failures = guard.consecutive_failures.get(&name).copied().unwrap_or(0);
-                failures >= self.circuit_breaker_threshold && idx + 1 < backends.len()
+                if idx + 1 < backends.len() {
+                    guard.circuits.get(&key).is_some_and(|c| {
+                        c.consecutive_failures >= self.circuit_breaker_threshold
+                            && c.opened_at.is_some_and(|opened| {
+                                opened.elapsed() < self.circuit_breaker_cooldown
+                            })
+                    })
+                } else {
+                    false
+                }
             };
             if skipped {
                 continue;
@@ -293,7 +328,13 @@ impl ReasoningRouter {
                         Ok(g) => g,
                         Err(p) => p.into_inner(),
                     };
-                    guard.consecutive_failures.insert(name, 0);
+                    guard.circuits.insert(
+                        key,
+                        CircuitState {
+                            consecutive_failures: 0,
+                            opened_at: None,
+                        },
+                    );
                     *guard
                         .ledger
                         .calls_by_role
@@ -312,8 +353,14 @@ impl ReasoningRouter {
                         Ok(g) => g,
                         Err(p) => p.into_inner(),
                     };
-                    let count = guard.consecutive_failures.entry(name).or_insert(0);
-                    *count = count.saturating_add(1);
+                    let entry = guard.circuits.entry(key).or_insert(CircuitState {
+                        consecutive_failures: 0,
+                        opened_at: None,
+                    });
+                    entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+                    if entry.consecutive_failures >= self.circuit_breaker_threshold {
+                        entry.opened_at = Some(std::time::Instant::now());
+                    }
                     if idx + 1 < backends.len() {
                         guard.ledger.failover_count = guard.ledger.failover_count.saturating_add(1);
                     }

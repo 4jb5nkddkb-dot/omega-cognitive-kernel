@@ -14,7 +14,7 @@ use crate::autonomy::AutonomyPolicy;
 use crate::plan_store::PlanStore;
 use crate::planner::{PlanGraph, PlanNodeStatus};
 use crate::world::WorldState;
-use omega_core::safety::crypto::ct_eq;
+use omega_core::safety::crypto::{ct_eq, sha256};
 use omega_core::{AutonomyLevel, OmegaError, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -22,10 +22,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Maximum HTTP request header bytes accepted by [`CollabServer`].
 pub const MAX_COLLAB_HEADER_BYTES: usize = 8 * 1024;
@@ -33,6 +33,8 @@ pub const MAX_COLLAB_HEADER_BYTES: usize = 8 * 1024;
 pub const MAX_COLLAB_BODY_BYTES: usize = 256 * 1024;
 /// Maximum retained SSE history events in the ring buffer.
 pub const MAX_COLLAB_EVENT_HISTORY: usize = 512;
+/// Maximum concurrent in-flight HTTP worker threads accepted by [`CollabServer`].
+pub const MAX_COLLAB_CONCURRENT_CONNS: usize = 32;
 
 /// Structured event published on the SSE stream (`/api/v6/events`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -248,7 +250,7 @@ impl CollabHub {
 
         if approve {
             if let Some(n) = graph.nodes.get_mut(node_id) {
-                n.status = PlanNodeStatus::Ready;
+                n.status = PlanNodeStatus::Approved;
             }
         } else {
             let _ = graph.mark_failed(node_id)?;
@@ -357,6 +359,7 @@ impl CollabServer {
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_flag = shutdown.clone();
         let cfg = Arc::new(config);
+        let active_conns = Arc::new(AtomicUsize::new(0));
 
         let join = thread::spawn(move || {
             while !shutdown_flag.load(Ordering::Acquire) {
@@ -368,7 +371,34 @@ impl CollabServer {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(cfg.io_timeout));
                         let _ = stream.set_write_timeout(Some(cfg.io_timeout));
-                        handle_connection(&mut stream, &cfg, &hub);
+
+                        // H-3: Bounded concurrent connection pool prevents single slow client
+                        // from stalling /api/v6/kill-switch or /api/v6/approve.
+                        let current = active_conns.fetch_add(1, Ordering::AcqRel);
+                        if current >= MAX_COLLAB_CONCURRENT_CONNS {
+                            active_conns.fetch_sub(1, Ordering::AcqRel);
+                            let _ = write_json_response(
+                                &mut stream,
+                                503,
+                                "Service Unavailable",
+                                &json!({ "ok": false, "error": "server concurrency limit reached" }),
+                            );
+                            continue;
+                        }
+
+                        let cfg_clone = cfg.clone();
+                        let hub_clone = hub.clone();
+                        let counter_clone = active_conns.clone();
+                        let _ = thread::spawn(move || {
+                            struct ConnGuard(Arc<AtomicUsize>);
+                            impl Drop for ConnGuard {
+                                fn drop(&mut self) {
+                                    self.0.fetch_sub(1, Ordering::AcqRel);
+                                }
+                            }
+                            let _guard = ConnGuard(counter_clone);
+                            handle_connection(&mut stream, &cfg_clone, &hub_clone);
+                        });
                     }
                     Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(10));
@@ -393,9 +423,19 @@ struct ParsedHttpRequest {
     body: Vec<u8>,
 }
 
+const SINGLETON_SECURITY_HEADERS: &[&str] = &[
+    "content-length",
+    "authorization",
+    "origin",
+    "host",
+    "sec-fetch-site",
+];
+
 fn read_http_request(
     stream: &mut TcpStream,
+    total_timeout: Duration,
 ) -> std::result::Result<ParsedHttpRequest, (u16, &'static str)> {
+    let deadline = Instant::now() + total_timeout;
     let mut raw = Vec::with_capacity(1024);
     let mut buf = [0u8; 1024];
     let header_end = loop {
@@ -405,7 +445,23 @@ fn read_http_request(
         if raw.len() >= MAX_COLLAB_HEADER_BYTES {
             return Err((431, "Request Header Fields Too Large"));
         }
-        let n = stream.read(&mut buf).map_err(|_| (400, "Bad Request"))?;
+        let Some(remaining_time) = deadline.checked_duration_since(Instant::now()) else {
+            return Err((408, "Request Timeout"));
+        };
+        if remaining_time.is_zero() {
+            return Err((408, "Request Timeout"));
+        }
+        let _ = stream.set_read_timeout(Some(remaining_time));
+        let n = stream.read(&mut buf).map_err(|err| {
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
+                (408, "Request Timeout")
+            } else {
+                (400, "Bad Request")
+            }
+        })?;
         if n == 0 {
             return Err((400, "Bad Request"));
         }
@@ -416,15 +472,36 @@ fn read_http_request(
     let header_str = std::str::from_utf8(header_bytes).map_err(|_| (400, "Bad Request"))?;
     let mut lines = header_str.split("\r\n");
     let req_line = lines.next().ok_or((400, "Bad Request"))?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next().ok_or((400, "Bad Request"))?.to_string();
-    let target = parts.next().ok_or((400, "Bad Request"))?.to_string();
+    if req_line.contains('\n') || req_line.contains('\r') {
+        return Err((400, "Bad Request"));
+    }
+    let parts: Vec<&str> = req_line.split_whitespace().collect();
+    if parts.len() != 3 || !matches!(parts[2], "HTTP/1.1" | "HTTP/1.0") {
+        return Err((400, "Malformed Request Line"));
+    }
+    let method = parts[0].to_string();
+    let target = parts[1].to_string();
 
     let mut headers = BTreeMap::new();
     for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        // Reject bare LF/CR smuggling inside headers.
+        if line.contains('\n') || line.contains('\r') {
+            return Err((400, "Malformed Header Line"));
         }
+        let Some((k, v)) = line.split_once(':') else {
+            return Err((400, "Malformed Header"));
+        };
+        let key = k.trim().to_ascii_lowercase();
+        if key.is_empty() || key.chars().any(char::is_whitespace) {
+            return Err((400, "Malformed Header Name"));
+        }
+        if key == "transfer-encoding" {
+            return Err((501, "Transfer-Encoding Not Supported"));
+        }
+        if SINGLETON_SECURITY_HEADERS.contains(&key.as_str()) && headers.contains_key(&key) {
+            return Err((400, "Duplicate Sensitive Header"));
+        }
+        headers.insert(key, v.trim().to_string());
     }
 
     let content_length: usize = match headers.get("content-length") {
@@ -442,11 +519,25 @@ fn read_http_request(
 
     let mut body = raw[header_end + 4..].to_vec();
     while body.len() < content_length {
+        let Some(remaining_time) = deadline.checked_duration_since(Instant::now()) else {
+            return Err((408, "Request Timeout"));
+        };
+        if remaining_time.is_zero() {
+            return Err((408, "Request Timeout"));
+        }
+        let _ = stream.set_read_timeout(Some(remaining_time));
         let remaining = content_length - body.len();
         let to_read = remaining.min(buf.len());
-        let n = stream
-            .read(&mut buf[..to_read])
-            .map_err(|_| (400, "Incomplete Request Body"))?;
+        let n = stream.read(&mut buf[..to_read]).map_err(|err| {
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
+                (408, "Request Timeout")
+            } else {
+                (400, "Incomplete Request Body")
+            }
+        })?;
         if n == 0 {
             return Err((400, "Incomplete Request Body"));
         }
@@ -463,7 +554,7 @@ fn read_http_request(
 }
 
 fn handle_connection(stream: &mut TcpStream, cfg: &CollabServerConfig, hub: &CollabHub) {
-    let req = match read_http_request(stream) {
+    let req = match read_http_request(stream, cfg.io_timeout) {
         Ok(r) => r,
         Err((status, msg)) => {
             let _ = write_json_response(stream, status, msg, &json!({ "ok": false, "error": msg }));
@@ -481,12 +572,16 @@ fn handle_connection(stream: &mut TcpStream, cfg: &CollabServerConfig, hub: &Col
         return;
     }
 
-    // Constant-time Bearer token check for all /api/v6/* routes.
+    // Constant-time fixed-length (SHA-256) Bearer token check so token length never leaks.
+    let expected_digest = sha256(cfg.bearer_token.as_bytes());
     let authorized = req
         .headers
         .get("authorization")
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|tok| ct_eq(tok.as_bytes(), cfg.bearer_token.as_bytes()));
+        .is_some_and(|tok| {
+            let provided_digest = sha256(tok.as_bytes());
+            ct_eq(&provided_digest, &expected_digest)
+        });
     if !authorized {
         let _ = write_json_response(
             stream,
@@ -497,8 +592,19 @@ fn handle_connection(stream: &mut TcpStream, cfg: &CollabServerConfig, hub: &Col
         return;
     }
 
-    // CSRF Origin protection on mutating POST endpoints.
+    // CSRF protection on mutating POST endpoints (Origin + Sec-Fetch-Site).
     if req.method == "POST" {
+        if let Some(sfs) = req.headers.get("sec-fetch-site") {
+            if sfs.eq_ignore_ascii_case("cross-site") {
+                let _ = write_json_response(
+                    stream,
+                    403,
+                    "Forbidden",
+                    &json!({ "ok": false, "error": "cross-site POST blocked by Sec-Fetch-Site policy" }),
+                );
+                return;
+            }
+        }
         if let Some(origin) = req.headers.get("origin") {
             if !origin_is_allowed(origin, &cfg.allowed_origins) {
                 let _ = write_json_response(
@@ -650,11 +756,46 @@ fn origin_is_allowed(origin: &str, allowed_origins: &[String]) -> bool {
         return true;
     }
     let lowered = origin.to_ascii_lowercase();
-    lowered.starts_with("http://127.0.0.1")
-        || lowered.starts_with("http://localhost")
-        || lowered.starts_with("http://[::1]")
-        || lowered.starts_with("https://127.0.0.1")
-        || lowered.starts_with("https://localhost")
+    let Some(rest) = lowered
+        .strip_prefix("http://")
+        .or_else(|| lowered.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    // Reject userinfo (`@`), paths (`/`), queries (`?`), fragments (`#`), or whitespace.
+    if rest.is_empty()
+        || rest.contains('@')
+        || rest.contains('/')
+        || rest.contains('?')
+        || rest.contains('#')
+        || rest.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    // Parse exact loopback host (`localhost`, `127.0.0.1`, or `[::1]`) with optional `:port`.
+    let (host, port_opt) = if let Some(after_v6) = rest.strip_prefix("[::1]") {
+        if after_v6.is_empty() {
+            ("[::1]", None)
+        } else if let Some(p) = after_v6.strip_prefix(':') {
+            ("[::1]", Some(p))
+        } else {
+            return false;
+        }
+    } else if let Some((h, p)) = rest.split_once(':') {
+        (h, Some(p))
+    } else {
+        (rest, None)
+    };
+
+    if !matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        return false;
+    }
+    match port_opt {
+        None => true,
+        Some(p) => {
+            !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) && p.parse::<u16>().is_ok()
+        }
+    }
 }
 
 fn parse_since_query(query: &str) -> u64 {

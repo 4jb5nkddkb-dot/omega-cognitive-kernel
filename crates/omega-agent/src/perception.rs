@@ -85,9 +85,15 @@ impl RepoPerceptionAdapter {
         let canonical = fs::canonicalize(&joined).map_err(|err| {
             OmegaError::ExecutionBlocked(format!("cannot canonicalize '{rel_path}': {err}"))
         })?;
-        if !canonical.starts_with(&self.repo_root) {
+        let rel_canonical = canonical.strip_prefix(&self.repo_root).map_err(|_| {
+            OmegaError::ExecutionBlocked(format!("watched symlink escape rejected: '{rel_path}'"))
+        })?;
+        if rel_canonical
+            .components()
+            .any(|c| matches!(c, Component::Normal(seg) if seg == ".git"))
+        {
             return Err(OmegaError::ExecutionBlocked(format!(
-                "watched symlink escape rejected: '{rel_path}'"
+                "watched symlink resolving into .git internals rejected: '{rel_path}'"
             )));
         }
         Ok(canonical)

@@ -247,12 +247,25 @@ impl ParameterizedSkill {
                     step.node_id
                 )));
             }
-            // Verify every {{placeholder}} is declared in required_params.
-            for placeholder in extract_placeholders(&step.intent_template) {
-                if !required_params.contains_key(&placeholder) {
-                    return Err(OmegaError::Config(format!(
-                        "undeclared template parameter '{{{{{placeholder}}}}}' in skill '{skill_id}'"
-                    )));
+            // Verify every {{placeholder}} across all substituted step fields is declared in required_params.
+            let mut all_fields: Vec<&str> = vec![
+                &step.node_id,
+                &step.intent_template,
+                &step.expected_postcondition,
+            ];
+            for dep in &step.depends_on {
+                all_fields.push(dep);
+            }
+            for key in &step.allowed_mutated_keys {
+                all_fields.push(key);
+            }
+            for field in all_fields {
+                for placeholder in extract_placeholders(field) {
+                    if !required_params.contains_key(&placeholder) {
+                        return Err(OmegaError::Config(format!(
+                            "undeclared template parameter '{{{{{placeholder}}}}}' in skill '{skill_id}'"
+                        )));
+                    }
                 }
             }
         }
@@ -279,24 +292,47 @@ impl ParameterizedSkill {
         Ok(skill)
     }
 
-    /// Computes canonical SHA-256 fingerprint over immutable skill structure.
+    /// Computes canonical length-prefixed SHA-256 fingerprint over ALL security-relevant
+    /// immutable skill fields (including `depends_on`, `expected_state_predicate`,
+    /// `allowed_mutated_keys`, `description`, and `tags`).
     pub fn compute_content_sha256(&self) -> String {
         let mut buf = Vec::new();
-        append_lp(&mut buf, b"omega-agent:alaya-skill:v6");
+        append_lp(&mut buf, b"omega-agent:alaya-skill:v6.1");
         append_lp(&mut buf, self.skill_id.as_bytes());
         append_lp(&mut buf, self.name.as_bytes());
+        append_lp(&mut buf, self.description.as_bytes());
+        buf.extend_from_slice(&(self.tags.len() as u64).to_be_bytes());
+        for tag in &self.tags {
+            append_lp(&mut buf, tag.as_bytes());
+        }
         append_lp(&mut buf, self.source_goal_id.as_bytes());
         buf.extend_from_slice(&self.issued_at_epoch_secs.to_be_bytes());
         buf.extend_from_slice(&self.ttl_secs.to_be_bytes());
+        buf.extend_from_slice(&(self.required_params.len() as u64).to_be_bytes());
         for (k, v) in &self.required_params {
             append_lp(&mut buf, k.as_bytes());
             append_lp(&mut buf, v.as_bytes());
         }
+        buf.extend_from_slice(&(self.step_templates.len() as u64).to_be_bytes());
         for step in &self.step_templates {
             append_lp(&mut buf, step.node_id.as_bytes());
+            buf.extend_from_slice(&(step.depends_on.len() as u64).to_be_bytes());
+            for dep in &step.depends_on {
+                append_lp(&mut buf, dep.as_bytes());
+            }
             append_lp(&mut buf, step.intent_template.as_bytes());
             append_lp(&mut buf, step.expected_postcondition.as_bytes());
             append_lp(&mut buf, step.risk_tier.as_str().as_bytes());
+            let pred_json = step
+                .expected_state_predicate
+                .as_ref()
+                .and_then(|p| serde_json::to_string(p).ok())
+                .unwrap_or_default();
+            append_lp(&mut buf, pred_json.as_bytes());
+            buf.extend_from_slice(&(step.allowed_mutated_keys.len() as u64).to_be_bytes());
+            for key in &step.allowed_mutated_keys {
+                append_lp(&mut buf, key.as_bytes());
+            }
         }
         hex_encode(&sha256(&buf))
     }
@@ -333,7 +369,7 @@ impl ParameterizedSkill {
     /// Instantiates a validated acyclic [`PlanGraph`] from this skill using `params`.
     ///
     /// Rejects missing parameters, revoked/expired/tampered skills, or path traversal
-    /// (`..`) in parameters declared with a `"path"` hint.
+    /// (`..`, backslashes, `.git/`, absolute/drive paths, control chars) in `"path"` parameters.
     pub fn instantiate(
         &self,
         params: &BTreeMap<String, String>,
@@ -349,15 +385,13 @@ impl ParameterizedSkill {
                     self.skill_id
                 )));
             };
-            if val.is_empty() {
+            if val.is_empty() || val.contains('\0') {
                 return Err(OmegaError::Config(format!(
-                    "parameter '{param_name}' for skill '{}' must not be empty",
+                    "parameter '{param_name}' for skill '{}' must be non-empty and free of NUL bytes",
                     self.skill_id
                 )));
             }
-            if hint.to_ascii_lowercase().contains("path")
-                && (val.contains("..") || val.starts_with('/') || val.contains('\0'))
-            {
+            if hint.to_ascii_lowercase().contains("path") && is_unsafe_path_param(val) {
                 return Err(OmegaError::ExecutionBlocked(format!(
                     "unsafe path parameter '{param_name}' rejected for skill '{}'",
                     self.skill_id
@@ -373,19 +407,20 @@ impl ParameterizedSkill {
                     step.node_id, self.skill_id
                 )));
             }
-            let intent = substitute_template(&step.intent_template, params);
-            let postcondition = substitute_template(&step.expected_postcondition, params);
+            let json_escape_intent = step.intent_template.trim_start().starts_with('{');
+            let intent = substitute_template(&step.intent_template, params, json_escape_intent);
+            let postcondition = substitute_template(&step.expected_postcondition, params, false);
             let allowed_keys = step
                 .allowed_mutated_keys
                 .iter()
-                .map(|k| substitute_template(k, params))
+                .map(|k| substitute_template(k, params, false))
                 .collect();
             nodes.push(PlanNode {
-                node_id: substitute_template(&step.node_id, params),
+                node_id: substitute_template(&step.node_id, params, false),
                 depends_on: step
                     .depends_on
                     .iter()
-                    .map(|d| substitute_template(d, params))
+                    .map(|d| substitute_template(d, params, false))
                     .collect(),
                 intent,
                 expected_postcondition: postcondition,
@@ -903,12 +938,68 @@ fn extract_placeholders(template: &str) -> Vec<String> {
     out
 }
 
-fn substitute_template(template: &str, params: &BTreeMap<String, String>) -> String {
-    let mut rendered = template.to_string();
-    for (k, v) in params {
-        rendered = rendered.replace(&format!("{{{{{k}}}}}"), v);
+fn is_unsafe_path_param(val: &str) -> bool {
+    if val.contains("..")
+        || val.starts_with('/')
+        || val.starts_with('\\')
+        || val.contains('\\')
+        || val.contains(':')
+        || val.chars().any(|c| c.is_control())
+    {
+        return true;
     }
-    rendered
+    val.split('/').any(|seg| seg == ".git")
+}
+
+fn escape_json_string_value(val: &str) -> String {
+    let mut out = String::with_capacity(val.len());
+    for ch in val.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Single-pass `{{key}}` template substitution preventing second-order placeholder expansion
+/// and (when `json_escape` is true) escaping string values so they cannot break out of JSON strings.
+fn substitute_template(
+    template: &str,
+    params: &BTreeMap<String, String>,
+    json_escape: bool,
+) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + 2..];
+        let Some(end) = after_start.find("}}") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let key = after_start[..end].trim();
+        if let Some(val) = params.get(key) {
+            if json_escape {
+                out.push_str(&escape_json_string_value(val));
+            } else {
+                out.push_str(val);
+            }
+        } else {
+            out.push_str(&rest[start..start + 2 + end + 2]);
+        }
+        rest = &after_start[end + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
