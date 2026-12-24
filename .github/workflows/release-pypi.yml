@@ -323,7 +323,7 @@ jobs:
                       with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as dst:
                           for member, data in entries:
                               info = tarfile.TarInfo(name=member.name)
-                              info.type = member.type
+                              info.type = tarfile.REGTYPE if member.isfile() else member.type
                               info.mode = member.mode
                               info.size = len(data) if data is not None else 0
                               info.mtime = epoch
