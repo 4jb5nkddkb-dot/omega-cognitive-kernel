@@ -46,6 +46,7 @@ esac
 
 ASSET_NAME="omega-kernel-${TARGET_ID}.tar.gz"
 KERNEL_BIN_NAME="omega-kernel-${TARGET_ID}"
+AGENT_BIN_NAME="omega-agent-${TARGET_ID}"
 AUDIT_BIN_NAME="omega-audit-panel-${TARGET_ID}"
 
 USE_SUDO=0
@@ -189,12 +190,19 @@ run_install() {
 }
 
 run_install "$EXTRACT_DIR/$KERNEL_BIN_NAME" "$INSTALL_DIR/omega-kernel"
+if [[ -f "$EXTRACT_DIR/$AGENT_BIN_NAME" ]]; then
+  run_install "$EXTRACT_DIR/$AGENT_BIN_NAME" "$INSTALL_DIR/omega-agent"
+fi
 if [[ -f "$EXTRACT_DIR/$AUDIT_BIN_NAME" ]]; then
   run_install "$EXTRACT_DIR/$AUDIT_BIN_NAME" "$INSTALL_DIR/omega-audit-panel"
 fi
 
 echo "Installed omega-kernel (${TARGET_ID}) to $INSTALL_DIR/omega-kernel"
 "$INSTALL_DIR/omega-kernel" --version
+if [[ -f "$INSTALL_DIR/omega-agent" ]]; then
+  echo "Installed omega-agent (${TARGET_ID}) to $INSTALL_DIR/omega-agent"
+  "$INSTALL_DIR/omega-agent" --version
+fi
 
 case ":${PATH:-}:" in
   *":$INSTALL_DIR:"*) ;;
@@ -204,9 +212,10 @@ case ":${PATH:-}:" in
 esac
 
 echo "Next steps:"
-echo "  1) Quick local dry-run: $INSTALL_DIR/omega-kernel daemon --state-dir .omega-runtime --once"
+echo "  1) Inspect v6.0 agent contract: $INSTALL_DIR/omega-agent contract"
+echo "  2) Quick local dry-run: $INSTALL_DIR/omega-kernel daemon --state-dir .omega-runtime --once"
 if [[ "$OS_NAME" == "Linux" ]]; then
-  echo "  2) Ubuntu systemd setup: $INSTALL_DIR/omega-kernel init --os-profile ubuntu --state-dir /var/lib/omega-runtime"
+  echo "  3) Ubuntu systemd setup: $INSTALL_DIR/omega-kernel init --os-profile ubuntu --state-dir /var/lib/omega-runtime"
 else
-  echo "  2) Verify MCP proxy help: $INSTALL_DIR/omega-kernel mcp-proxy --help"
+  echo "  3) Verify MCP proxy help: $INSTALL_DIR/omega-kernel mcp-proxy --help"
 fi

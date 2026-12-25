@@ -34,7 +34,7 @@ Instead of competing as yet another agent framework, **Omega Cognitive Kernel** 
 - **Python Channel:** [`docs/PYTHON_GATEKEEPER.md`](docs/PYTHON_GATEKEEPER.md) (`pip install omega-cognitive-kernel`, 3-line `AdaptiveGuard`)
 - **Unified Control Plane:** [`docs/MCP_VIEW.md`](docs/MCP_VIEW.md) (`omega-kernel mcp-view` — single read-only view across all channels)
 - **Autonomous Agent Runtime (`v3.0.0+`):** [`docs/AGENT_RUNTIME.md`](docs/AGENT_RUNTIME.md) (`omega-kernel daemon`, `init --os-profile ubuntu` with hardened [`deploy/systemd/omega-daemon.service`](deploy/systemd/omega-daemon.service), `omega-kernel top`, `approvals`, model-agnostic memory, causal `TraceLog`, and Python `RuntimeController`)
-- **Bounded Autonomous Agent Workspace (`v6.0.0`):** [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md) & [`docs/CONTRACTS_v6.0.md`](docs/CONTRACTS_v6.0.md) (`omega-agent contract|autonomy-check|plan-validate|fix-repo|world-inspect|memory-consolidate|top|collab-serve` and Python `AgentRuntimeV6`)
+- **Bounded Autonomous Agent Workspace (`v6.0.1`):** [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md) & [`docs/CONTRACTS_v6.0.md`](docs/CONTRACTS_v6.0.md) (`omega-agent contract|autonomy-check|plan-validate|fix-repo|world-inspect|memory-consolidate|top|collab-serve` and Python `AgentRuntimeV6`)
 
 ---
 
@@ -91,11 +91,11 @@ curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kern
 
 Adaptive systems often require retraining/fine-tuning or allow unrestricted code changes that are difficult to inspect and reverse. Omega takes a narrower approach: online adaptation is expressed as bounded `RuleEffect` data and validated `L2Policy` snapshots, persisted as cognitive state, and exposed through audit and replay surfaces.
 
-The latest release is `v6.0.0` (Bounded Autonomous Agent workspace — `omega-cognitive-core`, `omega-cognitive-agent`, `omega-cognitive-cli`, and `omega-cognitive-kernel` — defaulting to `L2BoundedReversible` with signed `L3`/`L4` `AutonomyLease`, durable `PlanGraph` DAG planning & Verifier-gated local replanning, tiered `ReasoningRouter`, explicit multimodal `WorldState` drift detection, hybrid BM25 + dense vector RRF memory & Alaya v6 `ParameterizedSkill` distillation, active `ToolRegistry`/`SkillSynthesizer`, authenticated HTTP+SSE collaboration protocol, Python `AgentRuntimeV6`, and comprehensive P0/P1 security hardening — see [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md) and [`docs/CONTRACTS_v6.0.md`](docs/CONTRACTS_v6.0.md)). Check the linked package registries and Releases page for published artifacts and checksums.
+The latest release is `v6.0.1` (Bounded Autonomous Agent workspace — `omega-cognitive-core`, `omega-cognitive-agent`, `omega-cognitive-cli`, and `omega-cognitive-kernel` — defaulting to `L2BoundedReversible` with signed `L3`/`L4` `AutonomyLease`, durable `PlanGraph` DAG planning & Verifier-gated local replanning, tiered `ReasoningRouter`, explicit multimodal `WorldState` drift detection, hybrid BM25 + dense vector RRF memory & Alaya v6 `ParameterizedSkill` distillation, active `ToolRegistry`/`SkillSynthesizer`, authenticated HTTP+SSE collaboration protocol, Python `AgentRuntimeV6`, and comprehensive P0/P1 security hardening — see [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md) and [`docs/CONTRACTS_v6.0.md`](docs/CONTRACTS_v6.0.md)). Check the linked package registries and Releases page for published artifacts and checksums.
 
 ## Project roadmap
 
-See [`ROADMAP.md`](ROADMAP.md), the `v6.0.0` Bounded Autonomous Agent roadmap in [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md), and the frozen contracts in [`docs/CONTRACTS_v6.0.md`](docs/CONTRACTS_v6.0.md).
+See [`ROADMAP.md`](ROADMAP.md), the `v6.0.1` Bounded Autonomous Agent roadmap in [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md), and the frozen contracts in [`docs/CONTRACTS_v6.0.md`](docs/CONTRACTS_v6.0.md).
 
 ## Core concepts
 
@@ -133,7 +133,7 @@ L2 is an independent channel and **enabled by default**; L1 self-modification re
 
 ## Installation
 
-### Use the Rust libraries (`v6.0.0` workspace)
+### Use the Rust libraries (`v6.0.1` workspace)
 
 For the published root facade crate (or individual workspace layers):
 
@@ -165,7 +165,7 @@ cargo install --path crates/omega-cli --locked
 cargo install --path . --locked --features gui --bin omega-dashboard
 ```
 
-For a reproducible remote source installation, use `--git <repository-url> --rev <verified-full-commit>` rather than an unpublished tag. Check the [Releases](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/releases) page for published binaries and the [crates.io package](https://crates.io/crates/omega-cognitive-kernel) (`v6.0.0`) for the latest published release.
+For a reproducible remote source installation, use `--git <repository-url> --rev <verified-full-commit>` rather than an unpublished tag. Check the [Releases](https://github.com/4jb5nkddkb-dot/omega-cognitive-kernel/releases) page for published binaries and the [crates.io package](https://crates.io/crates/omega-cognitive-kernel) (`v6.0.1`) for the latest published release.
 
 ### Python bindings
 

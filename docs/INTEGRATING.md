@@ -2,7 +2,7 @@
 
 Practical guide for embedding the kernel in another process or service.
 
-Target source version: **v6.0.0**. See [crates.io](https://crates.io/crates/omega-cognitive-kernel) (plus workspace crates `omega-cognitive-core`, `omega-cognitive-agent`, and `omega-cognitive-cli`) for the latest published release.
+Target source version: **v6.0.1**. See [crates.io](https://crates.io/crates/omega-cognitive-kernel) (plus workspace crates `omega-cognitive-core`, `omega-cognitive-agent`, and `omega-cognitive-cli`) for the latest published release.
 
 **Recommended first run:** [examples/README.md](../examples/README.md) → `cargo run --example drop_inbox_loop` (or `omega-agent contract` / `omega-kernel demo`).
 

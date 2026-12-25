@@ -6,6 +6,7 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'crates/**'
       - 'src/**'
       - 'bindings/python/**'
       - 'pyproject.toml'
@@ -17,6 +18,7 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'crates/**'
       - 'bindings/python/**'
       - 'pyproject.toml'
       - 'test_python_bindings.py'
@@ -29,7 +31,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   test-windows-wheels:
@@ -67,8 +69,8 @@ jobs:
 
   test-macos-wheels:
     name: macos-latest / CPython ${{ matrix.python-version }}
-    runs-on: macos-latest
-    timeout-minutes: 35
+    runs-on: macos-15-intel
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       max-parallel: 2

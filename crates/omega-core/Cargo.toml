@@ -1,6 +1,6 @@
 [package]
 name = "omega-cognitive-core"
-version = "6.0.0"
+version = "6.0.1"
 edition = "2021"
 rust-version = "1.89"
 description = "Portable no_std + alloc safety, contract, crypto, and anti-drift core for Omega Cognitive Kernel"

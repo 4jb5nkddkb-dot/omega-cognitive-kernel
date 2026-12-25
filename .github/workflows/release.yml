@@ -105,6 +105,7 @@ jobs:
       - name: Build CLI binaries
         run: |
           cargo build --release --locked --bin omega-kernel
+          cargo build --release --locked -p omega-cognitive-cli --bin omega-agent
 
       - name: Build GUI dashboard
         run: cargo build --release --features gui --bin omega-dashboard --locked
@@ -115,8 +116,9 @@ jobs:
         run: |
           mkdir -p dist
           cp target/release/omega-kernel dist/omega-kernel-linux-x86_64
+          cp target/release/omega-agent dist/omega-agent-linux-x86_64
           cp target/release/omega-dashboard dist/omega-dashboard-linux-x86_64
-          cp LICENSE README.md CHANGELOG.md ARCHITECTURE.md dist/ 2>/dev/null || true
+          cp LICENSE-MIT LICENSE-APACHE NOTICE README.md CHANGELOG.md ARCHITECTURE.md dist/ 2>/dev/null || true
           TAG="$RELEASE_TAG"
           NOTES="docs/releases/RELEASE_NOTES_${TAG}.md"
           [ -f "$NOTES" ] && cp "$NOTES" dist/ || true
@@ -156,6 +158,7 @@ jobs:
       - name: Build CLI binaries
         run: |
           cargo build --release --locked --bin omega-kernel
+          cargo build --release --locked -p omega-cognitive-cli --bin omega-agent
 
       - name: Package artifacts
         env:
@@ -163,7 +166,8 @@ jobs:
         run: |
           mkdir -p dist
           cp target/release/omega-kernel dist/omega-kernel-linux-aarch64
-          cp LICENSE README.md CHANGELOG.md ARCHITECTURE.md dist/ 2>/dev/null || true
+          cp target/release/omega-agent dist/omega-agent-linux-aarch64
+          cp LICENSE-MIT LICENSE-APACHE NOTICE README.md CHANGELOG.md ARCHITECTURE.md dist/ 2>/dev/null || true
           TAG="$RELEASE_TAG"
           NOTES="docs/releases/RELEASE_NOTES_${TAG}.md"
           [ -f "$NOTES" ] && cp "$NOTES" dist/ || true
@@ -205,6 +209,7 @@ jobs:
       - name: Build CLI binaries
         run: |
           cargo build --release --locked --target aarch64-apple-darwin --bin omega-kernel
+          cargo build --release --locked --target aarch64-apple-darwin -p omega-cognitive-cli --bin omega-agent
 
       - name: Package artifacts
         env:
@@ -212,7 +217,8 @@ jobs:
         run: |
           mkdir -p dist
           cp target/aarch64-apple-darwin/release/omega-kernel dist/omega-kernel-macos-arm64
-          cp LICENSE README.md CHANGELOG.md ARCHITECTURE.md dist/ 2>/dev/null || true
+          cp target/aarch64-apple-darwin/release/omega-agent dist/omega-agent-macos-arm64
+          cp LICENSE-MIT LICENSE-APACHE NOTICE README.md CHANGELOG.md ARCHITECTURE.md dist/ 2>/dev/null || true
           TAG="$RELEASE_TAG"
           NOTES="docs/releases/RELEASE_NOTES_${TAG}.md"
           [ -f "$NOTES" ] && cp "$NOTES" dist/ || true
@@ -254,6 +260,7 @@ jobs:
       - name: Build CLI binaries
         run: |
           cargo build --release --bin omega-kernel --locked
+          cargo build --release -p omega-cognitive-cli --bin omega-agent --locked
 
       - name: Build GUI dashboard
         run: cargo build --release --features gui --bin omega-dashboard --locked
@@ -263,6 +270,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item target/release/omega-kernel.exe dist/omega-kernel-windows-x86_64.exe
+          Copy-Item target/release/omega-agent.exe dist/omega-agent-windows-x86_64.exe
           Copy-Item target/release/omega-dashboard.exe dist/omega-dashboard-windows-x86_64.exe
           Get-ChildItem dist
 
