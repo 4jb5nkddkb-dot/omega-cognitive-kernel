@@ -2,7 +2,7 @@
 
 Python bindings for the training-free, auditable `RuleEffect` adaptation runtime. The package version is read dynamically from `bindings/python/Cargo.toml`, keeping it aligned with the Rust source.
 
-**Status:** stable `v6.0.1` release (source version **6.0.1**). Includes the `v6.0` Bounded Autonomous Agent runtime (`AgentRuntimeV6`, defaulting to `L2BoundedReversible` with fail-closed HITL destructive gates), `AdaptiveGuard` / `ScopedAdaptiveGuard`, `RuntimeController`, `DualBrainController`, and the simulated L0/L1/L2 `Kernel` (L1 self-modification disabled by default; bounded L2 modulation enabled).
+**Status:** stable `v6.1.0` release (source version **6.1.0**). Includes the `v6.0` Bounded Autonomous Agent runtime (`AgentRuntimeV6`, defaulting to `L2BoundedReversible` with fail-closed HITL destructive gates), `AdaptiveGuard` / `ScopedAdaptiveGuard`, `RuntimeController`, `DualBrainController`, and the simulated L0/L1/L2 `Kernel` (L1 self-modification disabled by default; bounded L2 modulation enabled).
 
 ## Install
 
@@ -46,7 +46,7 @@ For an end-to-end live local HTTP `429` comparison (`Shadow` vs `Active`), see [
 | **`RuntimeController`** | Autonomous Agent Runtime control plane (`v3.0.0+`): inject daemon trigger events, inspect runtime/memory/trace status, and manage HITL approval tickets. |
 | **`DualBrainController`** | Dual-brain Fast/Slow escalation and Alaya macro distillation controller (`v4.0.0+`). |
 
-### `AgentRuntimeV6` Quick start (`v6.0.1` Bounded Autonomous Agent)
+### `AgentRuntimeV6` Quick start (`v6.1.0` Bounded Autonomous Agent)
 
 ```python
 import omega_cognitive_kernel_python as ok

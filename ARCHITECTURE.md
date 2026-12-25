@@ -1,6 +1,6 @@
 # Architecture — Omega Cognitive Kernel
 
-**Source baseline:** `6.0.1`
+**Source baseline:** `6.1.0`
 **State schema:** `7`
 **Positioning:** Two-layer Bounded Autonomous Agent Engine built on a deterministic, fail-closed, training-free cognitive safety kernel.
 
@@ -12,7 +12,7 @@ External Clients (CLI / TUI / Authenticated HTTP+SSE / MCP)
        AutonomyLadder (L0-L4, default L2) · AutonomyLease · TokenBook · World (L0) -> Reflect & patch (L1) -> Meta-modulate (L2)
 ```
 
-## Workspace crate architecture (`v6.0.1`)
+## Workspace crate architecture (`v6.1.0`)
 
 The repository is organized as a 4-crate Cargo workspace (preserving full backward compatibility through the root facade crate):
 
@@ -211,4 +211,4 @@ Public Rust fields and adapter signatures that expose string-keyed maps use `all
 
 - **Protocol core (`src/adaptive/{types,state,eval}.rs`)**: `no_std` + `alloc`-compatible state machine (`AdaptiveStateMachine`) enforcing default `Keep`, non-executable `Shadow`, single pending active proposal gating, request-digest conflict rejection (`StepIdConflict`), full-snapshot application verification (`PolicySnapshotMismatch`), single-consumption feedback attribution, monotonic recovery versions, and expired tombstones. All 12 fixture cases from `docs/adaptive-v1-conformance.json` run in CI (`tests/adaptive_v1_conformance.rs`).
 - **Durable session & schema v7 (`src/adaptive/session.rs`, `src/persist.rs`)**: `DurableAdaptiveSession` (`open_keep`, `open_shadow`, `open_active`) persists `AdaptivePersistedState` inside `KernelSnapshot` (`CURRENT_SCHEMA_VERSION = 7`) through any `StateStore`, rolling back in-memory state fail-closed if storage writes fail.
-- **Python bindings & stabilization (`bindings/python/src/adaptive.rs`)**: Exposes `AdaptiveSession` with PEP 561 `.pyi` stubs and reference hosts (`examples/adaptive_v1_host.rs`, `examples/python/adaptive_v1_host.py`). Protocol v1 is Stable v1 ([`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md)) and remains supported alongside `V5ContractManifest` and `V6ContractManifest` in `v6.0.1`.
+- **Python bindings & stabilization (`bindings/python/src/adaptive.rs`)**: Exposes `AdaptiveSession` with PEP 561 `.pyi` stubs and reference hosts (`examples/adaptive_v1_host.rs`, `examples/python/adaptive_v1_host.py`). Protocol v1 is Stable v1 ([`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md)) and remains supported alongside `V5ContractManifest` and `V6ContractManifest` in `v6.1.0`.
