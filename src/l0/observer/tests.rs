@@ -6,10 +6,8 @@ use super::*;
 use std::env::temp_dir;
 #[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 use std::net::SocketAddr;
-#[cfg(feature = "std")]
-use std::time::Duration;
 #[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 #[cfg(all(feature = "std", any(feature = "ureq", feature = "async")))]
 use url::Url;
 
