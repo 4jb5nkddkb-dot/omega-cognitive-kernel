@@ -622,6 +622,9 @@ fn main() -> anyhow::Result<()> {
         Commands::Sandbox { action } => {
             cli::sandbox::handle(action)?;
         }
+        Commands::Agent { action } => {
+            cli::agent::handle(action)?;
+        }
     }
     Ok(())
 }
