@@ -67,9 +67,33 @@ python3 scripts/benchmark-repo-fix.py \
   --markdown-out /tmp/omega-bench-openai.md
 ```
 
-## Direct `omega-agent fix-repo` CLI Usage with Live LLM + Memory
+## Direct CLI Usage: Zero-Boilerplate `--goal` Mode & HITL `resume`
 
-`omega-agent fix-repo` accepts the same flags directly outside the benchmark harness:
+Both `omega-agent` and `omega-kernel agent` support fixing a Git repository directly from a natural-language `--goal` without hand-writing a `plan.json` file:
+
+```bash
+# 1. Auto-scan repo, reproduce failing test, synthesize PlanGraph, fix, rollback/replan,
+#    and pause fail-closed before destructive `git_push` (default L2BoundedReversible):
+omega-agent fix-repo \
+  --repo /path/to/git/repo \
+  --goal "Fix off-by-one pagination rounding in pagination.py" \
+  --test-cmd "python3 -B -m unittest test_pagination.py" \
+  --include-git-push \
+  --state .omega-runtime/plan_state.json \
+  --memory .omega-runtime/hybrid_memory.json \
+  --llm-base-url http://127.0.0.1:11434/v1 \
+  --llm-model qwen2.5-coder:7b
+
+# 2. Inspect paused DAG state:
+omega-agent top --state .omega-runtime/plan_state.json --repo /path/to/git/repo
+
+# 3. Approve (or deny) the paused HITL node:
+omega-agent resume --repo /path/to/git/repo --state .omega-runtime/plan_state.json --approve-node git_push
+# or:
+omega-agent resume --state .omega-runtime/plan_state.json --deny-node git_push --reason "hold release"
+```
+
+Pre-authored `--plan <plan.json>` workflows remain 100% supported as well:
 
 ```bash
 omega-agent fix-repo \
