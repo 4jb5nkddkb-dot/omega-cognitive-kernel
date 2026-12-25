@@ -158,3 +158,169 @@ def test_agent_runtime_v6_plan_memory_cjk_tools_audit_and_world(tmp_path: Path) 
     world = runtime.inspect_repo_world(repo, watched_files=["calc.py"])
     assert world["revision"] >= 1
     assert "file.sha256:calc.py" in world["facts"]
+
+
+def _init_buggy_py_repo(repo: Path) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    (repo / ".gitignore").write_text("__pycache__/\n*.pyc\n", encoding="utf-8")
+    (repo / "calc.py").write_text("def add_one(x):\n    return x + 2\n", encoding="utf-8")
+    (repo / "test_calc.py").write_text(
+        "import unittest\n"
+        "from calc import add_one\n\n"
+        "class T(unittest.TestCase):\n"
+        "    def test_add(self):\n"
+        "        self.assertEqual(add_one(3), 4)\n\n"
+        "if __name__ == '__main__':\n"
+        "    unittest.main()\n",
+        encoding="utf-8",
+    )
+    for args in (
+        ["init", "-q"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test"],
+        ["add", "."],
+        ["commit", "-q", "-m", "initial buggy repo"],
+    ):
+        subprocess.run(["git", *args], cwd=repo, check=True)
+
+
+def test_agent_runtime_v6_repo_fix_callback_replan_memory_and_hitl_resume(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    bare_remote = tmp_path / "remote.git"
+    _init_buggy_py_repo(repo)
+    bare_remote.mkdir()
+    subprocess.run(["git", "init", "--bare", "-q"], cwd=bare_remote, check=True)
+    subprocess.run(["git", "remote", "add", "origin", str(bare_remote)], cwd=repo, check=True)
+
+    runtime = ok.AgentRuntimeV6(state_dir=tmp_path / "state")
+    # Deliberately wrong initial patch (+3 instead of +1) to trigger rollback,
+    # NegativeConstraint persistence, Python planner_fn replan, and verifier_fn approval.
+    plan_json = runtime.build_repo_bugfix_plan(
+        goal_id="py-e2e-1",
+        objective="Fix add_one off-by-one bug in calc.py",
+        target_file="calc.py",
+        initial_search="return x + 2",
+        initial_replace="return x + 3",
+        test_command=["python3", "-B", "-m", "unittest", "test_calc.py"],
+        max_replans=2,
+    )
+
+    calls: list[str] = []
+
+    def planner_cb(role: str, system_prompt: str, user_prompt: str, repair_feedback: str | None) -> dict:
+        calls.append(f"planner:{role}")
+        assert "test command exited non-zero" in user_prompt or "verify_tests" in user_prompt
+        patch = {
+            "patch_id": "py-replan-1",
+            "reason": "Replace faulty +3 patch with +1 fix",
+            "replaced_node_ids": ["verify_tests"],
+            "rewire_dependencies": {"git_push": ["verify_tests_v2"]},
+            "added_nodes": [
+                {
+                    "node_id": "patch_v2",
+                    "depends_on": ["inspect"],
+                    "intent": json.dumps(
+                        {
+                            "action": "apply_search_replace",
+                            "relative_path": "calc.py",
+                            "search": "return x + 2",
+                            "replace": "return x + 1",
+                        }
+                    ),
+                    "expected_postcondition": "patched calc.py",
+                    "risk_tier": "reversible_write",
+                    "rollback_checkpoint_id": None,
+                    "expected_state_predicate": None,
+                    "allowed_mutated_keys": ["file.sha256:calc.py", "repo.dirty_files"],
+                    "status": "pending",
+                    "attempts": 0,
+                },
+                {
+                    "node_id": "verify_tests_v2",
+                    "depends_on": ["patch_v2"],
+                    "intent": json.dumps(
+                        {
+                            "action": "run_tests",
+                            "test_command": ["python3", "-B", "-m", "unittest", "test_calc.py"],
+                        }
+                    ),
+                    "expected_postcondition": "tests pass",
+                    "risk_tier": "click_safe",
+                    "rollback_checkpoint_id": None,
+                    "expected_state_predicate": None,
+                    "allowed_mutated_keys": ["tests.*"],
+                    "status": "pending",
+                    "attempts": 0,
+                },
+            ],
+        }
+        return {"content": json.dumps(patch), "tokens_used": 320, "cost_micros": 180}
+
+    def verifier_cb(role: str, system_prompt: str, user_prompt: str, repair_feedback: str | None) -> dict:
+        calls.append(f"verifier:{role}")
+        return {
+            "content": {"approved": True, "reason": "bounded fix within calc.py"},
+            "tokens_used": 95,
+            "cost_micros": 40,
+        }
+
+    report = runtime.run_repo_fix_plan(
+        repo,
+        plan_json,
+        planner_fn=planner_cb,
+        verifier_fn=verifier_cb,
+    )
+    assert report["outcome"]["outcome"] == "paused_for_hitl"
+    assert report["outcome"]["node_id"] == "git_push"
+    assert report["rollbacks_performed"] == 1
+    assert report["replans_applied"] == 1
+    assert report["reasoning_ledger"]["total_tokens"] == 415
+    assert report["reasoning_ledger"]["total_cost_micros"] == 220
+    assert calls == ["planner:planner", "verifier:verifier"]
+    assert "return x + 1" in (repo / "calc.py").read_text(encoding="utf-8")
+
+    # Failure lesson must be immediately synced into runtime's in-memory HybridMemoryStore.
+    hits = runtime.matching_constraints("verify_tests test command exited non-zero", limit=5)
+    assert len(hits) >= 1
+
+    # ASCII DAG view must reflect paused HITL node & live repo world fingerprint.
+    top = runtime.render_top_view(repo_root=repo)
+    assert "[WAIT-HITL]" in top
+    assert "git_push" in top
+    assert "World FP :" in top
+
+    # Commit locally and approve `git_push` via resume_hitl -> pushes to bare remote & completes!
+    subprocess.run(["git", "add", "calc.py"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "fix calc"], cwd=repo, check=True)
+    resumed = runtime.resume_hitl(repo, "git_push")
+    assert resumed["outcome"]["outcome"] == "completed"
+
+
+def test_agent_runtime_v6_hitl_deny_and_kill_switch_blocks_resume(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _init_buggy_py_repo(repo)
+    runtime = ok.AgentRuntimeV6(state_dir=tmp_path / "state")
+    plan_json = runtime.build_repo_bugfix_plan(
+        goal_id="py-e2e-deny",
+        objective="Fix add_one directly",
+        target_file="calc.py",
+        initial_search="return x + 2",
+        initial_replace="return x + 1",
+        test_command=["python3", "-B", "-m", "unittest", "test_calc.py"],
+        max_replans=1,
+    )
+
+    paused = runtime.run_repo_fix_plan(repo, plan_json)
+    assert paused["outcome"]["outcome"] == "paused_for_hitl"
+    assert paused["outcome"]["node_id"] == "git_push"
+
+    # Kill switch must fail-closed on resume_hitl.
+    runtime.trip_kill_switch("operator emergency halt")
+    with pytest.raises(Exception):
+        runtime.resume_hitl(repo, "git_push")
+
+    # Explicit deny_hitl halts and marks the paused node failed cleanly.
+    denied = runtime.deny_hitl("git_push", reason="release window closed")
+    assert denied["outcome"]["outcome"] == "halted"
+    assert denied["outcome"]["node_id"] == "git_push"
+    assert "release window closed" in denied["outcome"]["reason"]

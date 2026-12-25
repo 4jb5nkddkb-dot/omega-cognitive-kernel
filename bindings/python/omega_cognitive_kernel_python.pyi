@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from os import PathLike
-from typing import Any, TypeAlias
+from typing import Any, Callable, TypeAlias
 from types import TracebackType
 
 
@@ -767,6 +767,46 @@ class AgentRuntimeV6:
     ) -> dict[str, Any]: ...
     def trip_kill_switch(self, reason: str) -> None: ...
     def validate_plan_json(self, plan_json: str) -> dict[str, Any]: ...
+    def build_repo_bugfix_plan(
+        self,
+        goal_id: str,
+        objective: str,
+        target_file: str,
+        initial_search: str,
+        initial_replace: str,
+        test_command: list[str],
+        max_replans: int = 2,
+    ) -> str: ...
+    def run_repo_fix_plan(
+        self,
+        repo_root: str | PathLike[str],
+        plan_json: str,
+        state_path: str | PathLike[str] | None = None,
+        autonomy_level: str | None = None,
+        planner_fn: Callable[[str, str, str, str | None], Any] | None = None,
+        verifier_fn: Callable[[str, str, str, str | None], Any] | None = None,
+        skip_verifier: bool = False,
+    ) -> dict[str, Any]: ...
+    def resume_hitl(
+        self,
+        repo_root: str | PathLike[str],
+        approve_node_id: str,
+        state_path: str | PathLike[str] | None = None,
+        planner_fn: Callable[[str, str, str, str | None], Any] | None = None,
+        verifier_fn: Callable[[str, str, str, str | None], Any] | None = None,
+        skip_verifier: bool = False,
+    ) -> dict[str, Any]: ...
+    def deny_hitl(
+        self,
+        deny_node_id: str,
+        reason: str = "denied by operator",
+        state_path: str | PathLike[str] | None = None,
+    ) -> dict[str, Any]: ...
+    def render_top_view(
+        self,
+        state_path: str | PathLike[str] | None = None,
+        repo_root: str | PathLike[str] | None = None,
+    ) -> str: ...
     def inspect_repo_world(
         self,
         repo_root: str | PathLike[str],

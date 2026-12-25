@@ -1,12 +1,18 @@
 use crate::error::{PyResult, PythonBindingError};
 use omega_cognitive_kernel::agent::{
-    audit_synthesized_source, ActionRiskTier, AutonomyContext, AutonomyLease, AutonomyPolicy,
-    CompositePerception, HashedNgramEmbedder, HybridMemoryStore, NegativeConstraint, PlanGraph,
-    RegisteredTool, RepoPerceptionAdapter, ToolRegistry, WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
+    audit_synthesized_source, build_repo_bugfix_plan, deny_repo_fix_hitl, render_top_view,
+    ActionRiskTier, AutonomyContext, AutonomyLease, AutonomyPolicy, CompositePerception,
+    GitRepoHandler, HashedNgramEmbedder, HybridMemoryStore, NegativeConstraint, PlanExecutor,
+    PlanFileStore, PlanGraph, PlanRunReport, PlanStore, ReasoningBackend, ReasoningRequest,
+    ReasoningResponse, ReasoningRole, ReasoningRouter, RegisteredTool, RepoFixAction,
+    RepoPerceptionAdapter, ToolRegistry, WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
 };
 use omega_cognitive_kernel::contracts::AutonomyLevel;
+use omega_cognitive_kernel::error::OmegaError;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -54,20 +60,162 @@ fn current_epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
+fn collect_watched_files(graph: &PlanGraph) -> Vec<String> {
+    let mut watched_set = BTreeSet::new();
+    for node in graph.nodes.values() {
+        if let Ok(
+            RepoFixAction::InspectFile { relative_path, .. }
+            | RepoFixAction::ApplySearchReplace { relative_path, .. },
+        ) = RepoFixAction::from_intent_json(&node.intent)
+        {
+            watched_set.insert(relative_path);
+        }
+    }
+    watched_set.into_iter().collect()
+}
+
+/// Bridges a Python callable `(role, system_prompt, user_prompt, repair_feedback)`
+/// into the Rust [`ReasoningBackend`] trait without adding native HTTP/TLS crates.
+struct PyCallbackReasoningBackend {
+    name: String,
+    callback: Py<PyAny>,
+}
+
+impl PyCallbackReasoningBackend {
+    fn new(name: impl Into<String>, callback: Py<PyAny>) -> Self {
+        Self {
+            name: name.into(),
+            callback,
+        }
+    }
+}
+
+impl ReasoningBackend for PyCallbackReasoningBackend {
+    fn backend_name(&self) -> &str {
+        &self.name
+    }
+
+    fn complete(
+        &self,
+        request: &ReasoningRequest,
+    ) -> omega_cognitive_kernel::error::Result<ReasoningResponse> {
+        Python::attach(|py| {
+            let result = self
+                .callback
+                .bind(py)
+                .call1((
+                    request.role.as_str(),
+                    request.system_prompt.as_str(),
+                    request.user_prompt.as_str(),
+                    request.repair_feedback.as_deref(),
+                ))
+                .map_err(|err| {
+                    OmegaError::ExecutionBlocked(format!(
+                        "Python reasoning callback '{}' raised error: {err}",
+                        self.name
+                    ))
+                })?;
+
+            if let Ok(text) = result.extract::<String>() {
+                return Ok(ReasoningResponse {
+                    content: text,
+                    tokens_used: 0,
+                    cost_micros: 0,
+                });
+            }
+
+            if let Ok(dict) = result.cast::<PyDict>() {
+                if let Ok(Some(content_obj)) = dict.get_item("content") {
+                    let content = if let Ok(s) = content_obj.extract::<String>() {
+                        s
+                    } else {
+                        let json_mod = py.import("json").map_err(|e| {
+                            OmegaError::ExecutionBlocked(format!("import json failed: {e}"))
+                        })?;
+                        json_mod
+                            .call_method1("dumps", (content_obj,))
+                            .and_then(|v| v.extract::<String>())
+                            .map_err(|e| {
+                                OmegaError::ExecutionBlocked(format!(
+                                    "failed to serialize callback content field: {e}"
+                                ))
+                            })?
+                    };
+                    let tokens_used = dict
+                        .get_item("tokens_used")
+                        .ok()
+                        .flatten()
+                        .and_then(|v| v.extract::<u64>().ok())
+                        .unwrap_or(0);
+                    let cost_micros = dict
+                        .get_item("cost_micros")
+                        .ok()
+                        .flatten()
+                        .and_then(|v| v.extract::<u64>().ok())
+                        .unwrap_or(0);
+                    return Ok(ReasoningResponse {
+                        content,
+                        tokens_used,
+                        cost_micros,
+                    });
+                }
+            }
+
+            // Fallback: JSON-serialize arbitrary Python dict/list return values directly.
+            let json_mod = py
+                .import("json")
+                .map_err(|e| OmegaError::ExecutionBlocked(format!("import json failed: {e}")))?;
+            let content = json_mod
+                .call_method1("dumps", (result,))
+                .and_then(|v| v.extract::<String>())
+                .map_err(|e| {
+                    OmegaError::ExecutionBlocked(format!(
+                        "Python reasoning callback '{}' must return str or JSON-serializable dict: {e}",
+                        self.name
+                    ))
+                })?;
+            Ok(ReasoningResponse {
+                content,
+                tokens_used: 0,
+                cost_micros: 0,
+            })
+        })
+    }
+}
+
+fn build_python_router(
+    planner_fn: Option<Py<PyAny>>,
+    verifier_fn: Option<Py<PyAny>>,
+) -> ReasoningRouter {
+    let mut router = ReasoningRouter::new();
+    if let Some(planner) = planner_fn {
+        let backend = Arc::new(PyCallbackReasoningBackend::new("py-planner", planner));
+        router.register_backend(ReasoningRole::Planner, Arc::clone(&backend) as _);
+        router.register_backend(ReasoningRole::Fast, backend);
+    }
+    if let Some(verifier) = verifier_fn {
+        let backend = Arc::new(PyCallbackReasoningBackend::new("py-verifier", verifier));
+        router.register_backend(ReasoningRole::Verifier, backend);
+    }
+    router
+}
+
 struct AgentRuntimeV6Inner {
     policy: AutonomyPolicy,
     signing_secret: Option<Vec<u8>>,
+    state_dir: PathBuf,
     memory_store_path: PathBuf,
     memory: HybridMemoryStore,
     embedder: HashedNgramEmbedder,
 }
 
-/// High-level `v6.0` Bounded Autonomous Agent runtime bridge for Python callers.
+/// High-level `v6` Bounded Autonomous Agent runtime bridge for Python callers.
 ///
 /// Defaults to [`AutonomyLevel::L2BoundedReversible`], persists hybrid memory /
 /// negative constraints atomically under `state_dir`, and exposes PlanGraph
-/// validation, Git WorldState perception, Top-K semantic tool selection, and
-/// fail-closed synthesized-code static auditing.
+/// validation, Git WorldState perception, real repo-fix execution with Python
+/// planner/verifier callbacks, HITL approve/deny resume, Top-K semantic tool
+/// selection, and fail-closed synthesized-code static auditing.
 #[pyclass]
 pub struct AgentRuntimeV6 {
     inner: Arc<Mutex<AgentRuntimeV6Inner>>,
@@ -95,6 +243,7 @@ impl AgentRuntimeV6 {
             inner: Arc::new(Mutex::new(AgentRuntimeV6Inner {
                 policy: AutonomyPolicy::with_level(level),
                 signing_secret: None,
+                state_dir: base_dir,
                 memory_store_path,
                 memory,
                 embedder: HashedNgramEmbedder::default(),
@@ -194,6 +343,220 @@ impl AgentRuntimeV6 {
             "ready_nodes": ready,
         });
         json_value_to_py(py, &payload)
+    }
+
+    /// Builds a standard `v6` North Star repo bug-fix `PlanGraph` JSON string
+    /// (`repro -> inspect -> patch -> verify_tests -> git_push`).
+    #[pyo3(signature = (goal_id, objective, target_file, initial_search, initial_replace, test_command, max_replans = 2))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_repo_bugfix_plan(
+        &self,
+        goal_id: &str,
+        objective: &str,
+        target_file: &str,
+        initial_search: &str,
+        initial_replace: &str,
+        test_command: Vec<String>,
+        max_replans: u32,
+    ) -> PyResult<String> {
+        let graph = build_repo_bugfix_plan(
+            goal_id,
+            objective,
+            target_file,
+            initial_search,
+            initial_replace,
+            test_command,
+            max_replans,
+        )?;
+        serde_json::to_string_pretty(&graph).map_err(PythonBindingError::Serde)
+    }
+
+    /// Executes a serialized `PlanGraph` JSON against a real Git repository under
+    /// the active `AutonomyPolicy`, with checkpoint rollback, `WorldState` drift
+    /// detection, persisted `HybridMemoryStore`, and optional Python planner/verifier
+    /// callbacks for bounded local replanning.
+    #[pyo3(signature = (repo_root, plan_json, state_path = None, autonomy_level = None, planner_fn = None, verifier_fn = None, skip_verifier = false))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_repo_fix_plan(
+        &self,
+        py: Python<'_>,
+        repo_root: PathBuf,
+        plan_json: &str,
+        state_path: Option<PathBuf>,
+        autonomy_level: Option<&str>,
+        planner_fn: Option<Py<PyAny>>,
+        verifier_fn: Option<Py<PyAny>>,
+        skip_verifier: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let graph: PlanGraph = serde_json::from_str(plan_json)?;
+        let override_level = autonomy_level.map(parse_autonomy_level).transpose()?;
+
+        let (resolved_state, memory_path, policy, signing_secret, memory_snapshot) = {
+            let inner = self.lock_inner()?;
+            let mut pol = inner.policy.clone();
+            if let Some(lvl) = override_level {
+                if !pol.kill_switch_tripped {
+                    pol.level = lvl;
+                }
+            }
+            (
+                state_path.unwrap_or_else(|| inner.state_dir.join("plan_state.json")),
+                inner.memory_store_path.clone(),
+                pol,
+                inner.signing_secret.clone(),
+                inner.memory.clone(),
+            )
+        };
+
+        let router = Arc::new(build_python_router(planner_fn, verifier_fn));
+        let mem_arc = Arc::new(Mutex::new(memory_snapshot));
+        let mem_arc_for_run = Arc::clone(&mem_arc);
+
+        let report: PlanRunReport = py.detach(move || -> PyResult<PlanRunReport> {
+            let watched = collect_watched_files(&graph);
+            let store = Arc::new(PlanFileStore::new(&resolved_state));
+            let handler = Arc::new(GitRepoHandler::new(&repo_root)?);
+            let perception = Arc::new(
+                CompositePerception::new()
+                    .add_adapter(Arc::new(RepoPerceptionAdapter::new(&repo_root, watched)?)),
+            );
+            let mut executor = PlanExecutor::new(store, handler, router, policy)
+                .with_perception(perception)
+                .with_memory_store(Arc::clone(&mem_arc_for_run))
+                .with_require_verifier_for_replan(!skip_verifier);
+            if let Some(secret) = signing_secret {
+                executor = executor.with_lease_secret(secret);
+            }
+            let res = executor.run(graph)?;
+            let guard = match mem_arc_for_run.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            guard.save_to(&memory_path)?;
+            Ok(res)
+        })?;
+
+        // Sync updated memory store back into the live AgentRuntimeV6 handle.
+        {
+            let updated_mem = match mem_arc.lock() {
+                Ok(g) => g.clone(),
+                Err(p) => p.into_inner().clone(),
+            };
+            let mut inner = self.lock_inner()?;
+            inner.memory = updated_mem;
+        }
+
+        let value = serde_json::to_value(&report)?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Approves a paused `WaitingApproval` HITL node in the persisted `PlanGraph`
+    /// state file, executes it, and resumes the remaining DAG.
+    #[pyo3(signature = (repo_root, approve_node_id, state_path = None, planner_fn = None, verifier_fn = None, skip_verifier = false))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn resume_hitl(
+        &self,
+        py: Python<'_>,
+        repo_root: PathBuf,
+        approve_node_id: &str,
+        state_path: Option<PathBuf>,
+        planner_fn: Option<Py<PyAny>>,
+        verifier_fn: Option<Py<PyAny>>,
+        skip_verifier: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let node_id = approve_node_id.to_string();
+        let (resolved_state, memory_path, policy, signing_secret, memory_snapshot) = {
+            let inner = self.lock_inner()?;
+            (
+                state_path.unwrap_or_else(|| inner.state_dir.join("plan_state.json")),
+                inner.memory_store_path.clone(),
+                inner.policy.clone(),
+                inner.signing_secret.clone(),
+                inner.memory.clone(),
+            )
+        };
+
+        let router = Arc::new(build_python_router(planner_fn, verifier_fn));
+        let mem_arc = Arc::new(Mutex::new(memory_snapshot));
+        let mem_arc_for_run = Arc::clone(&mem_arc);
+
+        let report: PlanRunReport = py.detach(move || -> PyResult<PlanRunReport> {
+            let store = Arc::new(PlanFileStore::new(&resolved_state));
+            let Some(graph) = store.load()? else {
+                return Err(PythonBindingError::InvalidArgument(format!(
+                    "no persisted PlanGraph found at '{}'",
+                    resolved_state.display()
+                )));
+            };
+            let watched = collect_watched_files(&graph);
+            let handler = Arc::new(GitRepoHandler::new(&repo_root)?);
+            let perception = Arc::new(
+                CompositePerception::new()
+                    .add_adapter(Arc::new(RepoPerceptionAdapter::new(&repo_root, watched)?)),
+            );
+            let mut executor = PlanExecutor::new(store, handler, router, policy)
+                .with_perception(perception)
+                .with_memory_store(Arc::clone(&mem_arc_for_run))
+                .with_require_verifier_for_replan(!skip_verifier);
+            if let Some(secret) = signing_secret {
+                executor = executor.with_lease_secret(secret);
+            }
+            let res = executor.resume_after_hitl_approval(&node_id, true)?;
+            let guard = match mem_arc_for_run.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            guard.save_to(&memory_path)?;
+            Ok(res)
+        })?;
+
+        {
+            let updated_mem = match mem_arc.lock() {
+                Ok(g) => g.clone(),
+                Err(p) => p.into_inner().clone(),
+            };
+            let mut inner = self.lock_inner()?;
+            inner.memory = updated_mem;
+        }
+
+        let value = serde_json::to_value(&report)?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Explicitly denies a paused `WaitingApproval` HITL node and freezes downstream
+    /// nodes fail-closed without executing it.
+    #[pyo3(signature = (deny_node_id, reason = "denied by operator", state_path = None))]
+    pub fn deny_hitl(
+        &self,
+        py: Python<'_>,
+        deny_node_id: &str,
+        reason: &str,
+        state_path: Option<PathBuf>,
+    ) -> PyResult<Py<PyAny>> {
+        let resolved_state = match state_path {
+            Some(p) => p,
+            None => self.lock_inner()?.state_dir.join("plan_state.json"),
+        };
+        let report = deny_repo_fix_hitl(&resolved_state, deny_node_id, reason)?;
+        let value = serde_json::to_value(&report)?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Renders an ASCII DAG overview of a persisted `PlanGraph` and optional repo `WorldState` fingerprint.
+    #[pyo3(signature = (state_path = None, repo_root = None))]
+    pub fn render_top_view(
+        &self,
+        py: Python<'_>,
+        state_path: Option<PathBuf>,
+        repo_root: Option<PathBuf>,
+    ) -> PyResult<String> {
+        let resolved_state = match state_path {
+            Some(p) => p,
+            None => self.lock_inner()?.state_dir.join("plan_state.json"),
+        };
+        py.detach(move || {
+            render_top_view(&resolved_state, repo_root.as_deref()).map_err(PythonBindingError::from)
+        })
     }
 
     /// Captures a live `WorldState` snapshot and SHA-256 fingerprint for a Git repository.
