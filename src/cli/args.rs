@@ -966,14 +966,30 @@ pub(crate) enum AgentAction {
         #[arg(long)]
         file: PathBuf,
     },
-    /// Execute a PlanGraph against a real Git repository under AutonomyPolicy (default L2).
+    /// Execute a PlanGraph JSON (`--plan`) OR a natural-language goal (`--goal` + `--test-cmd`)
+    /// against a real Git repository under AutonomyPolicy (default L2).
     FixRepo {
         /// Path to the target Git repository root.
         #[arg(long)]
         repo: PathBuf,
-        /// Path to a serialized PlanGraph JSON file.
+        /// Path to a serialized PlanGraph JSON file (mutually exclusive with --goal).
+        #[arg(long, conflicts_with = "goal")]
+        plan: Option<PathBuf>,
+        /// Natural-language bug-fixing objective (synthesizes an initial PlanGraph via --llm-*).
+        #[arg(long, conflicts_with = "plan")]
+        goal: Option<String>,
+        /// Verification test command argv for --goal mode (single quoted string or repeated flags).
+        #[arg(long = "test-cmd", num_args = 1..)]
+        test_cmd: Vec<String>,
+        /// Optional repository-relative target files for --goal mode (auto-scanned when omitted).
+        #[arg(long = "file")]
+        files: Vec<String>,
+        /// Maximum bounded local replans allowed in --goal mode.
+        #[arg(long, default_value_t = 2)]
+        max_replans: u32,
+        /// Append a Destructive `git_push` node in --goal mode so execution pauses for HITL before pushing.
         #[arg(long)]
-        plan: PathBuf,
+        include_git_push: bool,
         /// Durable plan state path for crash/HITL resume.
         #[arg(long, default_value = ".omega-runtime/plan_state.json")]
         state: PathBuf,
@@ -983,7 +999,7 @@ pub(crate) enum AgentAction {
         /// Optional HybridMemoryStore JSON path (loaded before execution, saved after).
         #[arg(long)]
         memory: Option<PathBuf>,
-        /// Optional OpenAI-compatible or Ollama base URL for bounded replanning.
+        /// Optional OpenAI-compatible or Ollama base URL for planning/replanning.
         #[arg(long)]
         llm_base_url: Option<String>,
         /// Model identifier used when --llm-base-url is set.
@@ -1008,6 +1024,57 @@ pub(crate) enum AgentAction {
         #[arg(long)]
         allow_insecure_http: bool,
         /// Disable independent Verifier cross-check on replan patches (offline benchmark harnesses only).
+        #[arg(long)]
+        skip_verifier: bool,
+    },
+    /// Approve or deny a paused `WaitingApproval` HITL node in a persisted PlanGraph state file.
+    Resume {
+        /// Path to the target Git repository root (required for --approve-node).
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Durable plan state path created by `fix-repo`.
+        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+        state: PathBuf,
+        /// Approve this `WaitingApproval` node ID and resume execution.
+        #[arg(long, conflicts_with = "deny_node")]
+        approve_node: Option<String>,
+        /// Explicitly deny this `WaitingApproval` node ID without executing it.
+        #[arg(long, conflicts_with = "approve_node")]
+        deny_node: Option<String>,
+        /// Optional human rationale recorded when denying a node.
+        #[arg(long, default_value = "denied by operator")]
+        reason: String,
+        /// Autonomy level for resumed execution (defaults to l2_bounded_reversible).
+        #[arg(long, default_value = "l2_bounded_reversible")]
+        level: String,
+        /// Optional HybridMemoryStore JSON path.
+        #[arg(long)]
+        memory: Option<PathBuf>,
+        /// Optional OpenAI-compatible or Ollama base URL for resumed replanning.
+        #[arg(long)]
+        llm_base_url: Option<String>,
+        /// Model identifier used when --llm-base-url is set.
+        #[arg(long)]
+        llm_model: Option<String>,
+        /// Optional separate verifier model identifier.
+        #[arg(long)]
+        verifier_model: Option<String>,
+        /// Environment variable holding an optional Bearer API key.
+        #[arg(long, default_value = "OPENAI_API_KEY")]
+        llm_api_key_env: String,
+        /// Per-request HTTP timeout in seconds.
+        #[arg(long, default_value_t = 60)]
+        llm_timeout_secs: u64,
+        /// Estimated cost in micro-USD per 1,000 prompt tokens.
+        #[arg(long, default_value_t = 0)]
+        llm_input_cost_micros_per_1k: u64,
+        /// Estimated cost in micro-USD per 1,000 completion tokens.
+        #[arg(long, default_value_t = 0)]
+        llm_output_cost_micros_per_1k: u64,
+        /// Explicitly allow plaintext http:// to non-loopback hosts.
+        #[arg(long)]
+        allow_insecure_http: bool,
+        /// Disable independent Verifier cross-check on replan patches.
         #[arg(long)]
         skip_verifier: bool,
     },

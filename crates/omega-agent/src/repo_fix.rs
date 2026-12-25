@@ -326,7 +326,7 @@ impl GitRepoHandler {
         self.spawn_bounded_command("git", args)
     }
 
-    fn run_allowed_command(&self, argv: &[String]) -> Result<(bool, String)> {
+    pub(crate) fn run_allowed_command(&self, argv: &[String]) -> Result<(bool, String)> {
         let Some((program, args)) = argv.split_first() else {
             return Err(OmegaError::ExecutionBlocked(
                 "command argv must not be empty".into(),

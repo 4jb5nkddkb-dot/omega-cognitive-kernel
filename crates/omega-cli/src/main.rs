@@ -3,9 +3,11 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use omega_cli::{
-    consolidate_memory_file, evaluate_autonomy, inspect_repo_world_json, parse_autonomy_level,
-    parse_risk_tier, render_top_view, render_v6_contract_json, run_repo_fix_plan_with_options,
-    start_collab_server, validate_plan_file, RepoFixLlmOptions, RepoFixOptions,
+    consolidate_memory_file, deny_repo_fix_hitl, evaluate_autonomy, inspect_repo_world_json,
+    normalize_test_command, parse_autonomy_level, parse_risk_tier, render_top_view,
+    render_v6_contract_json, resume_repo_fix_hitl, run_repo_fix_goal,
+    run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GoalFixOptions,
+    RepoFixLlmOptions, RepoFixOptions,
 };
 use omega_core::AutonomyLevel;
 use std::path::PathBuf;
@@ -15,7 +17,7 @@ use std::time::Duration;
 #[command(
     name = "omega-agent",
     version,
-    about = "Omega Cognitive Kernel v6.0 Bounded Autonomous Agent CLI"
+    about = "Omega Cognitive Kernel v6 Bounded Autonomous Agent CLI"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -53,14 +55,30 @@ enum Command {
         #[arg(long)]
         file: PathBuf,
     },
-    /// Execute a PlanGraph against a real Git repository under AutonomyPolicy (default L2).
+    /// Execute a PlanGraph JSON (`--plan`) OR a natural-language bug-fix goal (`--goal` + `--test-cmd`)
+    /// against a real Git repository under AutonomyPolicy (default L2).
     FixRepo {
         /// Path to the target Git repository root.
         #[arg(long)]
         repo: PathBuf,
-        /// Path to a serialized PlanGraph JSON file.
+        /// Path to a serialized PlanGraph JSON file (mutually exclusive with --goal).
+        #[arg(long, conflicts_with = "goal")]
+        plan: Option<PathBuf>,
+        /// Natural-language bug-fixing objective (synthesizes an initial PlanGraph via --llm-*).
+        #[arg(long, conflicts_with = "plan")]
+        goal: Option<String>,
+        /// Verification test command argv for --goal mode (single quoted string or repeated flags).
+        #[arg(long = "test-cmd", num_args = 1..)]
+        test_cmd: Vec<String>,
+        /// Optional repository-relative target files for --goal mode (auto-scanned when omitted).
+        #[arg(long = "file")]
+        files: Vec<String>,
+        /// Maximum bounded local replans allowed in --goal mode.
+        #[arg(long, default_value_t = 2)]
+        max_replans: u32,
+        /// Append a Destructive `git_push` node in --goal mode so execution pauses for HITL before pushing.
         #[arg(long)]
-        plan: PathBuf,
+        include_git_push: bool,
         /// Durable plan state path for crash/HITL resume.
         #[arg(long, default_value = ".omega-runtime/plan_state.json")]
         state: PathBuf,
@@ -70,7 +88,7 @@ enum Command {
         /// Optional HybridMemoryStore JSON path (loaded before execution, saved after).
         #[arg(long)]
         memory: Option<PathBuf>,
-        /// Optional OpenAI-compatible or Ollama base URL for bounded replanning (e.g. http://127.0.0.1:11434/v1).
+        /// Optional OpenAI-compatible or Ollama base URL (e.g. http://127.0.0.1:11434/v1).
         #[arg(long)]
         llm_base_url: Option<String>,
         /// Model identifier used when --llm-base-url is set.
@@ -95,6 +113,57 @@ enum Command {
         #[arg(long)]
         allow_insecure_http: bool,
         /// Disable independent Verifier cross-check on replan patches (offline benchmark harnesses only).
+        #[arg(long)]
+        skip_verifier: bool,
+    },
+    /// Approve or deny a paused `WaitingApproval` HITL node in a persisted PlanGraph state file.
+    Resume {
+        /// Path to the target Git repository root (required for --approve-node).
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Durable plan state path created by `fix-repo`.
+        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+        state: PathBuf,
+        /// Approve this `WaitingApproval` node ID and resume execution.
+        #[arg(long, conflicts_with = "deny_node")]
+        approve_node: Option<String>,
+        /// Explicitly deny this `WaitingApproval` node ID without executing it.
+        #[arg(long, conflicts_with = "approve_node")]
+        deny_node: Option<String>,
+        /// Optional human rationale recorded when denying a node.
+        #[arg(long, default_value = "denied by operator")]
+        reason: String,
+        /// Autonomy level for resumed execution (defaults to l2_bounded_reversible).
+        #[arg(long, default_value = "l2_bounded_reversible")]
+        level: String,
+        /// Optional HybridMemoryStore JSON path.
+        #[arg(long)]
+        memory: Option<PathBuf>,
+        /// Optional OpenAI-compatible or Ollama base URL for resumed replanning.
+        #[arg(long)]
+        llm_base_url: Option<String>,
+        /// Model identifier used when --llm-base-url is set.
+        #[arg(long)]
+        llm_model: Option<String>,
+        /// Optional separate verifier model identifier.
+        #[arg(long)]
+        verifier_model: Option<String>,
+        /// Environment variable holding an optional Bearer API key.
+        #[arg(long, default_value = "OPENAI_API_KEY")]
+        llm_api_key_env: String,
+        /// Per-request HTTP timeout in seconds.
+        #[arg(long, default_value_t = 60)]
+        llm_timeout_secs: u64,
+        /// Estimated cost in micro-USD per 1,000 prompt tokens.
+        #[arg(long, default_value_t = 0)]
+        llm_input_cost_micros_per_1k: u64,
+        /// Estimated cost in micro-USD per 1,000 completion tokens.
+        #[arg(long, default_value_t = 0)]
+        llm_output_cost_micros_per_1k: u64,
+        /// Explicitly allow plaintext http:// to non-loopback hosts.
+        #[arg(long)]
+        allow_insecure_http: bool,
+        /// Disable independent Verifier cross-check on replan patches.
         #[arg(long)]
         skip_verifier: bool,
     },
@@ -142,6 +211,39 @@ enum Command {
     },
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_llm_options(
+    llm_base_url: Option<String>,
+    llm_model: Option<String>,
+    verifier_model: Option<String>,
+    llm_api_key_env: &str,
+    llm_timeout_secs: u64,
+    llm_input_cost_micros_per_1k: u64,
+    llm_output_cost_micros_per_1k: u64,
+    allow_insecure_http: bool,
+) -> Result<Option<RepoFixLlmOptions>> {
+    match (llm_base_url, llm_model) {
+        (Some(base_url), Some(model)) => {
+            let api_key = std::env::var(llm_api_key_env)
+                .ok()
+                .filter(|v| !v.trim().is_empty());
+            Ok(Some(RepoFixLlmOptions {
+                base_url,
+                model,
+                verifier_model,
+                api_key,
+                timeout_secs: llm_timeout_secs,
+                input_cost_micros_per_1k: llm_input_cost_micros_per_1k,
+                output_cost_micros_per_1k: llm_output_cost_micros_per_1k,
+                allow_insecure_http,
+            }))
+        }
+        (Some(_), None) => bail!("--llm-model is required when --llm-base-url is provided"),
+        (None, Some(_)) => bail!("--llm-base-url is required when --llm-model is provided"),
+        (None, None) => Ok(None),
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
@@ -173,6 +275,11 @@ fn main() -> Result<()> {
         Command::FixRepo {
             repo,
             plan,
+            goal,
+            test_cmd,
+            files,
+            max_replans,
+            include_git_push,
             state,
             level,
             memory,
@@ -187,41 +294,94 @@ fn main() -> Result<()> {
             skip_verifier,
         } => {
             let level = parse_autonomy_level(&level)?;
-            let llm = match (llm_base_url, llm_model) {
-                (Some(base_url), Some(model)) => {
-                    let api_key = std::env::var(&llm_api_key_env)
-                        .ok()
-                        .filter(|v| !v.trim().is_empty());
-                    Some(RepoFixLlmOptions {
-                        base_url,
-                        model,
-                        verifier_model,
-                        api_key,
-                        timeout_secs: llm_timeout_secs,
-                        input_cost_micros_per_1k: llm_input_cost_micros_per_1k,
-                        output_cost_micros_per_1k: llm_output_cost_micros_per_1k,
-                        allow_insecure_http,
-                    })
-                }
-                (Some(_), None) => {
-                    bail!("--llm-model is required when --llm-base-url is provided");
-                }
-                (None, Some(_)) => {
-                    bail!("--llm-base-url is required when --llm-model is provided");
-                }
-                (None, None) => None,
-            };
-            let report = run_repo_fix_plan_with_options(
-                &repo,
-                &plan,
-                &state,
-                &RepoFixOptions {
-                    level,
-                    memory_path: memory,
-                    llm,
-                    skip_verifier,
-                },
+            let llm = build_llm_options(
+                llm_base_url,
+                llm_model,
+                verifier_model,
+                &llm_api_key_env,
+                llm_timeout_secs,
+                llm_input_cost_micros_per_1k,
+                llm_output_cost_micros_per_1k,
+                allow_insecure_http,
             )?;
+            let base = RepoFixOptions {
+                level,
+                memory_path: memory,
+                llm,
+                skip_verifier,
+            };
+            let report = match (plan, goal) {
+                (Some(plan_path), None) => {
+                    run_repo_fix_plan_with_options(&repo, &plan_path, &state, &base)?
+                }
+                (None, Some(objective)) => {
+                    let test_command = normalize_test_command(&test_cmd);
+                    if test_command.is_empty() {
+                        bail!("--test-cmd is required when using --goal mode");
+                    }
+                    run_repo_fix_goal(
+                        &repo,
+                        &state,
+                        &GoalFixOptions {
+                            objective,
+                            test_command,
+                            target_files: files,
+                            max_replans,
+                            include_destructive_push: include_git_push,
+                            base,
+                        },
+                    )?
+                }
+                (None, None) => bail!("either --plan <FILE> or --goal <TEXT> must be provided"),
+                (Some(_), Some(_)) => bail!("--plan and --goal are mutually exclusive"),
+            };
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::Resume {
+            repo,
+            state,
+            approve_node,
+            deny_node,
+            reason,
+            level,
+            memory,
+            llm_base_url,
+            llm_model,
+            verifier_model,
+            llm_api_key_env,
+            llm_timeout_secs,
+            llm_input_cost_micros_per_1k,
+            llm_output_cost_micros_per_1k,
+            allow_insecure_http,
+            skip_verifier,
+        } => {
+            let report = match (approve_node, deny_node) {
+                (Some(node_id), None) => {
+                    let level = parse_autonomy_level(&level)?;
+                    let llm = build_llm_options(
+                        llm_base_url,
+                        llm_model,
+                        verifier_model,
+                        &llm_api_key_env,
+                        llm_timeout_secs,
+                        llm_input_cost_micros_per_1k,
+                        llm_output_cost_micros_per_1k,
+                        allow_insecure_http,
+                    )?;
+                    let options = RepoFixOptions {
+                        level,
+                        memory_path: memory,
+                        llm,
+                        skip_verifier,
+                    };
+                    resume_repo_fix_hitl(&repo, &state, &node_id, &options)?
+                }
+                (None, Some(node_id)) => deny_repo_fix_hitl(&state, &node_id, &reason)?,
+                (None, None) => bail!("either --approve-node <ID> or --deny-node <ID> is required"),
+                (Some(_), Some(_)) => {
+                    bail!("--approve-node and --deny-node are mutually exclusive")
+                }
+            };
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::WorldInspect { repo, watch } => {

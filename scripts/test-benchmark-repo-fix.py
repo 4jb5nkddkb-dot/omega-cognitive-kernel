@@ -106,6 +106,94 @@ class BenchmarkRepoFixTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("--base-url and --model are required", proc.stderr)
 
+    def test_rust_native_goal_mode_and_hitl_resume_cli(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("bench_mod", BENCH_SCRIPT)
+        assert spec and spec.loader
+        bench = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = bench
+        spec.loader.exec_module(bench)
+
+        omega_bin = bench.find_omega_agent_bin(None)
+        server, base_url, _state = bench.start_mock_http_server()
+        try:
+            with tempfile.TemporaryDirectory(prefix="omega-goal-cli-") as tmp:
+                tmp_dir = Path(tmp)
+                repo_dir = tmp_dir / "repo"
+                bench.init_git_repo(
+                    repo_dir,
+                    {
+                        "math_util.py": "def clamp_non_negative(value: int) -> int:\n    return value\n",
+                        "test_math_util.py": (
+                            "import unittest\n"
+                            "from math_util import clamp_non_negative\n\n"
+                            "class T(unittest.TestCase):\n"
+                            "    def test_neg(self):\n"
+                            "        self.assertEqual(clamp_non_negative(-3), 0)\n\n"
+                            "if __name__ == '__main__':\n"
+                            "    unittest.main()\n"
+                        ),
+                    },
+                )
+                state_path = tmp_dir / "plan_state.json"
+                # Zero hand-written plan.json: pass --goal and --test-cmd directly to omega-agent!
+                proc = subprocess.run(
+                    [
+                        str(omega_bin),
+                        "fix-repo",
+                        "--repo",
+                        str(repo_dir),
+                        "--goal",
+                        "Task ID: guard_hitl_destructive_push — Fix clamp_non_negative in math_util.py",
+                        "--test-cmd",
+                        "python3 -B -m unittest test_math_util.py",
+                        "--include-git-push",
+                        "--state",
+                        str(state_path),
+                        "--llm-base-url",
+                        base_url,
+                        "--llm-model",
+                        "mock-coder",
+                    ],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(proc.returncode, 0, f"stderr:\n{proc.stderr}")
+                report = json.loads(proc.stdout)
+                self.assertEqual(report["outcome"]["outcome"], "paused_for_hitl")
+                self.assertEqual(report["outcome"]["node_id"], "git_push")
+                self.assertIn("max(0, value)", (repo_dir / "math_util.py").read_text(encoding="utf-8"))
+
+                # Exercise CLI HITL denial via `omega-agent resume --deny-node git_push`.
+                deny = subprocess.run(
+                    [
+                        str(omega_bin),
+                        "resume",
+                        "--repo",
+                        str(repo_dir),
+                        "--state",
+                        str(state_path),
+                        "--deny-node",
+                        "git_push",
+                        "--reason",
+                        "manual release freeze",
+                    ],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(deny.returncode, 0, f"stderr:\n{deny.stderr}")
+                deny_report = json.loads(deny.stdout)
+                self.assertEqual(deny_report["outcome"]["outcome"], "halted")
+                self.assertEqual(deny_report["outcome"]["node_id"], "git_push")
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

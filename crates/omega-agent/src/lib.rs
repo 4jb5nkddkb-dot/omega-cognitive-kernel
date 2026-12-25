@@ -55,6 +55,8 @@ pub mod planner;
 pub mod reasoning;
 /// Real Git repository bug-fixing handler (`v6.0` North Star Benchmark).
 pub mod repo_fix;
+/// Shared CLI/SDK runner, native `--goal` PlanGraph generator, and HITL resume helpers.
+pub mod runner;
 /// Explicit incremental `WorldState`, `StateDelta`, `StatePredicate`, and drift attribution.
 pub mod world;
 
@@ -96,6 +98,13 @@ pub use reasoning::{
     ReasoningRouter, SchemaFieldType, StructuredSchema, VerificationVerdict,
 };
 pub use repo_fix::{build_repo_bugfix_plan, GitRepoHandler, RepoFixAction};
+pub use runner::{
+    consolidate_memory_file, deny_repo_fix_hitl, evaluate_autonomy, inspect_repo_world_json,
+    parse_autonomy_level, parse_risk_tier, render_plan_dag_ascii, render_top_view,
+    render_v6_contract_json, resume_repo_fix_hitl, run_repo_fix_goal,
+    run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GoalFixOptions,
+    RepoFixLlmOptions, RepoFixOptions, DEFAULT_RUNNER_LLM_TIMEOUT_SECS,
+};
 pub use world::{
     classify_world_drift, DriftCause, FactChange, Modality, PredicateVerdict, StateDelta,
     StatePredicate, WorldDriftReport, WorldFact, WorldObservation, WorldState,
