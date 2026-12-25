@@ -86,10 +86,21 @@ pub use types::{
     DEFAULT_MAX_STEPS, DEFAULT_MAX_TOKENS, DEFAULT_WALL_CLOCK_TIMEOUT_MS,
 };
 
-/// RAII advisory file-lock guard backed by `fs2::FileExt` (automatically unlocked on drop).
+/// RAII advisory file-lock guard backed by `fs2::FileExt` (explicitly unlocked on drop
+/// so concurrent `fork()` windows cannot keep a closed descriptor's `flock` alive).
 #[derive(Debug)]
 pub struct StateFileLockGuard {
-    _file: std::fs::File,
+    file: std::fs::File,
+}
+
+impl Drop for StateFileLockGuard {
+    fn drop(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use fs2::FileExt;
+            let _ = FileExt::unlock(&self.file);
+        }
+    }
 }
 
 /// Acquire an exclusive advisory lock on `<state_dir>/events_inbox.lock` for safe multi-process
@@ -112,7 +123,7 @@ pub fn acquire_inbox_lock(state_dir: &std::path::Path) -> crate::error::Result<S
     #[cfg(not(target_arch = "wasm32"))]
     file.lock_exclusive()
         .map_err(|error| crate::error::OmegaError::Persist(format!("lock inbox file: {error}")))?;
-    Ok(StateFileLockGuard { _file: file })
+    Ok(StateFileLockGuard { file })
 }
 
 /// Atomically append a [`TriggerEvent`] to `<state_dir>/events_inbox.jsonl` under `events_inbox.lock`
@@ -163,13 +174,29 @@ pub fn try_acquire_daemon_lock(
             crate::error::OmegaError::Persist(format!("open daemon lock file: {error}"))
         })?;
     #[cfg(not(target_arch = "wasm32"))]
-    file.try_lock_exclusive().map_err(|error| {
-        crate::error::OmegaError::ExecutionBlocked(format!(
-            "another omega-kernel daemon is already running for state_dir {} ({error})",
-            state_dir.display()
-        ))
-    })?;
-    Ok(StateFileLockGuard { _file: file })
+    {
+        const MAX_TRANSIENT_RETRIES: u32 = 3;
+        let mut attempt = 0u32;
+        loop {
+            match file.try_lock_exclusive() {
+                Ok(()) => break,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && attempt < MAX_TRANSIENT_RETRIES =>
+                {
+                    attempt += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => {
+                    return Err(crate::error::OmegaError::ExecutionBlocked(format!(
+                        "another omega-kernel daemon is already running for state_dir {} ({error})",
+                        state_dir.display()
+                    )));
+                }
+            }
+        }
+    }
+    Ok(StateFileLockGuard { file })
 }
 
 /// Probe whether an `omega-kernel daemon` process currently holds `<state_dir>/daemon.lock`.
