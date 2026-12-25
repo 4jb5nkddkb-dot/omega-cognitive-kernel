@@ -599,6 +599,11 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: SandboxAction,
     },
+    /// Bounded Autonomous Agent `v6.0` commands (unified entry converging `omega-agent`).
+    Agent {
+        #[command(subcommand)]
+        action: AgentAction,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -927,5 +932,125 @@ pub(crate) enum SandboxAction {
         /// Print resolved bind host, kill-switch, approval, and artifact summary without starting server.
         #[arg(long)]
         dry_run: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum AgentAction {
+    /// Print the frozen v6.0 contract manifest (including default L2BoundedReversible posture).
+    Contract,
+    /// Evaluate an action risk tier against the v6.0 AutonomyPolicy.
+    AutonomyCheck {
+        /// Autonomy level (defaults to l2_bounded_reversible).
+        #[arg(long, default_value = "l2_bounded_reversible")]
+        level: String,
+        /// Action risk tier (read | click_safe | reversible_write | destructive).
+        #[arg(long)]
+        tier: String,
+        /// Target path, branch, or scope string.
+        #[arg(long, default_value = "repo")]
+        scope: String,
+        /// Set when a rollback checkpoint was recorded before a reversible write.
+        #[arg(long)]
+        checkpoint: bool,
+        /// Set when executing inside a hard-isolated zero-credential sandbox container.
+        #[arg(long)]
+        sandbox: bool,
+        /// Simulate an active emergency kill switch.
+        #[arg(long)]
+        kill_switch: bool,
+    },
+    /// Validate a PlanGraph JSON file for dependency integrity and acyclicity.
+    PlanValidate {
+        /// Path to a serialized PlanGraph JSON file.
+        #[arg(long)]
+        file: PathBuf,
+    },
+    /// Execute a PlanGraph against a real Git repository under AutonomyPolicy (default L2).
+    FixRepo {
+        /// Path to the target Git repository root.
+        #[arg(long)]
+        repo: PathBuf,
+        /// Path to a serialized PlanGraph JSON file.
+        #[arg(long)]
+        plan: PathBuf,
+        /// Durable plan state path for crash/HITL resume.
+        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+        state: PathBuf,
+        /// Autonomy level (defaults to l2_bounded_reversible).
+        #[arg(long, default_value = "l2_bounded_reversible")]
+        level: String,
+        /// Optional HybridMemoryStore JSON path (loaded before execution, saved after).
+        #[arg(long)]
+        memory: Option<PathBuf>,
+        /// Optional OpenAI-compatible or Ollama base URL for bounded replanning.
+        #[arg(long)]
+        llm_base_url: Option<String>,
+        /// Model identifier used when --llm-base-url is set.
+        #[arg(long)]
+        llm_model: Option<String>,
+        /// Optional separate verifier model identifier (defaults to --llm-model).
+        #[arg(long)]
+        verifier_model: Option<String>,
+        /// Environment variable holding an optional Bearer API key for --llm-base-url.
+        #[arg(long, default_value = "OPENAI_API_KEY")]
+        llm_api_key_env: String,
+        /// Per-request HTTP timeout in seconds for --llm-base-url.
+        #[arg(long, default_value_t = 60)]
+        llm_timeout_secs: u64,
+        /// Estimated cost in micro-USD per 1,000 prompt tokens.
+        #[arg(long, default_value_t = 0)]
+        llm_input_cost_micros_per_1k: u64,
+        /// Estimated cost in micro-USD per 1,000 completion tokens.
+        #[arg(long, default_value_t = 0)]
+        llm_output_cost_micros_per_1k: u64,
+        /// Explicitly allow plaintext http:// to non-loopback hosts.
+        #[arg(long)]
+        allow_insecure_http: bool,
+        /// Disable independent Verifier cross-check on replan patches (offline benchmark harnesses only).
+        #[arg(long)]
+        skip_verifier: bool,
+    },
+    /// Inspect live WorldState and SHA-256 fingerprint for a Git repository.
+    WorldInspect {
+        /// Path to the target Git repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Optional repository-relative files to hash and track for drift.
+        #[arg(long = "watch")]
+        watch: Vec<String>,
+    },
+    /// Run offline consolidation on a HybridMemoryStore JSON file.
+    MemoryConsolidate {
+        /// Path to the persisted HybridMemoryStore JSON file.
+        #[arg(long, default_value = ".omega-runtime/hybrid_memory.json")]
+        file: PathBuf,
+    },
+    /// Render an ASCII DAG overview of a persisted PlanGraph and optional repo WorldState fingerprint.
+    Top {
+        /// Path to the persisted PlanGraph state JSON file.
+        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+        state: PathBuf,
+        /// Optional Git repository root to compute a live WorldState SHA-256 fingerprint.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Serve the authenticated HTTP + SSE human-agent collaboration protocol (`/api/v6/*`).
+    CollabServe {
+        /// Socket address to bind (defaults to loopback `127.0.0.1:8787`).
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        bind: String,
+        /// Environment variable name supplying the mandatory Bearer token.
+        #[arg(long, default_value = "OMEGA_COLLAB_TOKEN")]
+        token_env: String,
+        /// Durable PlanGraph state JSON path.
+        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+        state: PathBuf,
+        /// Initial autonomy level (defaults to l2_bounded_reversible).
+        #[arg(long, default_value = "l2_bounded_reversible")]
+        level: String,
+        /// Optional graceful shutdown duration in seconds (for supervised/smoke runs).
+        #[arg(long)]
+        max_uptime_secs: Option<u64>,
     },
 }
