@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [6.1.0] - 2026-12-25
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v6.1.0.md).
+
+### Autonomous Agent Runtime & Live LLM Benchmark (`#548`)
+- **OpenAI-Compatible / Ollama HTTP Reasoning Backend:** Added the opt-in `http-llm` feature (`OpenAiCompatibleBackend` / `OpenAiCompatibleConfig`) in `omega-cognitive-agent`, reusing workspace-locked `ureq 3.6` + `rustls 0.23` with zero new third-party dependencies, fail-closed non-loopback HTTPS enforcement, redacted API-key `Debug`, exponential retry backoff, JSON schema-repair prompt forwarding, and token/micro-USD cost accounting.
+- **Live LLM + Persistent Memory in `omega-agent fix-repo`:** Wired `--memory` (`HybridMemoryStore` load/save + `NegativeConstraint` persistence) and `--llm-base-url` / `--llm-model` / `--verifier-model` / `--llm-api-key-env` into `omega-agent fix-repo` while keeping existing invocations 100% backwards-compatible.
+- **End-to-End Repo-Fix Benchmark Harness:** Added `scripts/benchmark-repo-fix.py`, `scripts/test-benchmark-repo-fix.py`, CI regression integration, and `docs/BENCHMARK_REPO_FIX.md` evaluating real temporary Git repositories across 6 scenarios (7 runs including Cold vs. Warm memory A/B and fail-closed `git_push` HITL gating) in both `--mode live` and deterministic loopback `--mode mock-http`.
+
+### CLI Convergence & Codebase Modularization (`#549`)
+- **Converged `omega-kernel agent` Entry Point:** Added `omega-kernel agent <contract|autonomy-check|plan-validate|fix-repo|world-inspect|memory-consolidate|top|collab-serve>` delegating directly to `omega-cognitive-agent` while retaining the standalone lightweight `omega-agent` binary, and forwarded `omega-agent?/http-llm` via root `Cargo.toml`'s `ureq` feature without affecting Rust 1.89 MSRV or `no_std`.
+- **Hotspot Modularization:** Split all 5 remaining 1,200+ line Rust files (`src/api/mod.rs`, `src/cli/sandbox/console.rs`, `src/l0/observer.rs`, `crates/omega-agent/src/memory.rs`, `src/adaptive/scoped.rs`) into 19 focused submodules with 100% API compatibility.
+
 ## [6.0.1] - 2026-12-25
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v6.0.1.md).
