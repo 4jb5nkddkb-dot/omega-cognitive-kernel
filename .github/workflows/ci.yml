@@ -86,6 +86,11 @@ jobs:
       - name: Build release binary
         run: cargo build --locked --release --bin omega-kernel
 
+      - name: Build omega-agent and run repo-fix benchmark regression
+        run: |
+          cargo build --locked -p omega-cognitive-cli --bin omega-agent
+          python3 scripts/test-benchmark-repo-fix.py -v
+
   sqlite-state-store:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'

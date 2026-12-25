@@ -1,11 +1,11 @@
 #![forbid(unsafe_code)]
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use omega_cli::{
     consolidate_memory_file, evaluate_autonomy, inspect_repo_world_json, parse_autonomy_level,
-    parse_risk_tier, render_top_view, render_v6_contract_json, run_repo_fix_plan,
-    start_collab_server, validate_plan_file,
+    parse_risk_tier, render_top_view, render_v6_contract_json, run_repo_fix_plan_with_options,
+    start_collab_server, validate_plan_file, RepoFixLlmOptions, RepoFixOptions,
 };
 use omega_core::AutonomyLevel;
 use std::path::PathBuf;
@@ -67,6 +67,36 @@ enum Command {
         /// Autonomy level (defaults to l2_bounded_reversible).
         #[arg(long, default_value = "l2_bounded_reversible")]
         level: String,
+        /// Optional HybridMemoryStore JSON path (loaded before execution, saved after).
+        #[arg(long)]
+        memory: Option<PathBuf>,
+        /// Optional OpenAI-compatible or Ollama base URL for bounded replanning (e.g. http://127.0.0.1:11434/v1).
+        #[arg(long)]
+        llm_base_url: Option<String>,
+        /// Model identifier used when --llm-base-url is set.
+        #[arg(long)]
+        llm_model: Option<String>,
+        /// Optional separate verifier model identifier (defaults to --llm-model).
+        #[arg(long)]
+        verifier_model: Option<String>,
+        /// Environment variable holding an optional Bearer API key for --llm-base-url.
+        #[arg(long, default_value = "OPENAI_API_KEY")]
+        llm_api_key_env: String,
+        /// Per-request HTTP timeout in seconds for --llm-base-url.
+        #[arg(long, default_value_t = 60)]
+        llm_timeout_secs: u64,
+        /// Estimated cost in micro-USD per 1,000 prompt tokens.
+        #[arg(long, default_value_t = 0)]
+        llm_input_cost_micros_per_1k: u64,
+        /// Estimated cost in micro-USD per 1,000 completion tokens.
+        #[arg(long, default_value_t = 0)]
+        llm_output_cost_micros_per_1k: u64,
+        /// Explicitly allow plaintext http:// to non-loopback hosts.
+        #[arg(long)]
+        allow_insecure_http: bool,
+        /// Disable independent Verifier cross-check on replan patches (offline benchmark harnesses only).
+        #[arg(long)]
+        skip_verifier: bool,
     },
     /// Inspect live WorldState and SHA-256 fingerprint for a Git repository.
     WorldInspect {
@@ -145,9 +175,53 @@ fn main() -> Result<()> {
             plan,
             state,
             level,
+            memory,
+            llm_base_url,
+            llm_model,
+            verifier_model,
+            llm_api_key_env,
+            llm_timeout_secs,
+            llm_input_cost_micros_per_1k,
+            llm_output_cost_micros_per_1k,
+            allow_insecure_http,
+            skip_verifier,
         } => {
             let level = parse_autonomy_level(&level)?;
-            let report = run_repo_fix_plan(&repo, &plan, &state, level)?;
+            let llm = match (llm_base_url, llm_model) {
+                (Some(base_url), Some(model)) => {
+                    let api_key = std::env::var(&llm_api_key_env)
+                        .ok()
+                        .filter(|v| !v.trim().is_empty());
+                    Some(RepoFixLlmOptions {
+                        base_url,
+                        model,
+                        verifier_model,
+                        api_key,
+                        timeout_secs: llm_timeout_secs,
+                        input_cost_micros_per_1k: llm_input_cost_micros_per_1k,
+                        output_cost_micros_per_1k: llm_output_cost_micros_per_1k,
+                        allow_insecure_http,
+                    })
+                }
+                (Some(_), None) => {
+                    bail!("--llm-model is required when --llm-base-url is provided");
+                }
+                (None, Some(_)) => {
+                    bail!("--llm-base-url is required when --llm-model is provided");
+                }
+                (None, None) => None,
+            };
+            let report = run_repo_fix_plan_with_options(
+                &repo,
+                &plan,
+                &state,
+                &RepoFixOptions {
+                    level,
+                    memory_path: memory,
+                    llm,
+                    skip_verifier,
+                },
+            )?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         Command::WorldInspect { repo, watch } => {

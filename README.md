@@ -34,7 +34,7 @@ Instead of competing as yet another agent framework, **Omega Cognitive Kernel** 
 - **Python Channel:** [`docs/PYTHON_GATEKEEPER.md`](docs/PYTHON_GATEKEEPER.md) (`pip install omega-cognitive-kernel`, 3-line `AdaptiveGuard`)
 - **Unified Control Plane:** [`docs/MCP_VIEW.md`](docs/MCP_VIEW.md) (`omega-kernel mcp-view` — single read-only view across all channels)
 - **Autonomous Agent Runtime (`v3.0.0+`):** [`docs/AGENT_RUNTIME.md`](docs/AGENT_RUNTIME.md) (`omega-kernel daemon`, `init --os-profile ubuntu` with hardened [`deploy/systemd/omega-daemon.service`](deploy/systemd/omega-daemon.service), `omega-kernel top`, `approvals`, model-agnostic memory, causal `TraceLog`, and Python `RuntimeController`)
-- **Bounded Autonomous Agent Workspace (`v6.0.1`):** [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md) & [`docs/CONTRACTS_v6.0.md`](docs/CONTRACTS_v6.0.md) (`omega-agent contract|autonomy-check|plan-validate|fix-repo|world-inspect|memory-consolidate|top|collab-serve` and Python `AgentRuntimeV6`)
+- **Bounded Autonomous Agent Workspace (`v6.0.1`):** [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md), [`docs/CONTRACTS_v6.0.md`](docs/CONTRACTS_v6.0.md) & [`docs/BENCHMARK_REPO_FIX.md`](docs/BENCHMARK_REPO_FIX.md) (`omega-agent contract|autonomy-check|plan-validate|fix-repo|world-inspect|memory-consolidate|top|collab-serve` and Python `AgentRuntimeV6`)
 
 ---
 
