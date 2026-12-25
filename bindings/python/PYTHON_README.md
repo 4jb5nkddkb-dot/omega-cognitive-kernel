@@ -56,11 +56,21 @@ print(manifest["series"], manifest["default_autonomy_level"])  # v6 l2_bounded_r
 
 rt = ok.AgentRuntimeV6(state_dir=".omega-v6")
 # Reversible checkpointed write executes autonomously at L2:
-print(rt.evaluate_autonomy("input", "src/lib.rs", has_checkpoint=True))
+print(rt.evaluate_autonomy("reversible_write", "repo/src/lib.rs", has_checkpoint=True))
 # Destructive actions always fail closed behind HITL approval:
-print(rt.evaluate_autonomy("destructive", "git:push", has_checkpoint=True))
+print(rt.evaluate_autonomy("destructive", "git-push:origin/HEAD", has_checkpoint=True))
 # Inspect git/workspace WorldState (releases GIL):
 world = rt.inspect_repo_world(".")
+
+# Execute a repo bug-fix PlanGraph with optional Python planner/verifier callbacks:
+plan_json = rt.build_repo_bugfix_plan(
+    "fix-1", "Fix off-by-one bug", "calc.py", "return x + 2", "return x + 1",
+    ["python3", "-B", "-m", "unittest", "test_calc.py"],
+)
+report = rt.run_repo_fix_plan(".", plan_json)
+print(rt.render_top_view(repo_root="."))  # pauses at destructive `git_push`
+# Approve or deny the paused HITL node:
+# rt.resume_hitl(".", "git_push")  # or rt.deny_hitl("git_push", reason="hold release")
 ```
 
 ### `RuntimeController` Quick start (`v3.0.0+` Agent Runtime)
@@ -155,7 +165,7 @@ You can also pass the optional `policy_schema_json` parameter to `ClosedLoopSess
 - Observability: `KernelMetricsSnapshot` is a read-only snapshot of current counts, scalar gauges, and L2 gate state; `replay_trajectory`, `AuditLog.beside_state`, `read_all`, `tail`, `poll_after`, and `summarize`.
 - `CheckpointStore`: read persisted checkpoint metadata and snapshots.
 - `ClosedLoopSession`: closed-loop control session supporting all 7 `(L0, L1, L2)` presets (`deterministic`, `hot_patcher`, `meta_guard`, `fast_adapt`, `steady_prior`, `control_plane`, `full_kernel`), with `from_preset`, `switches_json`, `step_internal_json`, and `step_external_json`.
-- `AgentRuntimeV6` & `v6_contract_manifest()`: `v6.0` Bounded Autonomous Agent bridge (`autonomy_level`, `attach_lease`, `evaluate_autonomy`, `trip_kill_switch`, `validate_plan_json`, `inspect_repo_world`, `record_negative_constraint`, `matching_constraints`, `consolidate_memory`, `select_top_k_tools`).
+- `AgentRuntimeV6` & `v6_contract_manifest()`: `v6` Bounded Autonomous Agent bridge (`autonomy_level`, `attach_lease`, `evaluate_autonomy`, `trip_kill_switch`, `validate_plan_json`, `build_repo_bugfix_plan`, `run_repo_fix_plan`, `resume_hitl`, `deny_hitl`, `render_top_view`, `inspect_repo_world`, `record_negative_constraint`, `matching_constraints`, `consolidate_memory`, `select_top_k_tools`, `audit_synthesized_source`).
 - `RuntimeController` & `DualBrainController`: daemon/approval control plane (`inject_event`, `status`, `list_approvals`, `approve`) and dual-brain Fast/Slow + Alaya macro controller.
 - `AttributionTracker`: Rust-core-backed thread-safe error attribution classifier (`none`/`sensor`/`model`/`input`) and `shan`/`not_shan` hysteresis streak tracker.
 - `AdaptiveGuard` & `ScopedAdaptiveGuard`: Rust-core-backed thread-safe guardrails for single-route and multi-route adaptive control (`keep`/`shadow`/`active`, `set_bounds`, `clamp_params`, `propose_and_apply`, `record_outcome`, `record_unknown`, `recommend_recovery`, `stats`/`all_stats`, and `to_prometheus_text`).
