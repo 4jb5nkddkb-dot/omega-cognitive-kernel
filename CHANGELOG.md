@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [6.0.1] - 2026-12-25
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v6.0.1.md).
+
+### Distribution & Release Engineering
+- **Prebuilt `omega-agent` Binaries & Installer Parity:** Added `omega-agent` (`omega-cognitive-cli`) to `.github/workflows/release.yml` across `linux-x86_64`, `linux-aarch64`, `macos-arm64`, and `windows-x86_64` alongside `omega-kernel` and `omega-dashboard`; updated `scripts/install.sh` and `scripts/test-install-script.py` to install `omega-agent` automatically with SHA-256 verification.
+- **macOS Native Wheel CI Stability:** Switched `.github/workflows/test-python-native-wheels.yml` macOS jobs to `macos-15-intel`, added `crates/**` path triggers, and scoped `cancel-in-progress` to non-`main` refs.
+
+### Documentation, Cleanup & Rust 1.101 Compatibility (`#545`, `#546`)
+- **Documentation & Registry Refresh (`#545`):** Updated `bindings/python/PYTHON_README.md` (PyPI homepage, adding `AgentRuntimeV6` / `v6_contract_manifest()`), fixed the truncated tail in `README.md`, aligned `ARCHITECTURE.md`, `ROADMAP.md`, `RELEASING.md`, `docs/PRODUCT.md`, `docs/INTEGRATING.md`, `docs/CRATES_IO.md`, `docs/PORTABILITY.md`, `docs/ROADMAP_v6.0.md`, `docs/CONTRACTS_v6.0.md`, and root `pyproject.toml` (`MIT OR Apache-2.0`), and extended `bump-version.yml` / `docs-links.yml`.
+- **Rust `1.101` Clippy Fix (`#545`):** Moved `#[cfg(test)] mod tests` blocks to the end of `src/config.rs` and `src/orchestrator.rs` to satisfy `clippy::items_after_test_module`.
+- **Repository Pruning (`#546`):** Removed 15,800+ lines of unreferenced scripts, superseded Python sandbox prototypes, the legacy `v0.4` `omega-audit-panel` binary, historical archives (`docs/archive/`, `projects/`, `reports/`, `memory-bank/`), and unused editor/site tooling while preserving all core crates, CLIs, Python SDK, and the `omega-dashboard` desktop GUI.
+
 ## [6.0.0] - 2026-12-24
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v6.0.0.md).

@@ -19,26 +19,26 @@ INSTALL_SCRIPT = REPO_ROOT / "scripts" / "install.sh"
 
 def make_mock_tarball(tar_path: Path, target_id: str) -> str:
     kernel_name = f"omega-kernel-{target_id}"
-    audit_name = f"omega-audit-panel-{target_id}"
+    agent_name = f"omega-agent-{target_id}"
     with tempfile.TemporaryDirectory() as staging:
         sdir = Path(staging)
         kernel = sdir / kernel_name
         kernel.write_text(
-            f"#!/usr/bin/env sh\necho 'omega-kernel 4.2.0-{target_id}'\n",
+            f"#!/usr/bin/env sh\necho 'omega-kernel 6.0.1-{target_id}'\n",
             encoding="utf-8",
         )
         kernel.chmod(0o755)
 
-        audit = sdir / audit_name
-        audit.write_text(
-            f"#!/usr/bin/env sh\necho 'omega-audit-panel 4.2.0-{target_id}'\n",
+        agent = sdir / agent_name
+        agent.write_text(
+            f"#!/usr/bin/env sh\necho 'omega-agent 6.0.1-{target_id}'\n",
             encoding="utf-8",
         )
-        audit.chmod(0o755)
+        agent.chmod(0o755)
 
         with tarfile.open(tar_path, "w:gz") as tf:
             tf.add(kernel, arcname=kernel_name)
-            tf.add(audit, arcname=audit_name)
+            tf.add(agent, arcname=agent_name)
     return hashlib.sha256(tar_path.read_bytes()).hexdigest()
 
 
@@ -83,15 +83,16 @@ class InstallScriptTests(unittest.TestCase):
                     0,
                     f"install.sh failed for {target_id}: stderr={proc.stderr}\nstdout={proc.stdout}",
                 )
-                self.assertIn(f"omega-kernel 4.2.0-{target_id}", proc.stdout)
+                self.assertIn(f"omega-kernel 6.0.1-{target_id}", proc.stdout)
+                self.assertIn(f"omega-agent 6.0.1-{target_id}", proc.stdout)
                 self.assertIn(f"Verified SHA-256 for omega-kernel-{target_id}.tar.gz", proc.stdout)
 
                 kernel_bin = install_dir / "omega-kernel"
-                audit_bin = install_dir / "omega-audit-panel"
+                agent_bin = install_dir / "omega-agent"
                 self.assertTrue(kernel_bin.is_file())
-                self.assertTrue(audit_bin.is_file())
+                self.assertTrue(agent_bin.is_file())
                 self.assertEqual(stat.S_IMODE(kernel_bin.stat().st_mode), 0o755)
-                self.assertEqual(stat.S_IMODE(audit_bin.stat().st_mode), 0o755)
+                self.assertEqual(stat.S_IMODE(agent_bin.stat().st_mode), 0o755)
 
     def test_sha256_mismatch_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

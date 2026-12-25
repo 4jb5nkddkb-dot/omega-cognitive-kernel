@@ -13,7 +13,7 @@ exclude = [
 
 [package]
 name = "omega-cognitive-kernel"
-version = "6.0.0"
+version = "6.0.1"
 edition = "2021"
 rust-version = "1.89"
 default-run = "omega-kernel"
@@ -97,8 +97,8 @@ docsrs = []
 msrv = ["std"]
 
 [dependencies]
-omega-core = { package = "omega-cognitive-core", version = "6.0.0", path = "crates/omega-core", default-features = false }
-omega-agent = { package = "omega-cognitive-agent", version = "6.0.0", path = "crates/omega-agent", optional = true }
+omega-core = { package = "omega-cognitive-core", version = "6.0.1", path = "crates/omega-core", default-features = false }
+omega-agent = { package = "omega-cognitive-agent", version = "6.0.1", path = "crates/omega-agent", optional = true }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 uuid = { version = "1.29", default-features = false, features = ["serde"] }
