@@ -39,6 +39,7 @@
 - [DASHBOARD.md](./DASHBOARD.md) — 桌面 GUI 仪表盘（`omega-dashboard`）与可视化状态说明
 - [EXPERIMENTS.md](./EXPERIMENTS.md) — 实验评估记录
 - [L2_BENCHMARK.md](./L2_BENCHMARK.md) — L2 基准测试方法与数据
+- [BENCHMARK_REPO_FIX.md](./BENCHMARK_REPO_FIX.md) — `omega-agent fix-repo` 端到端修仓基准套件（支持真实 OpenAI / Ollama 端点与离线确定性回环回归）
 
 ## 4. 内核契约、安全与跨平台
 

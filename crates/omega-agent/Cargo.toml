@@ -14,8 +14,15 @@ categories = ["algorithms"]
 name = "omega_agent"
 path = "src/lib.rs"
 
+[features]
+default = []
+http-llm = ["dep:ureq", "dep:rustls"]
+
 [dependencies]
 omega-core = { package = "omega-cognitive-core", version = "6.0.1", path = "../omega-core", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1.29", features = ["serde"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+

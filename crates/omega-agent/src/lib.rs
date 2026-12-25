@@ -38,6 +38,9 @@ pub mod autonomy;
 pub mod collab;
 /// End-to-end bounded autonomous `PlanGraph` executor with checkpoint rollback & replanning.
 pub mod executor;
+/// Optional OpenAI-compatible HTTP reasoning backend (OpenAI / Ollama / vLLM / DeepSeek).
+#[cfg(feature = "http-llm")]
+pub mod http_llm;
 /// Hybrid BM25 + vector memory, Alaya v6 `ParameterizedSkill`, and `NegativeConstraint` store.
 pub mod memory;
 /// Active `ToolRegistry`, deterministic `ToolPipeline`, and verified `SkillSynthesizer`.
@@ -65,6 +68,11 @@ pub use collab::{
 pub use executor::{
     encode_json_intent, NodeActionHandler, NodeExecutionResult, PlanExecutionTraceEntry,
     PlanExecutor, PlanRunOutcome, PlanRunReport,
+};
+#[cfg(feature = "http-llm")]
+pub use http_llm::{
+    OpenAiCompatibleBackend, OpenAiCompatibleConfig, DEFAULT_HTTP_LLM_MAX_RETRIES,
+    DEFAULT_HTTP_LLM_TIMEOUT_SECS,
 };
 pub use memory::{
     ConsolidationSummary, Embedder, HashedNgramEmbedder, HybridMemoryHit, HybridMemoryStore,
