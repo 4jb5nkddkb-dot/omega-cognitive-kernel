@@ -1,14 +1,18 @@
-//! OpenAI-compatible HTTP [`ReasoningBackend`] for `omega-cognitive-agent` (`v6.0`).
+//! Multi-protocol HTTP [`ReasoningBackend`] for `omega-cognitive-agent` (`v6.1`–`v6.3`).
 //!
-//! Supports OpenAI, Ollama (`/v1/chat/completions`), vLLM, DeepSeek, OpenRouter,
-//! and any OpenAI-compatible chat completions endpoint with:
+//! Natively supports three wire protocols over workspace-locked `ureq` + `rustls` (zero new deps):
+//! - **OpenAI-compatible** (`/v1/chat/completions` — OpenAI, Ollama, vLLM, DeepSeek, OpenRouter)
+//! - **Anthropic Messages API** (`/v1/messages` with `x-api-key` and `anthropic-version`)
+//! - **Google Gemini GenerateContent API** (`/v1beta/models/{model}:generateContent` with `x-goog-api-key`)
+//!
+//! Security & reliability invariants shared across all protocols:
 //! - Fail-closed transport policy: HTTPS required for non-loopback hosts unless
 //!   `allow_insecure_http` is explicitly enabled; zero HTTP redirects (`max_redirects(0)`)
-//! - Redacted `Debug` formatting so API keys never leak into logs or error traces
-//! - Bounded response reads (`4 MiB` cap) and retryable status/transport backoff
-//! - Accurate token and micro-USD cost accounting via response `usage` fields
+//! - API keys are sent strictly in HTTP headers (never in URL query strings) and redacted in `Debug`
+//! - Bounded response reads (`4 MiB` cap) and retryable `429`/`5xx`/transport exponential backoff
+//! - Accurate token and micro-USD cost accounting via each provider's usage payload
 
-use crate::reasoning::{ReasoningBackend, ReasoningRequest, ReasoningResponse};
+use crate::reasoning::{LlmApiProtocol, ReasoningBackend, ReasoningRequest, ReasoningResponse};
 use omega_core::{OmegaError, Result};
 use serde_json::{json, Value};
 use std::fmt;
@@ -21,6 +25,10 @@ const MAX_LLM_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
 pub const DEFAULT_HTTP_LLM_TIMEOUT_SECS: u64 = 60;
 /// Default transient HTTP retry budget.
 pub const DEFAULT_HTTP_LLM_MAX_RETRIES: u32 = 2;
+/// Default `max_tokens` sent to Anthropic Messages API (which requires `max_tokens`).
+const DEFAULT_ANTHROPIC_MAX_TOKENS: u32 = 4096;
+/// Anthropic API version header value.
+const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 
 static RING_TLS_INIT: OnceLock<()> = OnceLock::new();
 
@@ -33,14 +41,17 @@ fn ensure_ring_tls_provider() {
     });
 }
 
-/// Configuration for [`OpenAiCompatibleBackend`].
+/// Configuration for [`OpenAiCompatibleBackend`] / [`HttpLlmBackend`].
 #[derive(Clone)]
 pub struct OpenAiCompatibleConfig {
-    /// Base URL for the OpenAI-compatible API (e.g., `https://api.openai.com/v1` or `http://127.0.0.1:11434/v1`).
+    /// Base URL for the LLM API (e.g., `https://api.openai.com/v1`, `http://127.0.0.1:11434/v1`,
+    /// `https://api.anthropic.com`, or `https://generativelanguage.googleapis.com`).
     pub base_url: String,
-    /// Model identifier sent in the `"model"` request field.
+    /// Model identifier sent to the provider.
     pub model: String,
-    /// Optional Bearer API key (omit for local unauthenticated Ollama endpoints).
+    /// Wire protocol spoken by the target endpoint (defaults to [`LlmApiProtocol::OpenAiCompatible`]).
+    pub protocol: LlmApiProtocol,
+    /// Optional API key (Bearer for OpenAI, `x-api-key` for Anthropic, `x-goog-api-key` for Gemini).
     pub api_key: Option<String>,
     /// Optional stable backend name for [`crate::ReasoningRouter`] circuit-breaker telemetry.
     pub backend_name: Option<String>,
@@ -52,7 +63,7 @@ pub struct OpenAiCompatibleConfig {
     pub base_backoff_ms: u64,
     /// Sampling temperature (defaults to `Some(0.0)` for deterministic structured plans).
     pub temperature: Option<f32>,
-    /// Optional max completion tokens cap.
+    /// Optional max completion tokens cap (defaults to `4096` for Anthropic Messages API).
     pub max_tokens: Option<u32>,
     /// Cost in micro-USD per 1,000 prompt tokens (1 USD = 1_000_000 micro-USD).
     pub input_cost_micros_per_1k: u64,
@@ -62,11 +73,15 @@ pub struct OpenAiCompatibleConfig {
     pub allow_insecure_http: bool,
 }
 
+/// Ergonomic alias for multi-protocol HTTP LLM configuration (`v6.3`).
+pub type HttpLlmConfig = OpenAiCompatibleConfig;
+
 impl fmt::Debug for OpenAiCompatibleConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OpenAiCompatibleConfig")
             .field("base_url", &self.base_url)
             .field("model", &self.model)
+            .field("protocol", &self.protocol)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("backend_name", &self.backend_name)
             .field("timeout_secs", &self.timeout_secs)
@@ -79,12 +94,13 @@ impl fmt::Debug for OpenAiCompatibleConfig {
 }
 
 impl OpenAiCompatibleConfig {
-    /// Creates a config with safe defaults (`temperature = 0.0`, `timeout_secs = 60`,
-    /// `allow_insecure_http = false`).
+    /// Creates an OpenAI-compatible config with safe defaults (`temperature = 0.0`,
+    /// `timeout_secs = 60`, `allow_insecure_http = false`).
     pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into(),
             model: model.into(),
+            protocol: LlmApiProtocol::OpenAiCompatible,
             api_key: None,
             backend_name: None,
             timeout_secs: DEFAULT_HTTP_LLM_TIMEOUT_SECS,
@@ -98,7 +114,25 @@ impl OpenAiCompatibleConfig {
         }
     }
 
-    /// Sets the Bearer API key.
+    /// Creates a config targeting the official Anthropic Messages API (`https://api.anthropic.com`).
+    pub fn anthropic(model: impl Into<String>) -> Self {
+        Self::new(LlmApiProtocol::AnthropicMessages.default_base_url(), model)
+            .with_protocol(LlmApiProtocol::AnthropicMessages)
+    }
+
+    /// Creates a config targeting the official Google Gemini API (`https://generativelanguage.googleapis.com`).
+    pub fn gemini(model: impl Into<String>) -> Self {
+        Self::new(LlmApiProtocol::GoogleGemini.default_base_url(), model)
+            .with_protocol(LlmApiProtocol::GoogleGemini)
+    }
+
+    /// Selects the wire protocol ([`LlmApiProtocol`]) for this endpoint.
+    pub fn with_protocol(mut self, protocol: LlmApiProtocol) -> Self {
+        self.protocol = protocol;
+        self
+    }
+
+    /// Sets the provider API key (trimmed; blank values treated as `None`).
     pub fn with_api_key(mut self, api_key: Option<String>) -> Self {
         self.api_key = api_key.and_then(|raw| {
             let trimmed = raw.trim().to_string();
@@ -137,6 +171,12 @@ impl OpenAiCompatibleConfig {
         self
     }
 
+    /// Sets the max completion tokens cap.
+    pub fn with_max_tokens(mut self, max_tokens: u32) -> Self {
+        self.max_tokens = Some(max_tokens.max(1));
+        self
+    }
+
     /// Allows plaintext `http://` to non-loopback hosts when explicitly required.
     pub fn with_allow_insecure_http(mut self, allow: bool) -> Self {
         self.allow_insecure_http = allow;
@@ -144,13 +184,17 @@ impl OpenAiCompatibleConfig {
     }
 }
 
-/// Real HTTP [`ReasoningBackend`] targeting OpenAI-compatible `/chat/completions` endpoints.
+/// Real multi-protocol HTTP [`ReasoningBackend`] supporting OpenAI-compatible,
+/// Anthropic Messages, and Google Gemini endpoints.
 pub struct OpenAiCompatibleBackend {
     config: OpenAiCompatibleConfig,
     endpoint_url: String,
     is_https: bool,
     label: String,
 }
+
+/// Ergonomic alias for [`OpenAiCompatibleBackend`] (`v6.3`).
+pub type HttpLlmBackend = OpenAiCompatibleBackend;
 
 impl fmt::Debug for OpenAiCompatibleBackend {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -163,19 +207,28 @@ impl fmt::Debug for OpenAiCompatibleBackend {
 }
 
 impl OpenAiCompatibleBackend {
-    /// Validates the endpoint URL and constructs an [`OpenAiCompatibleBackend`].
+    /// Validates the endpoint URL & model name and constructs an HTTP reasoning backend.
     pub fn new(config: OpenAiCompatibleConfig) -> Result<Self> {
         if config.model.trim().is_empty() {
             return Err(OmegaError::Config(
                 "OpenAiCompatibleConfig.model must not be empty".into(),
             ));
         }
-        let (endpoint_url, is_https) =
-            normalize_and_validate_endpoint(&config.base_url, config.allow_insecure_http)?;
+        let (endpoint_url, is_https) = normalize_and_validate_endpoint(
+            &config.base_url,
+            &config.model,
+            config.protocol,
+            config.allow_insecure_http,
+        )?;
+        let prefix = match config.protocol {
+            LlmApiProtocol::OpenAiCompatible => "openai-compat",
+            LlmApiProtocol::AnthropicMessages => "anthropic",
+            LlmApiProtocol::GoogleGemini => "gemini",
+        };
         let label = config
             .backend_name
             .clone()
-            .unwrap_or_else(|| format!("openai-compat:{}", config.model.trim()));
+            .unwrap_or_else(|| format!("{prefix}:{}", config.model.trim()));
         Ok(Self {
             config,
             endpoint_url,
@@ -184,20 +237,33 @@ impl OpenAiCompatibleBackend {
         })
     }
 
-    /// Returns the normalized `/chat/completions` endpoint URL.
+    /// Returns the normalized endpoint URL for the configured protocol.
     pub fn endpoint_url(&self) -> &str {
         &self.endpoint_url
     }
 
+    /// Returns the configured wire protocol.
+    pub const fn protocol(&self) -> LlmApiProtocol {
+        self.config.protocol
+    }
+
     fn is_retryable_error(err: &ureq::Error) -> bool {
         match err {
-            ureq::Error::StatusCode(code) => matches!(*code, 429 | 500 | 502 | 503 | 504),
+            ureq::Error::StatusCode(code) => matches!(*code, 429 | 500 | 502 | 503 | 504 | 529),
             ureq::Error::Timeout(_) | ureq::Error::Io(_) | ureq::Error::ConnectionFailed => true,
             _ => false,
         }
     }
 
     fn build_request_payload(&self, request: &ReasoningRequest) -> Value {
+        match self.config.protocol {
+            LlmApiProtocol::OpenAiCompatible => self.build_openai_payload(request),
+            LlmApiProtocol::AnthropicMessages => self.build_anthropic_payload(request),
+            LlmApiProtocol::GoogleGemini => self.build_gemini_payload(request),
+        }
+    }
+
+    fn build_openai_payload(&self, request: &ReasoningRequest) -> Value {
         let mut messages = vec![
             json!({
                 "role": "system",
@@ -231,6 +297,63 @@ impl OpenAiCompatibleBackend {
         payload
     }
 
+    fn build_anthropic_payload(&self, request: &ReasoningRequest) -> Value {
+        let user_text =
+            combine_user_and_repair(&request.user_prompt, request.repair_feedback.as_deref());
+        let max_tokens = self
+            .config
+            .max_tokens
+            .unwrap_or(DEFAULT_ANTHROPIC_MAX_TOKENS)
+            .max(1);
+        let mut payload = json!({
+            "model": self.config.model,
+            "max_tokens": max_tokens,
+            "system": request.system_prompt,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": user_text,
+                }
+            ],
+        });
+        if let Some(temp) = self.config.temperature {
+            if temp.is_finite() {
+                payload["temperature"] = json!(temp);
+            }
+        }
+        payload
+    }
+
+    fn build_gemini_payload(&self, request: &ReasoningRequest) -> Value {
+        let user_text =
+            combine_user_and_repair(&request.user_prompt, request.repair_feedback.as_deref());
+        let mut gen_cfg = serde_json::Map::new();
+        if let Some(temp) = self.config.temperature {
+            if temp.is_finite() {
+                gen_cfg.insert("temperature".into(), json!(temp));
+            }
+        }
+        if let Some(max_tokens) = self.config.max_tokens {
+            gen_cfg.insert("maxOutputTokens".into(), json!(max_tokens));
+        }
+
+        let mut payload = json!({
+            "systemInstruction": {
+                "parts": [{ "text": request.system_prompt }]
+            },
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [{ "text": user_text }]
+                }
+            ],
+        });
+        if !gen_cfg.is_empty() {
+            payload["generationConfig"] = Value::Object(gen_cfg);
+        }
+        payload
+    }
+
     fn compute_cost_micros(&self, prompt_tokens: u64, completion_tokens: u64) -> u64 {
         let in_cost = prompt_tokens
             .saturating_mul(self.config.input_cost_micros_per_1k)
@@ -239,6 +362,79 @@ impl OpenAiCompatibleBackend {
             .saturating_mul(self.config.output_cost_micros_per_1k)
             .div_ceil(1_000);
         in_cost.saturating_add(out_cost)
+    }
+
+    fn decode_provider_response(&self, raw: &Value) -> Result<ReasoningResponse> {
+        let (content, prompt_tokens, completion_tokens, total_tokens) = match self.config.protocol {
+            LlmApiProtocol::OpenAiCompatible => {
+                let content = extract_openai_text(raw).ok_or_else(|| {
+                    OmegaError::ExecutionBlocked(
+                        "OpenAI-compatible response missing choices[0].message.content".into(),
+                    )
+                })?;
+                let prompt = raw
+                    .pointer("/usage/prompt_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let completion = raw
+                    .pointer("/usage/completion_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let total = raw
+                    .pointer("/usage/total_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| prompt.saturating_add(completion));
+                (content, prompt, completion, total)
+            }
+            LlmApiProtocol::AnthropicMessages => {
+                let content = extract_anthropic_text(raw).ok_or_else(|| {
+                    OmegaError::ExecutionBlocked(
+                        "Anthropic Messages response missing text content blocks".into(),
+                    )
+                })?;
+                let prompt = raw
+                    .pointer("/usage/input_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let completion = raw
+                    .pointer("/usage/output_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                (
+                    content,
+                    prompt,
+                    completion,
+                    prompt.saturating_add(completion),
+                )
+            }
+            LlmApiProtocol::GoogleGemini => {
+                let content = extract_gemini_text(raw).ok_or_else(|| {
+                    OmegaError::ExecutionBlocked(
+                        "Google Gemini response missing candidates[0].content.parts text".into(),
+                    )
+                })?;
+                let prompt = raw
+                    .pointer("/usageMetadata/promptTokenCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let completion = raw
+                    .pointer("/usageMetadata/candidatesTokenCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let total = raw
+                    .pointer("/usageMetadata/totalTokenCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_else(|| prompt.saturating_add(completion));
+                (content, prompt, completion, total)
+            }
+        };
+
+        let cost_micros = self.compute_cost_micros(prompt_tokens, completion_tokens);
+        Ok(ReasoningResponse {
+            content,
+            tokens_used: total_tokens,
+            cost_micros,
+        })
     }
 }
 
@@ -251,9 +447,7 @@ impl ReasoningBackend for OpenAiCompatibleBackend {
         ensure_ring_tls_provider();
         let payload = self.build_request_payload(request);
         let body_str = serde_json::to_string(&payload).map_err(|err| {
-            OmegaError::Config(format!(
-                "failed to serialize chat completion request: {err}"
-            ))
+            OmegaError::Config(format!("failed to serialize LLM request payload: {err}"))
         })?;
 
         let agent = ureq::Agent::config_builder()
@@ -269,9 +463,25 @@ impl ReasoningBackend for OpenAiCompatibleBackend {
                 .post(&self.endpoint_url)
                 .header("Content-Type", "application/json")
                 .header("Accept", "application/json");
-            if let Some(key) = &self.config.api_key {
-                req = req.header("Authorization", &format!("Bearer {key}"));
+            match self.config.protocol {
+                LlmApiProtocol::OpenAiCompatible => {
+                    if let Some(key) = &self.config.api_key {
+                        req = req.header("Authorization", &format!("Bearer {key}"));
+                    }
+                }
+                LlmApiProtocol::AnthropicMessages => {
+                    req = req.header("anthropic-version", ANTHROPIC_API_VERSION);
+                    if let Some(key) = &self.config.api_key {
+                        req = req.header("x-api-key", key);
+                    }
+                }
+                LlmApiProtocol::GoogleGemini => {
+                    if let Some(key) = &self.config.api_key {
+                        req = req.header("x-goog-api-key", key);
+                    }
+                }
             }
+
             match req.send(body_str.as_str()) {
                 Ok(resp) => break resp,
                 Err(err) => {
@@ -288,8 +498,8 @@ impl ReasoningBackend for OpenAiCompatibleBackend {
                         continue;
                     }
                     return Err(OmegaError::ExecutionBlocked(format!(
-                        "OpenAI-compatible request to '{}' failed: {err}",
-                        self.endpoint_url
+                        "{} request to '{}' failed: {err}",
+                        self.config.protocol, self.endpoint_url
                     )));
                 }
             }
@@ -302,45 +512,32 @@ impl ReasoningBackend for OpenAiCompatibleBackend {
             .read_to_string()
             .map_err(|err| {
                 OmegaError::ExecutionBlocked(format!(
-                    "failed to read OpenAI-compatible response body: {err}"
+                    "failed to read {} response body: {err}",
+                    self.config.protocol
                 ))
             })?;
 
         let raw: Value = serde_json::from_str(&raw_text).map_err(|err| {
             OmegaError::ExecutionBlocked(format!(
-                "failed to decode OpenAI-compatible response JSON: {err}"
+                "failed to decode {} response JSON: {err}",
+                self.config.protocol
             ))
         })?;
 
-        let content = extract_completion_text(&raw).ok_or_else(|| {
-            OmegaError::ExecutionBlocked(
-                "OpenAI-compatible response missing choices[0].message.content".into(),
-            )
-        })?;
-
-        let prompt_tokens = raw
-            .pointer("/usage/prompt_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let completion_tokens = raw
-            .pointer("/usage/completion_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let total_tokens = raw
-            .pointer("/usage/total_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens));
-        let cost_micros = self.compute_cost_micros(prompt_tokens, completion_tokens);
-
-        Ok(ReasoningResponse {
-            content,
-            tokens_used: total_tokens,
-            cost_micros,
-        })
+        self.decode_provider_response(&raw)
     }
 }
 
-fn extract_completion_text(raw: &Value) -> Option<String> {
+fn combine_user_and_repair(user_prompt: &str, repair: Option<&str>) -> String {
+    match repair {
+        Some(feedback) if !feedback.trim().is_empty() => {
+            format!("{user_prompt}\n\n{feedback}")
+        }
+        _ => user_prompt.to_string(),
+    }
+}
+
+fn extract_openai_text(raw: &Value) -> Option<String> {
     let content = raw.pointer("/choices/0/message/content")?;
     if let Some(s) = content.as_str() {
         return Some(s.to_string());
@@ -359,8 +556,57 @@ fn extract_completion_text(raw: &Value) -> Option<String> {
     None
 }
 
+fn extract_anthropic_text(raw: &Value) -> Option<String> {
+    let blocks = raw.get("content")?.as_array()?;
+    let mut combined = String::new();
+    for block in blocks {
+        let is_text = block
+            .get("type")
+            .and_then(Value::as_str)
+            .map(|t| t == "text")
+            .unwrap_or(true);
+        if is_text {
+            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                combined.push_str(text);
+            }
+        }
+    }
+    (!combined.is_empty()).then_some(combined)
+}
+
+fn extract_gemini_text(raw: &Value) -> Option<String> {
+    let parts = raw.pointer("/candidates/0/content/parts")?.as_array()?;
+    let mut combined = String::new();
+    for part in parts {
+        if let Some(text) = part.get("text").and_then(Value::as_str) {
+            combined.push_str(text);
+        }
+    }
+    (!combined.is_empty()).then_some(combined)
+}
+
+fn sanitize_gemini_model_segment(model: &str) -> Result<&str> {
+    let trimmed = model.trim();
+    let clean = trimmed.strip_prefix("models/").unwrap_or(trimmed);
+    if clean.is_empty()
+        || clean.contains("..")
+        || clean.contains('/')
+        || clean.contains('\\')
+        || clean.contains('?')
+        || clean.contains('#')
+        || clean.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(OmegaError::Config(format!(
+            "unsafe Gemini model identifier '{model}' rejected fail-closed"
+        )));
+    }
+    Ok(clean)
+}
+
 fn normalize_and_validate_endpoint(
     raw_base_url: &str,
+    model: &str,
+    protocol: LlmApiProtocol,
     allow_insecure_http: bool,
 ) -> Result<(String, bool)> {
     let trimmed = raw_base_url.trim().trim_end_matches('/');
@@ -393,10 +639,35 @@ fn normalize_and_validate_endpoint(
         )));
     }
 
-    let endpoint = if trimmed.ends_with("/chat/completions") {
-        trimmed.to_string()
-    } else {
-        format!("{trimmed}/chat/completions")
+    let endpoint = match protocol {
+        LlmApiProtocol::OpenAiCompatible => {
+            if trimmed.ends_with("/chat/completions") {
+                trimmed.to_string()
+            } else {
+                format!("{trimmed}/chat/completions")
+            }
+        }
+        LlmApiProtocol::AnthropicMessages => {
+            if trimmed.ends_with("/messages") {
+                trimmed.to_string()
+            } else if trimmed.ends_with("/v1") {
+                format!("{trimmed}/messages")
+            } else {
+                format!("{trimmed}/v1/messages")
+            }
+        }
+        LlmApiProtocol::GoogleGemini => {
+            if trimmed.contains(":generateContent") {
+                trimmed.to_string()
+            } else {
+                let clean_model = sanitize_gemini_model_segment(model)?;
+                if trimmed.ends_with("/v1beta") || trimmed.ends_with("/v1") {
+                    format!("{trimmed}/models/{clean_model}:generateContent")
+                } else {
+                    format!("{trimmed}/v1beta/models/{clean_model}:generateContent")
+                }
+            }
+        }
     };
     Ok((endpoint, is_https))
 }
@@ -423,8 +694,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::thread;
 
-    fn spawn_mock_openai_server(
+    fn spawn_mock_http_server(
         responses: Vec<(u16, String)>,
+        base_suffix: &str,
     ) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         let addr = listener.local_addr().expect("local addr");
@@ -487,7 +759,7 @@ mod tests {
             }
         });
 
-        (format!("http://{addr}/v1"), recorded, handle)
+        (format!("http://{addr}{base_suffix}"), recorded, handle)
     }
 
     #[test]
@@ -534,7 +806,7 @@ mod tests {
             ),
         ];
 
-        let (base_url, recorded, server) = spawn_mock_openai_server(responses);
+        let (base_url, recorded, server) = spawn_mock_http_server(responses, "/v1");
         let cfg = OpenAiCompatibleConfig::new(base_url, "qwen2.5-coder:7b")
             .with_api_key(Some("test-token-123".into()))
             .with_retries(1, 0)
@@ -559,8 +831,6 @@ mod tests {
             .expect("retry + schema repair should succeed over HTTP");
         assert_eq!(parsed["approved"], true);
         assert_eq!(parsed["reason"], "patch verified");
-        // Call 1: ceil(200*1000/1000)=200 + ceil(50*2000/1000)=100 => 300
-        // Call 2: ceil(300*1000/1000)=300 + ceil(100*2000/1000)=200 => 500
         assert_eq!(cost_micros, 800);
 
         let ledger = router.ledger();
@@ -574,5 +844,107 @@ mod tests {
             .to_ascii_lowercase()
             .contains("authorization: bearer test-token-123"));
         assert!(requests[2].contains("Previous output violated JSON schema"));
+    }
+
+    #[test]
+    fn anthropic_messages_loopback_roundtrip_sends_headers_and_tracks_usage() {
+        let resp = json!({
+            "id": "msg_123",
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": r#"{"approved": true, "#},
+                {"type": "text", "text": r#""reason": "claude verified"}"#}
+            ],
+            "usage": {"input_tokens": 400, "output_tokens": 100}
+        })
+        .to_string();
+
+        let (base_url, recorded, server) = spawn_mock_http_server(vec![(200, resp)], "");
+        let cfg = HttpLlmConfig::new(base_url, "claude-sonnet-4-5")
+            .with_protocol(LlmApiProtocol::AnthropicMessages)
+            .with_api_key(Some("sk-ant-secret".into()))
+            .with_pricing_micros_per_1k(3_000, 15_000);
+        let backend = HttpLlmBackend::new(cfg).expect("anthropic backend");
+        assert!(backend.endpoint_url().ends_with("/v1/messages"));
+
+        let out = backend
+            .complete(&ReasoningRequest {
+                role: ReasoningRole::Verifier,
+                system_prompt: "be strict".into(),
+                user_prompt: "verify fix".into(),
+                repair_feedback: None,
+            })
+            .expect("anthropic roundtrip");
+        assert_eq!(out.tokens_used, 500);
+        // 400*3000/1000 = 1200; 100*15000/1000 = 1500 => 2700
+        assert_eq!(out.cost_micros, 2_700);
+        let parsed: Value = serde_json::from_str(&out.content).expect("valid JSON");
+        assert_eq!(parsed["approved"], true);
+        assert_eq!(parsed["reason"], "claude verified");
+
+        server.join().expect("server");
+        let reqs = recorded.lock().unwrap();
+        let lower = reqs[0].to_ascii_lowercase();
+        assert!(lower.starts_with("post /v1/messages "));
+        assert!(lower.contains("x-api-key: sk-ant-secret"));
+        assert!(lower.contains("anthropic-version: 2023-06-01"));
+        assert!(reqs[0].contains("\"system\":\"be strict\""));
+        assert!(reqs[0].contains("\"max_tokens\":4096"));
+    }
+
+    #[test]
+    fn google_gemini_loopback_roundtrip_sends_header_key_and_rejects_model_traversal() {
+        // Model path traversal must fail closed before any network call.
+        let evil = HttpLlmConfig::gemini("../v1/evil?key=leak");
+        assert!(HttpLlmBackend::new(evil).is_err());
+
+        let resp = json!({
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [{"text": r#"{"approved": true, "reason": "gemini verified"}"#}]
+                }
+            }],
+            "usageMetadata": {
+                "promptTokenCount": 500,
+                "candidatesTokenCount": 125,
+                "totalTokenCount": 625
+            }
+        })
+        .to_string();
+
+        let (base_url, recorded, server) = spawn_mock_http_server(vec![(200, resp)], "");
+        let cfg = HttpLlmConfig::new(base_url, "models/gemini-2.5-pro")
+            .with_protocol(LlmApiProtocol::GoogleGemini)
+            .with_api_key(Some("AIza-test-secret".into()))
+            .with_pricing_micros_per_1k(2_000, 8_000);
+        let backend = HttpLlmBackend::new(cfg).expect("gemini backend");
+        assert!(backend
+            .endpoint_url()
+            .ends_with("/v1beta/models/gemini-2.5-pro:generateContent"));
+        assert!(!backend.endpoint_url().contains("AIza-test-secret"));
+
+        let out = backend
+            .complete(&ReasoningRequest {
+                role: ReasoningRole::Planner,
+                system_prompt: "plan concisely".into(),
+                user_prompt: "fix bug".into(),
+                repair_feedback: Some("ensure valid json".into()),
+            })
+            .expect("gemini roundtrip");
+        assert_eq!(out.tokens_used, 625);
+        // 500*2000/1000 = 1000; 125*8000/1000 = 1000 => 2000
+        assert_eq!(out.cost_micros, 2_000);
+        let parsed: Value = serde_json::from_str(&out.content).expect("valid JSON");
+        assert_eq!(parsed["reason"], "gemini verified");
+
+        server.join().expect("server");
+        let reqs = recorded.lock().unwrap();
+        let lower = reqs[0].to_ascii_lowercase();
+        assert!(lower.starts_with("post /v1beta/models/gemini-2.5-pro:generatecontent "));
+        assert!(lower.contains("x-goog-api-key: aiza-test-secret"));
+        assert!(reqs[0].contains("\"systemInstruction\""));
+        assert!(reqs[0].contains("ensure valid json"));
     }
 }

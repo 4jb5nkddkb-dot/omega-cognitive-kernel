@@ -19,7 +19,7 @@ use crate::memory::HybridMemoryStore;
 use crate::perception::{CompositePerception, RepoPerceptionAdapter};
 use crate::plan_store::{PlanFileStore, PlanStore};
 use crate::planner::{PlanGraph, PlanNodeStatus};
-use crate::reasoning::ReasoningRouter;
+use crate::reasoning::{LlmApiProtocol, ReasoningRouter};
 use crate::repo_fix::{GitRepoHandler, RepoFixAction};
 use crate::world::{WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE};
 use omega_core::{AutonomyLevel, OmegaError, Result, V6ContractManifest};
@@ -33,16 +33,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Default per-request HTTP timeout in seconds for [`RepoFixLlmOptions`].
 pub const DEFAULT_RUNNER_LLM_TIMEOUT_SECS: u64 = 60;
 
-/// OpenAI-compatible / Ollama HTTP LLM routing options for repository fix runs.
+/// Multi-protocol HTTP LLM routing options for repository fix runs
+/// (OpenAI-compatible / Ollama, Anthropic Messages API, and Google Gemini API).
 #[derive(Clone)]
 pub struct RepoFixLlmOptions {
-    /// Base URL for the `/chat/completions` API (e.g. `http://127.0.0.1:11434/v1` or `https://api.openai.com/v1`).
+    /// Base URL for the LLM API (e.g. `http://127.0.0.1:11434/v1`, `https://api.openai.com/v1`,
+    /// `https://api.anthropic.com`, or `https://generativelanguage.googleapis.com`).
     pub base_url: String,
     /// Primary planner/fast model name.
     pub model: String,
+    /// Wire protocol spoken by the target endpoint (defaults to [`LlmApiProtocol::OpenAiCompatible`]).
+    pub protocol: LlmApiProtocol,
     /// Optional independent verifier model name (defaults to `model` when `None`).
     pub verifier_model: Option<String>,
-    /// Optional Bearer API key (omit for local unauthenticated Ollama servers).
+    /// Optional API key (omit for local unauthenticated Ollama servers).
     pub api_key: Option<String>,
     /// HTTP timeout per completion call in seconds.
     pub timeout_secs: u64,
@@ -59,6 +63,7 @@ impl std::fmt::Debug for RepoFixLlmOptions {
         f.debug_struct("RepoFixLlmOptions")
             .field("base_url", &self.base_url)
             .field("model", &self.model)
+            .field("protocol", &self.protocol)
             .field("verifier_model", &self.verifier_model)
             .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
             .field("timeout_secs", &self.timeout_secs)
@@ -70,11 +75,13 @@ impl std::fmt::Debug for RepoFixLlmOptions {
 }
 
 impl RepoFixLlmOptions {
-    /// Creates LLM options with safe defaults (`timeout_secs = 60`, `allow_insecure_http = false`).
+    /// Creates LLM options with safe defaults (`protocol = OpenAiCompatible`, `timeout_secs = 60`,
+    /// `allow_insecure_http = false`).
     pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into(),
             model: model.into(),
+            protocol: LlmApiProtocol::OpenAiCompatible,
             verifier_model: None,
             api_key: None,
             timeout_secs: DEFAULT_RUNNER_LLM_TIMEOUT_SECS,
@@ -82,6 +89,27 @@ impl RepoFixLlmOptions {
             output_cost_micros_per_1k: 0,
             allow_insecure_http: false,
         }
+    }
+
+    /// Sets the wire protocol ([`LlmApiProtocol`]).
+    pub fn with_protocol(mut self, protocol: LlmApiProtocol) -> Self {
+        self.protocol = protocol;
+        self
+    }
+}
+
+/// Resolves `--llm-provider` (`auto`, `openai`, `anthropic`, `gemini`) into a concrete [`LlmApiProtocol`].
+///
+/// When `raw` is `"auto"` (or empty), infers the protocol from `base_url` if present,
+/// defaulting to [`LlmApiProtocol::OpenAiCompatible`].
+pub fn resolve_llm_protocol(raw: &str, base_url: Option<&str>) -> Result<LlmApiProtocol> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        Ok(base_url
+            .map(LlmApiProtocol::infer_from_base_url)
+            .unwrap_or(LlmApiProtocol::OpenAiCompatible))
+    } else {
+        LlmApiProtocol::parse(trimmed)
     }
 }
 
@@ -525,6 +553,80 @@ fn collect_watched_files(graph: &PlanGraph) -> Vec<String> {
     watched_set.into_iter().collect()
 }
 
+/// Resolves CLI `--llm-provider`, `--llm-base-url`, `--llm-model`, and `--llm-api-key-env`
+/// flags into a normalized [`RepoFixLlmOptions`].
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_cli_llm_options(
+    llm_provider: &str,
+    llm_base_url: Option<&str>,
+    llm_model: Option<&str>,
+    verifier_model: Option<&str>,
+    llm_api_key_env: Option<&str>,
+    llm_timeout_secs: u64,
+    llm_input_cost_micros_per_1k: u64,
+    llm_output_cost_micros_per_1k: u64,
+    allow_insecure_http: bool,
+) -> Result<Option<RepoFixLlmOptions>> {
+    let provider_trimmed = llm_provider.trim();
+    let explicit_provider =
+        !provider_trimmed.is_empty() && !provider_trimmed.eq_ignore_ascii_case("auto");
+
+    match (llm_base_url, llm_model) {
+        (Some(base_url), Some(model)) => {
+            let protocol = resolve_llm_protocol(provider_trimmed, Some(base_url))?;
+            let env_name = llm_api_key_env
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| protocol.default_api_key_env());
+            let api_key = std::env::var(env_name)
+                .ok()
+                .filter(|v| !v.trim().is_empty());
+            Ok(Some(RepoFixLlmOptions {
+                base_url: base_url.to_string(),
+                model: model.to_string(),
+                protocol,
+                verifier_model: verifier_model.map(ToString::to_string),
+                api_key,
+                timeout_secs: llm_timeout_secs,
+                input_cost_micros_per_1k: llm_input_cost_micros_per_1k,
+                output_cost_micros_per_1k: llm_output_cost_micros_per_1k,
+                allow_insecure_http,
+            }))
+        }
+        (None, Some(model)) if explicit_provider => {
+            let protocol = resolve_llm_protocol(provider_trimmed, None)?;
+            let env_name = llm_api_key_env
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| protocol.default_api_key_env());
+            let api_key = std::env::var(env_name)
+                .ok()
+                .filter(|v| !v.trim().is_empty());
+            Ok(Some(RepoFixLlmOptions {
+                base_url: protocol.default_base_url().to_string(),
+                model: model.to_string(),
+                protocol,
+                verifier_model: verifier_model.map(ToString::to_string),
+                api_key,
+                timeout_secs: llm_timeout_secs,
+                input_cost_micros_per_1k: llm_input_cost_micros_per_1k,
+                output_cost_micros_per_1k: llm_output_cost_micros_per_1k,
+                allow_insecure_http,
+            }))
+        }
+        (Some(_), None) => Err(OmegaError::Config(
+            "--llm-model is required when --llm-base-url is provided".into(),
+        )),
+        (None, Some(_)) => Err(OmegaError::Config(
+            "--llm-base-url (or an explicit --llm-provider openai|anthropic|gemini) is required when --llm-model is provided".into(),
+        )),
+        (None, None) if explicit_provider => Err(OmegaError::Config(
+            "--llm-model is required when --llm-provider is explicitly set".into(),
+        )),
+        (None, None) => Ok(None),
+    }
+}
+
 pub(super) fn build_reasoning_router(llm: Option<&RepoFixLlmOptions>) -> Result<ReasoningRouter> {
     #[cfg_attr(not(feature = "http-llm"), allow(unused_mut))]
     let mut router = ReasoningRouter::new();
@@ -538,6 +640,7 @@ pub(super) fn build_reasoning_router(llm: Option<&RepoFixLlmOptions>) -> Result<
         use crate::reasoning::ReasoningRole;
 
         let planner_cfg = OpenAiCompatibleConfig::new(&llm.base_url, &llm.model)
+            .with_protocol(llm.protocol)
             .with_api_key(llm.api_key.clone())
             .with_timeout_secs(llm.timeout_secs)
             .with_pricing_micros_per_1k(llm.input_cost_micros_per_1k, llm.output_cost_micros_per_1k)
@@ -553,6 +656,7 @@ pub(super) fn build_reasoning_router(llm: Option<&RepoFixLlmOptions>) -> Result<
             .filter(|m| !m.trim().is_empty())
             .unwrap_or(&llm.model);
         let verifier_cfg = OpenAiCompatibleConfig::new(&llm.base_url, verifier_model)
+            .with_protocol(llm.protocol)
             .with_api_key(llm.api_key.clone())
             .with_timeout_secs(llm.timeout_secs)
             .with_pricing_micros_per_1k(llm.input_cost_micros_per_1k, llm.output_cost_micros_per_1k)

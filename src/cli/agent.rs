@@ -5,45 +5,13 @@ use anyhow::{bail, Result};
 use omega_agent::runner::{
     consolidate_memory_file, deny_repo_fix_hitl, evaluate_autonomy, inspect_repo_world_json,
     parse_autonomy_level, parse_risk_tier, render_top_view, render_v6_contract_json,
-    resume_repo_fix_hitl, run_repo_fix_goal, run_repo_fix_plan_with_options, start_collab_server,
-    validate_plan_file, GoalFixOptions, RepoFixLlmOptions, RepoFixOptions,
+    resolve_cli_llm_options, resume_repo_fix_hitl, run_repo_fix_goal,
+    run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GoalFixOptions,
+    RepoFixOptions,
 };
 use std::time::Duration;
 
 use crate::cli::args::AgentAction;
-
-#[allow(clippy::too_many_arguments)]
-fn build_llm_options(
-    llm_base_url: Option<&str>,
-    llm_model: Option<&str>,
-    verifier_model: Option<&str>,
-    llm_api_key_env: &str,
-    llm_timeout_secs: u64,
-    llm_input_cost_micros_per_1k: u64,
-    llm_output_cost_micros_per_1k: u64,
-    allow_insecure_http: bool,
-) -> Result<Option<RepoFixLlmOptions>> {
-    match (llm_base_url, llm_model) {
-        (Some(base_url), Some(model)) => {
-            let api_key = std::env::var(llm_api_key_env)
-                .ok()
-                .filter(|v| !v.trim().is_empty());
-            Ok(Some(RepoFixLlmOptions {
-                base_url: base_url.to_string(),
-                model: model.to_string(),
-                verifier_model: verifier_model.map(ToString::to_string),
-                api_key,
-                timeout_secs: llm_timeout_secs,
-                input_cost_micros_per_1k: llm_input_cost_micros_per_1k,
-                output_cost_micros_per_1k: llm_output_cost_micros_per_1k,
-                allow_insecure_http,
-            }))
-        }
-        (Some(_), None) => bail!("--llm-model is required when --llm-base-url is provided"),
-        (None, Some(_)) => bail!("--llm-base-url is required when --llm-model is provided"),
-        (None, None) => Ok(None),
-    }
-}
 
 fn normalize_test_command(raw_args: &[String]) -> Vec<String> {
     if raw_args.len() == 1 {
@@ -98,6 +66,7 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
             state,
             level,
             memory,
+            llm_provider,
             llm_base_url,
             llm_model,
             verifier_model,
@@ -109,16 +78,18 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
             skip_verifier,
         } => {
             let level = parse_autonomy_level(level).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let llm = build_llm_options(
+            let llm = resolve_cli_llm_options(
+                llm_provider,
                 llm_base_url.as_deref(),
                 llm_model.as_deref(),
                 verifier_model.as_deref(),
-                llm_api_key_env,
+                llm_api_key_env.as_deref(),
                 *llm_timeout_secs,
                 *llm_input_cost_micros_per_1k,
                 *llm_output_cost_micros_per_1k,
                 *allow_insecure_http,
-            )?;
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
             let base = RepoFixOptions {
                 level,
                 memory_path: memory.clone(),
@@ -162,6 +133,7 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
             reason,
             level,
             memory,
+            llm_provider,
             llm_base_url,
             llm_model,
             verifier_model,
@@ -175,16 +147,18 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
             let report = match (approve_node, deny_node) {
                 (Some(node_id), None) => {
                     let level = parse_autonomy_level(level).map_err(|e| anyhow::anyhow!("{e}"))?;
-                    let llm = build_llm_options(
+                    let llm = resolve_cli_llm_options(
+                        llm_provider,
                         llm_base_url.as_deref(),
                         llm_model.as_deref(),
                         verifier_model.as_deref(),
-                        llm_api_key_env,
+                        llm_api_key_env.as_deref(),
                         *llm_timeout_secs,
                         *llm_input_cost_micros_per_1k,
                         *llm_output_cost_micros_per_1k,
                         *allow_insecure_http,
-                    )?;
+                    )
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
                     let options = RepoFixOptions {
                         level,
                         memory_path: memory.clone(),

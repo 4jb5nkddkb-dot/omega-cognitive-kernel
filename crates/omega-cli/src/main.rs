@@ -5,9 +5,9 @@ use clap::{Parser, Subcommand};
 use omega_cli::{
     consolidate_memory_file, deny_repo_fix_hitl, evaluate_autonomy, inspect_repo_world_json,
     normalize_test_command, parse_autonomy_level, parse_risk_tier, render_top_view,
-    render_v6_contract_json, resume_repo_fix_hitl, run_repo_fix_goal,
+    render_v6_contract_json, resolve_cli_llm_options, resume_repo_fix_hitl, run_repo_fix_goal,
     run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GoalFixOptions,
-    RepoFixLlmOptions, RepoFixOptions,
+    RepoFixOptions,
 };
 use omega_core::AutonomyLevel;
 use std::path::PathBuf;
@@ -88,19 +88,22 @@ enum Command {
         /// Optional HybridMemoryStore JSON path (loaded before execution, saved after).
         #[arg(long)]
         memory: Option<PathBuf>,
-        /// Optional OpenAI-compatible or Ollama base URL (e.g. http://127.0.0.1:11434/v1).
+        /// LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`). Defaults to `auto`.
+        #[arg(long, default_value = "auto")]
+        llm_provider: String,
+        /// Optional LLM base URL (required for local/custom endpoints; optional when --llm-provider anthropic|gemini|openai is explicit).
         #[arg(long)]
         llm_base_url: Option<String>,
-        /// Model identifier used when --llm-base-url is set.
+        /// Model identifier used for planning/replanning (e.g., `gpt-4o`, `claude-sonnet-4-5`, `gemini-2.5-pro`, `qwen2.5-coder`).
         #[arg(long)]
         llm_model: Option<String>,
         /// Optional separate verifier model identifier (defaults to --llm-model).
         #[arg(long)]
         verifier_model: Option<String>,
-        /// Environment variable holding an optional Bearer API key for --llm-base-url.
-        #[arg(long, default_value = "OPENAI_API_KEY")]
-        llm_api_key_env: String,
-        /// Per-request HTTP timeout in seconds for --llm-base-url.
+        /// Environment variable holding an optional API key (defaults to OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY by provider).
+        #[arg(long)]
+        llm_api_key_env: Option<String>,
+        /// Per-request HTTP timeout in seconds for LLM calls.
         #[arg(long, default_value_t = 60)]
         llm_timeout_secs: u64,
         /// Estimated cost in micro-USD per 1,000 prompt tokens.
@@ -139,18 +142,21 @@ enum Command {
         /// Optional HybridMemoryStore JSON path.
         #[arg(long)]
         memory: Option<PathBuf>,
-        /// Optional OpenAI-compatible or Ollama base URL for resumed replanning.
+        /// LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`). Defaults to `auto`.
+        #[arg(long, default_value = "auto")]
+        llm_provider: String,
+        /// Optional LLM base URL for resumed replanning.
         #[arg(long)]
         llm_base_url: Option<String>,
-        /// Model identifier used when --llm-base-url is set.
+        /// Model identifier used for resumed replanning.
         #[arg(long)]
         llm_model: Option<String>,
         /// Optional separate verifier model identifier.
         #[arg(long)]
         verifier_model: Option<String>,
-        /// Environment variable holding an optional Bearer API key.
-        #[arg(long, default_value = "OPENAI_API_KEY")]
-        llm_api_key_env: String,
+        /// Environment variable holding an optional API key (defaults by provider).
+        #[arg(long)]
+        llm_api_key_env: Option<String>,
         /// Per-request HTTP timeout in seconds.
         #[arg(long, default_value_t = 60)]
         llm_timeout_secs: u64,
@@ -211,39 +217,6 @@ enum Command {
     },
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_llm_options(
-    llm_base_url: Option<String>,
-    llm_model: Option<String>,
-    verifier_model: Option<String>,
-    llm_api_key_env: &str,
-    llm_timeout_secs: u64,
-    llm_input_cost_micros_per_1k: u64,
-    llm_output_cost_micros_per_1k: u64,
-    allow_insecure_http: bool,
-) -> Result<Option<RepoFixLlmOptions>> {
-    match (llm_base_url, llm_model) {
-        (Some(base_url), Some(model)) => {
-            let api_key = std::env::var(llm_api_key_env)
-                .ok()
-                .filter(|v| !v.trim().is_empty());
-            Ok(Some(RepoFixLlmOptions {
-                base_url,
-                model,
-                verifier_model,
-                api_key,
-                timeout_secs: llm_timeout_secs,
-                input_cost_micros_per_1k: llm_input_cost_micros_per_1k,
-                output_cost_micros_per_1k: llm_output_cost_micros_per_1k,
-                allow_insecure_http,
-            }))
-        }
-        (Some(_), None) => bail!("--llm-model is required when --llm-base-url is provided"),
-        (None, Some(_)) => bail!("--llm-base-url is required when --llm-model is provided"),
-        (None, None) => Ok(None),
-    }
-}
-
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
@@ -283,6 +256,7 @@ fn main() -> Result<()> {
             state,
             level,
             memory,
+            llm_provider,
             llm_base_url,
             llm_model,
             verifier_model,
@@ -294,16 +268,18 @@ fn main() -> Result<()> {
             skip_verifier,
         } => {
             let level = parse_autonomy_level(&level)?;
-            let llm = build_llm_options(
-                llm_base_url,
-                llm_model,
-                verifier_model,
-                &llm_api_key_env,
+            let llm = resolve_cli_llm_options(
+                &llm_provider,
+                llm_base_url.as_deref(),
+                llm_model.as_deref(),
+                verifier_model.as_deref(),
+                llm_api_key_env.as_deref(),
                 llm_timeout_secs,
                 llm_input_cost_micros_per_1k,
                 llm_output_cost_micros_per_1k,
                 allow_insecure_http,
-            )?;
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
             let base = RepoFixOptions {
                 level,
                 memory_path: memory,
@@ -345,6 +321,7 @@ fn main() -> Result<()> {
             reason,
             level,
             memory,
+            llm_provider,
             llm_base_url,
             llm_model,
             verifier_model,
@@ -358,16 +335,18 @@ fn main() -> Result<()> {
             let report = match (approve_node, deny_node) {
                 (Some(node_id), None) => {
                     let level = parse_autonomy_level(&level)?;
-                    let llm = build_llm_options(
-                        llm_base_url,
-                        llm_model,
-                        verifier_model,
-                        &llm_api_key_env,
+                    let llm = resolve_cli_llm_options(
+                        &llm_provider,
+                        llm_base_url.as_deref(),
+                        llm_model.as_deref(),
+                        verifier_model.as_deref(),
+                        llm_api_key_env.as_deref(),
                         llm_timeout_secs,
                         llm_input_cost_micros_per_1k,
                         llm_output_cost_micros_per_1k,
                         allow_insecure_http,
-                    )?;
+                    )
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
                     let options = RepoFixOptions {
                         level,
                         memory_path: memory,
