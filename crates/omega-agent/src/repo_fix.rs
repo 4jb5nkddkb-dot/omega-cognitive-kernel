@@ -13,8 +13,8 @@ use crate::planner::{GoalSpec, PlanGraph, PlanNode, PlanNodeStatus};
 use omega_core::{AutonomyLevel, OmegaError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,12 +27,40 @@ static CHECKPOINT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Maximum file bytes returned by [`RepoFixAction::InspectFile`].
 pub const DEFAULT_MAX_INSPECT_BYTES: usize = 64 * 1024;
+/// Default maximum file paths returned by [`RepoFixAction::ListFiles`].
+pub const DEFAULT_MAX_LIST_ENTRIES: usize = 256;
+/// Hard ceiling for [`RepoFixAction::ListFiles`] entries per call.
+const MAX_LIST_ENTRIES_HARD_CAP: usize = 512;
+/// Default maximum line matches returned by [`RepoFixAction::SearchRepo`].
+pub const DEFAULT_MAX_SEARCH_MATCHES: usize = 40;
+/// Hard ceiling for [`RepoFixAction::SearchRepo`] matches per call.
+const MAX_SEARCH_MATCHES_HARD_CAP: usize = 100;
+/// Maximum file size scanned by [`RepoFixAction::SearchRepo`] (skips oversized/binary assets).
+const MAX_SEARCH_FILE_BYTES: u64 = 256 * 1024;
+/// Maximum line snippet length emitted per [`RepoSearchMatch`].
+const MAX_SEARCH_SNIPPET_CHARS: usize = 240;
+/// Maximum file size created by [`RepoFixAction::CreateFile`].
+pub const MAX_CREATE_FILE_BYTES: usize = 256 * 1024;
 /// Maximum wall-clock timeout for a single test/git subprocess in [`GitRepoHandler`].
 const MAX_REPO_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 /// Maximum bytes buffered per stdout/stderr stream from a subprocess.
 const MAX_SUBPROCESS_STREAM_BYTES: u64 = 64 * 1024;
 /// Maximum in-memory rollback checkpoints retained per [`GitRepoHandler`] (FIFO eviction).
 const MAX_REPO_CHECKPOINTS: usize = 64;
+
+/// Directory names skipped during safe repository listing and text search.
+const IGNORED_REPO_WALK_DIRS: &[&str] = &[
+    ".git",
+    ".omega-runtime",
+    ".omega-panel",
+    "target",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+];
 
 /// Explicit allowlist of bare test/build/git executables permitted by [`GitRepoHandler`].
 const ALLOWED_REPO_BINARIES: &[&str] = &[
@@ -57,6 +85,17 @@ const ALLOWED_SUBPROCESS_ENV_VARS: &[&str] = &[
 const ALLOWED_READONLY_GIT_SUBCOMMANDS: &[&str] =
     &["status", "diff", "log", "rev-parse", "show", "branch"];
 
+/// Single bounded text match returned by [`GitRepoHandler::search_repo`] and [`RepoFixAction::SearchRepo`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoSearchMatch {
+    /// Repository-relative POSIX path containing the match.
+    pub relative_path: String,
+    /// 1-indexed line number in the file.
+    pub line_number: usize,
+    /// Bounded matching line snippet.
+    pub line: String,
+}
+
 /// Typed repository bug-fixing action serialized as JSON in [`PlanNode::intent`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
@@ -66,6 +105,29 @@ pub enum RepoFixAction {
         /// Direct argv vector (`program`, `arg1`, ...); never passed through a shell.
         test_command: Vec<String>,
     },
+    /// List repository source files safely inside `repo_root` (skips `.git`, build artifacts, and symlinks).
+    ListFiles {
+        /// Optional repository-relative subdirectory to list (defaults to repository root).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relative_dir: Option<String>,
+        /// Maximum entries to return (clamped to hard ceiling).
+        #[serde(default = "default_max_list_entries")]
+        max_entries: usize,
+    },
+    /// Search UTF-8 repository files for a literal substring without invoking a shell or regex engine.
+    SearchRepo {
+        /// Literal query string to search for (must be non-empty).
+        query: String,
+        /// Optional repository-relative subdirectory scope (defaults to repository root).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relative_dir: Option<String>,
+        /// Maximum line matches to return (clamped to hard ceiling).
+        #[serde(default = "default_max_search_matches")]
+        max_matches: usize,
+        /// When `true`, matches case-sensitively; defaults to case-insensitive matching.
+        #[serde(default)]
+        case_sensitive: bool,
+    },
     /// Read a bounded slice of a repository source file inside `repo_root`.
     InspectFile {
         /// Repository-relative path (no `..`, no `.git/`).
@@ -73,6 +135,13 @@ pub enum RepoFixAction {
         /// Maximum bytes to read.
         #[serde(default = "default_max_inspect_bytes")]
         max_bytes: usize,
+    },
+    /// Create a brand-new UTF-8 file inside `repo_root` (reversible via checkpoint deletion).
+    CreateFile {
+        /// Repository-relative path for the new file (must not already exist; no `..` or `.git/`).
+        relative_path: String,
+        /// Initial file contents (bounded by [`MAX_CREATE_FILE_BYTES`]).
+        content: String,
     },
     /// Apply a reversible exact search-and-replace patch to a file inside `repo_root`.
     ApplySearchReplace {
@@ -106,6 +175,14 @@ fn default_max_inspect_bytes() -> usize {
     DEFAULT_MAX_INSPECT_BYTES
 }
 
+fn default_max_list_entries() -> usize {
+    DEFAULT_MAX_LIST_ENTRIES
+}
+
+fn default_max_search_matches() -> usize {
+    DEFAULT_MAX_SEARCH_MATCHES
+}
+
 impl RepoFixAction {
     /// Serializes this action into a [`PlanNode::intent`] JSON string.
     pub fn to_intent_json(&self) -> Result<String> {
@@ -125,11 +202,13 @@ impl RepoFixAction {
     /// Default risk tier for this action.
     pub const fn risk_tier(&self) -> ActionRiskTier {
         match self {
-            Self::InspectFile { .. } => ActionRiskTier::Read,
-            Self::ReproduceBug { .. } | Self::RunTests { .. } => ActionRiskTier::ClickSafe,
-            Self::ApplySearchReplace { .. } | Self::GitCommitLocal { .. } => {
-                ActionRiskTier::ReversibleWrite
+            Self::ListFiles { .. } | Self::SearchRepo { .. } | Self::InspectFile { .. } => {
+                ActionRiskTier::Read
             }
+            Self::ReproduceBug { .. } | Self::RunTests { .. } => ActionRiskTier::ClickSafe,
+            Self::CreateFile { .. }
+            | Self::ApplySearchReplace { .. }
+            | Self::GitCommitLocal { .. } => ActionRiskTier::ReversibleWrite,
             Self::GitPush { .. } => ActionRiskTier::Destructive,
         }
     }
@@ -139,6 +218,7 @@ impl RepoFixAction {
 struct RepoCheckpoint {
     target_file: Option<PathBuf>,
     original_bytes: Option<Vec<u8>>,
+    created_dirs: Vec<PathBuf>,
     head_commit: Option<String>,
 }
 
@@ -260,6 +340,194 @@ impl GitRepoHandler {
             )));
         }
         Ok(())
+    }
+
+    /// Resolves a brand-new repository-relative file path for [`RepoFixAction::CreateFile`].
+    ///
+    /// Fails closed on empty/absolute paths, `..`, `.git/`, already-existing targets (including
+    /// dangling symlinks), or any symlink along an existing ancestor directory.
+    pub fn resolve_safe_new_path(&self, relative_path: &str) -> Result<PathBuf> {
+        let rel = Path::new(relative_path);
+        if relative_path.trim().is_empty() || rel.is_absolute() {
+            return Err(OmegaError::ExecutionBlocked(format!(
+                "path '{relative_path}' must be non-empty and relative to repo_root"
+            )));
+        }
+        let mut normal_segments = Vec::new();
+        for comp in rel.components() {
+            match comp {
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(OmegaError::ExecutionBlocked(format!(
+                        "path traversal rejected for '{relative_path}'"
+                    )));
+                }
+                Component::Normal(seg) if seg == ".git" => {
+                    return Err(OmegaError::ExecutionBlocked(format!(
+                        "direct .git mutation/access rejected for '{relative_path}'"
+                    )));
+                }
+                Component::Normal(seg) => normal_segments.push(seg.to_os_string()),
+                Component::CurDir => {}
+            }
+        }
+        if normal_segments.is_empty() {
+            return Err(OmegaError::ExecutionBlocked(format!(
+                "path '{relative_path}' resolves to repository root instead of a file"
+            )));
+        }
+
+        // Walk existing prefixes from repo_root downward, rejecting any symlink or pre-existing target.
+        let mut cursor = self.repo_root.clone();
+        let mut deepest_existing = self.repo_root.clone();
+        let mut remaining_start = 0usize;
+        for (idx, seg) in normal_segments.iter().enumerate() {
+            cursor.push(seg);
+            match fs::symlink_metadata(&cursor) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(OmegaError::ExecutionBlocked(format!(
+                            "symlink ancestor/target rejected for '{relative_path}'"
+                        )));
+                    }
+                    if idx + 1 == normal_segments.len() {
+                        return Err(OmegaError::ExecutionBlocked(format!(
+                            "target file '{relative_path}' already exists"
+                        )));
+                    }
+                    if !meta.is_dir() {
+                        return Err(OmegaError::ExecutionBlocked(format!(
+                            "non-directory ancestor encountered for '{relative_path}'"
+                        )));
+                    }
+                    deepest_existing = cursor.clone();
+                    remaining_start = idx + 1;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+                Err(err) => {
+                    return Err(OmegaError::ExecutionBlocked(format!(
+                        "cannot inspect ancestor for '{relative_path}': {err}"
+                    )));
+                }
+            }
+        }
+
+        let canonical_ancestor = fs::canonicalize(&deepest_existing).map_err(|err| {
+            OmegaError::ExecutionBlocked(format!(
+                "cannot canonicalize ancestor for '{relative_path}': {err}"
+            ))
+        })?;
+        self.verify_canonical_inside_repo(&canonical_ancestor, relative_path)?;
+
+        let mut target = canonical_ancestor;
+        for seg in &normal_segments[remaining_start..] {
+            target.push(seg);
+        }
+        self.verify_canonical_inside_repo(&target, relative_path)?;
+        Ok(target)
+    }
+
+    /// Safely lists repository-relative POSIX file paths under `repo_root` (or `relative_dir`),
+    /// skipping hidden dot-entries, build artifact directories, and symlinks.
+    pub fn list_files(
+        &self,
+        relative_dir: Option<&str>,
+        max_entries: usize,
+    ) -> Result<Vec<String>> {
+        let cap = max_entries.clamp(1, MAX_LIST_ENTRIES_HARD_CAP);
+        let (start_dir, rel_prefix) = match relative_dir {
+            Some(dir) if !dir.trim().is_empty() && dir.trim() != "." => {
+                let canonical = self.resolve_safe_path(dir)?;
+                if !canonical.is_dir() {
+                    return Err(OmegaError::ExecutionBlocked(format!(
+                        "list_files target '{dir}' is not a directory"
+                    )));
+                }
+                let rel = canonical
+                    .strip_prefix(&self.repo_root)
+                    .map(Path::to_path_buf)
+                    .map_err(|_| {
+                        OmegaError::ExecutionBlocked(format!("path escape detected for '{dir}'"))
+                    })?;
+                (canonical, rel)
+            }
+            _ => (self.repo_root.clone(), PathBuf::new()),
+        };
+
+        let mut files = Vec::new();
+        walk_safe_repo_files(&start_dir, &rel_prefix, cap, &mut files);
+        files.sort();
+        files.truncate(cap);
+        Ok(files)
+    }
+
+    /// Performs a bounded, zero-shell literal text search across repository UTF-8 files.
+    pub fn search_repo(
+        &self,
+        query: &str,
+        relative_dir: Option<&str>,
+        max_matches: usize,
+        case_sensitive: bool,
+    ) -> Result<Vec<RepoSearchMatch>> {
+        if query.trim().is_empty() {
+            return Err(OmegaError::Config(
+                "search_repo query must not be empty".into(),
+            ));
+        }
+        let match_cap = max_matches.clamp(1, MAX_SEARCH_MATCHES_HARD_CAP);
+        let needle_lower = if case_sensitive {
+            String::new()
+        } else {
+            query.to_lowercase()
+        };
+
+        let files = self.list_files(relative_dir, MAX_LIST_ENTRIES_HARD_CAP)?;
+        let mut matches = Vec::new();
+
+        for rel in files {
+            if matches.len() >= match_cap {
+                break;
+            }
+            let Ok(path) = self.resolve_safe_path(&rel) else {
+                continue;
+            };
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink()
+                || !meta.is_file()
+                || meta.len() > MAX_SEARCH_FILE_BYTES
+            {
+                continue;
+            }
+            let Ok(bytes) = fs::read(&path) else {
+                continue;
+            };
+            if bytes.contains(&0) {
+                continue;
+            }
+            let Ok(text) = String::from_utf8(bytes) else {
+                continue;
+            };
+            for (idx, line) in text.lines().enumerate() {
+                let hit = if case_sensitive {
+                    line.contains(query)
+                } else {
+                    line.to_lowercase().contains(&needle_lower)
+                };
+                if hit {
+                    let snippet = truncate_chars(line.trim(), MAX_SEARCH_SNIPPET_CHARS);
+                    matches.push(RepoSearchMatch {
+                        relative_path: rel.clone(),
+                        line_number: idx + 1,
+                        line: snippet,
+                    });
+                    if matches.len() >= match_cap {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(matches)
     }
 
     fn spawn_bounded_command(&self, program: &str, args: &[String]) -> Result<(bool, String)> {
@@ -456,9 +724,18 @@ impl NodeActionHandler for GitRepoHandler {
     fn scope_for_node(&self, node: &PlanNode) -> String {
         match RepoFixAction::from_intent_json(&node.intent) {
             Ok(RepoFixAction::InspectFile { relative_path, .. })
+            | Ok(RepoFixAction::CreateFile { relative_path, .. })
             | Ok(RepoFixAction::ApplySearchReplace { relative_path, .. }) => {
                 format!("repo/{relative_path}")
             }
+            Ok(RepoFixAction::ListFiles {
+                relative_dir: Some(dir),
+                ..
+            })
+            | Ok(RepoFixAction::SearchRepo {
+                relative_dir: Some(dir),
+                ..
+            }) if !dir.trim().is_empty() && dir.trim() != "." => format!("repo/{dir}"),
             Ok(RepoFixAction::GitPush { remote, branch }) => {
                 format!("git-push:{remote}/{branch}")
             }
@@ -483,17 +760,38 @@ impl NodeActionHandler for GitRepoHandler {
                 RepoCheckpoint {
                     target_file: Some(path),
                     original_bytes,
+                    created_dirs: Vec::new(),
+                    head_commit: self.current_head_commit(),
+                }
+            }
+            RepoFixAction::CreateFile { relative_path, .. } => {
+                let path = self.resolve_safe_new_path(&relative_path)?;
+                let mut created_dirs = Vec::new();
+                let mut cur = path.parent();
+                while let Some(dir) = cur {
+                    if dir == self.repo_root || !dir.starts_with(&self.repo_root) || dir.exists() {
+                        break;
+                    }
+                    created_dirs.push(dir.to_path_buf());
+                    cur = dir.parent();
+                }
+                RepoCheckpoint {
+                    target_file: Some(path),
+                    original_bytes: None,
+                    created_dirs,
                     head_commit: self.current_head_commit(),
                 }
             }
             RepoFixAction::GitCommitLocal { .. } => RepoCheckpoint {
                 target_file: None,
                 original_bytes: None,
+                created_dirs: Vec::new(),
                 head_commit: self.current_head_commit(),
             },
             _ => RepoCheckpoint {
                 target_file: None,
                 original_bytes: None,
+                created_dirs: Vec::new(),
                 head_commit: self.current_head_commit(),
             },
         };
@@ -524,6 +822,42 @@ impl NodeActionHandler for GitRepoHandler {
                     )))
                 }
             }
+            RepoFixAction::ListFiles {
+                relative_dir,
+                max_entries,
+            } => {
+                let files = self.list_files(relative_dir.as_deref(), max_entries)?;
+                Ok(NodeExecutionResult::verified(format!(
+                    "listed {} files:\n{}",
+                    files.len(),
+                    files.join("\n")
+                )))
+            }
+            RepoFixAction::SearchRepo {
+                query,
+                relative_dir,
+                max_matches,
+                case_sensitive,
+            } => {
+                if query.trim().is_empty() {
+                    return Ok(NodeExecutionResult::failed(
+                        "empty search query",
+                        "SearchRepo query must not be empty",
+                    ));
+                }
+                let matches =
+                    self.search_repo(&query, relative_dir.as_deref(), max_matches, case_sensitive)?;
+                let formatted = matches
+                    .iter()
+                    .map(|m| format!("{}:{}: {}", m.relative_path, m.line_number, m.line))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(NodeExecutionResult::verified(format!(
+                    "found {} matches for '{}':\n{formatted}",
+                    matches.len(),
+                    query
+                )))
+            }
             RepoFixAction::InspectFile {
                 relative_path,
                 max_bytes,
@@ -545,6 +879,52 @@ impl NodeActionHandler for GitRepoHandler {
                 Ok(NodeExecutionResult::verified(format!(
                     "read {} bytes from {relative_path}:\n{preview}",
                     buf.len()
+                )))
+            }
+            RepoFixAction::CreateFile {
+                relative_path,
+                content,
+            } => {
+                if content.len() > MAX_CREATE_FILE_BYTES {
+                    return Ok(NodeExecutionResult::failed(
+                        "file content exceeds size cap",
+                        format!(
+                            "CreateFile content for '{relative_path}' is {} bytes (max {MAX_CREATE_FILE_BYTES})",
+                            content.len()
+                        ),
+                    ));
+                }
+                let path = self.resolve_safe_new_path(&relative_path)?;
+                if let Some(parent) = path.parent() {
+                    if !parent.exists() {
+                        fs::create_dir_all(parent).map_err(|err| {
+                            OmegaError::Persist(format!(
+                                "failed to create parent directories for '{relative_path}': {err}"
+                            ))
+                        })?;
+                    }
+                    let canonical_parent = fs::canonicalize(parent).map_err(|err| {
+                        OmegaError::ExecutionBlocked(format!(
+                            "cannot canonicalize parent for '{relative_path}': {err}"
+                        ))
+                    })?;
+                    self.verify_canonical_inside_repo(&canonical_parent, &relative_path)?;
+                }
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                    .map_err(|err| {
+                        OmegaError::ExecutionBlocked(format!(
+                            "failed to create new file '{relative_path}': {err}"
+                        ))
+                    })?;
+                file.write_all(content.as_bytes()).map_err(|err| {
+                    OmegaError::Persist(format!("failed to write '{relative_path}': {err}"))
+                })?;
+                Ok(NodeExecutionResult::verified(format!(
+                    "created '{relative_path}' ({} bytes)",
+                    content.len()
                 )))
             }
             RepoFixAction::ApplySearchReplace {
@@ -672,6 +1052,16 @@ impl NodeActionHandler for GitRepoHandler {
                 })?,
                 None => {
                     let _ = fs::remove_file(&target_file);
+                    for dir in cp.created_dirs {
+                        if dir.starts_with(&self.repo_root)
+                            && dir != self.repo_root
+                            && fs::symlink_metadata(&dir)
+                                .map(|m| !m.file_type().is_symlink() && m.is_dir())
+                                .unwrap_or(false)
+                        {
+                            let _ = fs::remove_dir(&dir);
+                        }
+                    }
                 }
             }
         } else if let Some(head) = cp.head_commit {
@@ -681,6 +1071,58 @@ impl NodeActionHandler for GitRepoHandler {
         }
         Ok(())
     }
+}
+
+fn walk_safe_repo_files(dir: &Path, rel_prefix: &Path, cap: usize, out: &mut Vec<String>) {
+    if out.len() >= cap {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .collect();
+    paths.sort();
+
+    for path in paths {
+        if out.len() >= cap {
+            break;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || IGNORED_REPO_WALK_DIRS.contains(&name) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let child_rel = if rel_prefix.as_os_str().is_empty() {
+            PathBuf::from(name)
+        } else {
+            rel_prefix.join(name)
+        };
+        if meta.is_dir() {
+            walk_safe_repo_files(&path, &child_rel, cap, out);
+        } else if meta.is_file() {
+            if let Some(rel_str) = child_rel.to_str() {
+                out.push(rel_str.replace('\\', "/"));
+            }
+        }
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars).collect();
+    out.push_str("...");
+    out
 }
 
 /// Builds a standard `v6.0` North Star code-repo bug-fix [`PlanGraph`] with default
