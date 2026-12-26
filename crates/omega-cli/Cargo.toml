@@ -1,6 +1,6 @@
 [package]
 name = "omega-cognitive-cli"
-version = "6.2.0"
+version = "6.3.0"
 edition = "2021"
 rust-version = "1.89"
 description = "v6.0 Bounded Autonomous Agent CLI (contract inspection, autonomy gate checks, PlanGraph validation)"
@@ -22,6 +22,6 @@ doc = false
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive"] }
-omega-agent = { package = "omega-cognitive-agent", version = "6.2.0", path = "../omega-agent", features = ["http-llm"] }
-omega-core = { package = "omega-cognitive-core", version = "6.2.0", path = "../omega-core", features = ["std"] }
+omega-agent = { package = "omega-cognitive-agent", version = "6.3.0", path = "../omega-agent", features = ["http-llm"] }
+omega-core = { package = "omega-cognitive-core", version = "6.3.0", path = "../omega-core", features = ["std"] }
 serde_json = "1"
