@@ -6,6 +6,9 @@
 
 #![windows_subsystem = "windows"]
 
+#[path = "omega_dashboard/agent_panel.rs"]
+mod agent_panel;
+
 use eframe::egui::{self, Color32, RichText};
 use omega_cognitive_kernel::api::{Kernel, TrajectoryReplaySummary};
 use omega_cognitive_kernel::audit::{AuditEvent, AuditLog, AuditRecord};
@@ -66,6 +69,7 @@ fn setup_cjk_fonts(ctx: &egui::Context) {
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
     Dashboard,
+    AgentV6,
     Run,
     Audit,
     Replay,
@@ -137,6 +141,8 @@ struct DashboardApp {
     audit_follow: bool,
     audit_live: Vec<String>,
     fixed_point_events: Vec<FixedPointEvent>,
+    /// v6 Bounded Autonomous Agent PlanGraph & HITL panel state.
+    agent_panel: agent_panel::AgentPanelState,
 }
 
 impl DashboardApp {
@@ -179,6 +185,7 @@ impl DashboardApp {
             audit_follow: false,
             audit_live: Vec::new(),
             fixed_point_events: Vec::new(),
+            agent_panel: agent_panel::AgentPanelState::default(),
         }
     }
 
@@ -395,6 +402,7 @@ impl eframe::App for DashboardApp {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.tab, Tab::Dashboard, "Dashboard");
+                ui.selectable_value(&mut self.tab, Tab::AgentV6, "Agent v6");
                 ui.selectable_value(&mut self.tab, Tab::Run, "Run");
                 ui.selectable_value(&mut self.tab, Tab::Audit, "Audit");
                 ui.selectable_value(&mut self.tab, Tab::Replay, "Replay");
@@ -416,6 +424,13 @@ impl eframe::App for DashboardApp {
                     ui.set_min_height(content_size.y);
                     match self.tab {
                         Tab::Dashboard => self.ui_dashboard(ui),
+                        Tab::AgentV6 => {
+                            let (status, err) = self.agent_panel.ui(ui);
+                            if let Some(msg) = status {
+                                self.status_msg = msg;
+                            }
+                            self.error = err;
+                        }
                         Tab::Run => self.ui_run(ui),
                         Tab::Audit => self.ui_audit(ui),
                         Tab::Replay => self.ui_replay(ui),
@@ -883,9 +898,12 @@ impl DashboardApp {
             .small(),
         );
         ui.label(
-            RichText::new("Omega Dashboard v0.5.4  ·  MIT")
-                .weak()
-                .small(),
+            RichText::new(format!(
+                "Omega Dashboard v{}  ·  MIT OR Apache-2.0",
+                env!("CARGO_PKG_VERSION")
+            ))
+            .weak()
+            .small(),
         );
     }
 }
