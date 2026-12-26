@@ -1,15 +1,15 @@
 # crates.io — Omega Cognitive Kernel
 
-**Published workspace crates (`v6.1.0`):**
+**Published workspace crates (`v6.2.0`):**
 
 | Crate (`crates.io`) | Library / Binary | Role |
 |---|---|---|
 | [`omega-cognitive-core`](https://crates.io/crates/omega-cognitive-core) | lib `omega_core` | Portable `no_std + alloc` / WASM safety, contracts (`V6ContractManifest`, `AutonomyLevel`), crypto (`TokenBook`), and anti-drift core |
 | [`omega-cognitive-agent`](https://crates.io/crates/omega-cognitive-agent) | lib `omega_agent` | `std` Bounded Autonomous Agent engine (`PlanGraph`, `AutonomyPolicy`/`AutonomyLease`, `ReasoningRouter`, `WorldState`, `HybridMemoryStore`, `ToolRegistry`/`SkillSynthesizer`, `CollabHub`) |
-| [`omega-cognitive-cli`](https://crates.io/crates/omega-cognitive-cli) | lib `omega_cli`, bin `omega-agent` | Standalone `v6.0` agent CLI (`contract`, `autonomy-check`, `plan-validate`, `fix-repo`, `world-inspect`, `memory-consolidate`, `top`, `collab-serve`) |
+| [`omega-cognitive-cli`](https://crates.io/crates/omega-cognitive-cli) | lib `omega_cli`, bin `omega-agent` | Standalone `v6.0` agent CLI (`contract`, `autonomy-check`, `plan-validate`, `fix-repo`, `resume`, `world-inspect`, `memory-consolidate`, `top`, `collab-serve`) |
 | [`omega-cognitive-kernel`](https://crates.io/crates/omega-cognitive-kernel) | lib `omega_cognitive_kernel`, bin `omega-kernel`, optional `omega-dashboard` | Root compatibility facade crate re-exporting the full Rust API and shipping the `omega-kernel` gatekeeper/runtime CLI |
 
-The source tree currently targets **6.1.0**. Use `cargo add omega-cognitive-kernel` (or the individual workspace crate you need) for the latest published release. For an unreleased local checkout, use a path dependency or a verified full Git commit as described in [INTEGRATING.md](./INTEGRATING.md).
+The source tree currently targets **6.2.0**. Use `cargo add omega-cognitive-kernel` (or the individual workspace crate you need) for the latest published release. For an unreleased local checkout, use a path dependency or a verified full Git commit as described in [INTEGRATING.md](./INTEGRATING.md).
 
 Published release installation remains available through the README only when the corresponding tag or registry version actually exists.
 

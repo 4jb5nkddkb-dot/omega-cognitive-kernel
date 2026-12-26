@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [6.2.0] - 2026-12-26
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v6.2.0.md).
+
+### Zero-Boilerplate CLI & HITL Resume (`#551`)
+- **Zero-Boilerplate `--goal` + `--test-cmd` Repo Fixer:** Added automated repository scanning, LLM-backed `PlanGraph` synthesis, rollback checkpoints, bounded local replanning, and optional `git_push` HITL gating directly via `omega-agent fix-repo --repo <PATH> --goal "..." --test-cmd "..."` (and `omega-kernel agent fix-repo`) without requiring a hand-authored JSON plan file.
+- **First-Class `resume` HITL Subcommand:** Added `omega-agent resume` / `omega-kernel agent resume` (`--approve` or `--deny`, with single-use token handoff, KillSwitch checks, and optional `--llm-*` / `--memory` continuation) to resume paused plans cleanly from the CLI.
+- **Deduplicated Shared Runner (`crates/omega-agent/src/runner.rs`):** Consolidated agent CLI execution logic into `omega_agent::runner` so `omega-agent` and `omega-kernel agent` share a single well-tested implementation.
+
+### Python SDK `AgentRuntimeV6` Repo-Fix & Callback Reasoning (`#552`)
+- **Full Repo-Fix & HITL Parity in Python:** Added `build_repo_bugfix_plan`, `run_repo_fix_plan` (supporting GIL-safe Python `planner_fn` / `verifier_fn` callbacks via `PyCallbackReasoningBackend`), `resume_hitl`, `deny_hitl`, and `render_top_view` to `AgentRuntimeV6`, with PEP 561 `.pyi` stubs, `PYTHON_README.md` documentation, and unit tests (`bindings/python/tests/test_agent_runtime_v6.py`), while keeping `bindings/python` free of `ureq` to preserve compact wheels and Rust 1.89 MSRV.
+
+### Runtime Reliability & Final Hotspot Modularization (`#553`)
+- **Daemon Lock Hardening (`src/runtime/mod.rs`):** Added explicit `Drop` unlocking (`fs2::FileExt::unlock`) on `StateFileLockGuard` and bounded `WouldBlock` transient retry (`3 × 10ms`) in `try_acquire_daemon_lock`, eliminating intermittent Linux `flock` + concurrent `fork()` `os error 11` races.
+- **Hotspot Modularization:** Split the last two >1,100-line production Rust files (`src/dual_brain.rs` → `src/dual_brain/{mod,types,macros,tests}.rs` and `crates/omega-agent/src/executor.rs` → `crates/omega-agent/src/executor/{mod,replan,types}.rs`) with 100% API, `no_std`, and `rustdoc` compatibility.
+
 ## [6.1.0] - 2026-12-25
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v6.1.0.md).
