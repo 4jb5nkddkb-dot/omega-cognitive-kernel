@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [6.3.0] - 2026-12-26
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v6.3.0.md).
+
+### Medium/Large Repo Exploration & Transactional `CreateFile` (`#555`)
+- **Expanded `RepoFixAction` & `GitRepoHandler` Primitives:** Added `ListFiles` (`Read`), zero-shell/ReDoS-free literal `SearchRepo` (`Read`, returning `RepoSearchMatch`), and `CreateFile` (`ReversibleWrite`, enforced via ancestor symlink checks + `OpenOptions::create_new(true)` + 256 KiB cap) with transactional rollback deleting both created files and newly created empty parent directories.
+- **Two-Stage `--goal` Repo Exploration & Multi-File Planning:** Runs allowlisted `--test-cmd` first to capture failure traces, keeps small repos (`<= 12` files) on a zero-extra-turn relevance-ranked fast path, and upgrades medium/large repos (`> 12` files) to Stage 1 LLM file/search selection (`list_files` + `search_repo`) followed by Stage 2 multi-file `patches` + optional `creates` synthesis.
+- **Modularized Runner:** Split `crates/omega-agent/src/runner.rs` (1,309L) into `crates/omega-agent/src/runner/{mod,goal,tests}.rs`.
+
+### Desktop GUI `Agent v6` PlanGraph & HITL Operator Panel (`#556`)
+- **`omega-dashboard` `Agent v6` Tab (`src/bin/omega_dashboard/agent_panel.rs`):** Added live `PlanGraph` DAG visualization, `WorldState` revision & SHA-256 fingerprint inspection, 2-second auto-refresh, collapsible ASCII `top` snapshot, and one-click fail-closed **Approve & Resume** (`resume_repo_fix_hitl`) / **Deny** (`deny_repo_fix_hitl`) HITL controls — with zero new dependencies, headless GUI HITL tests, and a dynamic `CARGO_PKG_VERSION` footer.
+
+### Native Multi-Provider HTTP Reasoning (`#557`)
+- **Anthropic Messages & Google Gemini API Adapters (`crates/omega-agent/src/http_llm.rs`):** Added `LlmApiProtocol` (`OpenAiCompatible`, `AnthropicMessages`, `GoogleGemini`) and `HttpLlmConfig` / `HttpLlmBackend` aliases with native `/v1/messages` (`x-api-key` + `anthropic-version: 2023-06-01`) and `/v1beta/models/{model}:generateContent` (`x-goog-api-key` header, never in URL query strings, with model-segment path traversal rejection) support, accurate provider token/micro-USD cost accounting, and shared fail-closed HTTPS/redirect/retry invariants.
+- **Unified `--llm-provider` CLI & Deduplicated Option Resolution:** Added `--llm-provider <auto|openai|anthropic|gemini>` to `fix-repo` and `resume` across both `omega-agent` and `omega-kernel agent` backed by shared `resolve_cli_llm_options`, automatically selecting official endpoints and standard API key env vars (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`).
+
 ## [6.2.0] - 2026-12-26
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v6.2.0.md).

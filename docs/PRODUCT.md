@@ -10,7 +10,7 @@
 - Systems that must **audit** why the policy changed and **undo** bad patches
 - Integrators who already have sensors / files / HTTP status and want a small closed loop
 
-## What ships in this source tree (`v6.2.0`)
+## What ships in this source tree (`v6.3.0`)
 
 | Capability | Surface |
 |------------|---------|
@@ -25,13 +25,13 @@
 **Distribution:**
 - **crates.io (Rust):** [`omega-cognitive-kernel`](https://crates.io/crates/omega-cognitive-kernel), [`omega-cognitive-core`](https://crates.io/crates/omega-cognitive-core), [`omega-cognitive-agent`](https://crates.io/crates/omega-cognitive-agent), [`omega-cognitive-cli`](https://crates.io/crates/omega-cognitive-cli)
 - **PyPI (Python):** [`omega-cognitive-kernel`](https://pypi.org/project/omega-cognitive-kernel/)
-- **GitHub Releases:** prebuilt binaries (`linux-x86_64`, `linux-aarch64`, `macos-arm64`) with SHA-256 checksums. This source tree is `6.2.0`.
+- **GitHub Releases:** prebuilt binaries (`linux-x86_64`, `linux-aarch64`, `macos-arm64`) with SHA-256 checksums. This source tree is `6.3.0`.
 
 ## Current productizable assets
 
 | Asset | Repo / Status | Notes |
 |-------|---------------|-------|
-| Rust workspace + CLIs + Dashboard + Python SDK | `omega-cognitive-kernel` (public, crates.io + PyPI + GitHub Releases, `v6.2.0`) | Primary open-core surface (`omega-agent`, `omega-kernel`, optional `omega-dashboard`). |
+| Rust workspace + CLIs + Dashboard + Python SDK | `omega-cognitive-kernel` (public, crates.io + PyPI + GitHub Releases, `v6.3.0`) | Primary open-core surface (`omega-agent`, `omega-kernel`, optional `omega-dashboard`). |
 | Python reference implementation | `omega-core-grok` (private) | Historical reference prototypes. |
 | Supporting crates | `file-seal`, `tat-tvam-asi` | Niche utilities; not core monetization path. |
 
