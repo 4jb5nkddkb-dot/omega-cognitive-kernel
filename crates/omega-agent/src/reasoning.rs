@@ -38,6 +38,84 @@ impl fmt::Display for ReasoningRole {
     }
 }
 
+/// Wire protocol spoken by an HTTP LLM reasoning endpoint (`v6.3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LlmApiProtocol {
+    /// OpenAI Chat Completions (`/v1/chat/completions` — OpenAI, Ollama, vLLM, DeepSeek, OpenRouter).
+    #[default]
+    OpenAiCompatible,
+    /// Anthropic Messages API (`/v1/messages` using `x-api-key` and `anthropic-version`).
+    AnthropicMessages,
+    /// Google Gemini GenerateContent API (`/v1beta/models/{model}:generateContent` using `x-goog-api-key`).
+    GoogleGemini,
+}
+
+impl LlmApiProtocol {
+    /// Canonical `snake_case` identifier.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "openai_compatible",
+            Self::AnthropicMessages => "anthropic_messages",
+            Self::GoogleGemini => "google_gemini",
+        }
+    }
+
+    /// Official HTTPS base URL for this provider protocol.
+    pub const fn default_base_url(self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "https://api.openai.com/v1",
+            Self::AnthropicMessages => "https://api.anthropic.com",
+            Self::GoogleGemini => "https://generativelanguage.googleapis.com",
+        }
+    }
+
+    /// Standard API key environment variable name for this provider protocol.
+    pub const fn default_api_key_env(self) -> &'static str {
+        match self {
+            Self::OpenAiCompatible => "OPENAI_API_KEY",
+            Self::AnthropicMessages => "ANTHROPIC_API_KEY",
+            Self::GoogleGemini => "GEMINI_API_KEY",
+        }
+    }
+
+    /// Parses a provider protocol alias (`openai`, `ollama`, `anthropic`, `claude`, `gemini`, `google`).
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "openai" | "openai_compatible" | "openai-compatible" | "ollama" => {
+                Ok(Self::OpenAiCompatible)
+            }
+            "anthropic" | "anthropic_messages" | "anthropic-messages" | "claude" => {
+                Ok(Self::AnthropicMessages)
+            }
+            "gemini" | "google" | "google_gemini" | "google-gemini" => Ok(Self::GoogleGemini),
+            other => Err(OmegaError::Config(format!(
+                "unsupported LLM provider protocol '{other}' (expected auto|openai|anthropic|gemini)"
+            ))),
+        }
+    }
+
+    /// Infers the wire protocol from a configured base URL when `--llm-provider auto` is used.
+    pub fn infer_from_base_url(base_url: &str) -> Self {
+        let lower = base_url.trim().to_ascii_lowercase();
+        if lower.contains("anthropic.com") || lower.ends_with("/messages") {
+            Self::AnthropicMessages
+        } else if lower.contains("generativelanguage.googleapis.com")
+            || lower.contains(":generatecontent")
+        {
+            Self::GoogleGemini
+        } else {
+            Self::OpenAiCompatible
+        }
+    }
+}
+
+impl fmt::Display for LlmApiProtocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Request sent to a [`ReasoningBackend`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReasoningRequest {

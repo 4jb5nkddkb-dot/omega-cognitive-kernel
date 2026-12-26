@@ -73,8 +73,8 @@ pub use executor::{
 };
 #[cfg(feature = "http-llm")]
 pub use http_llm::{
-    OpenAiCompatibleBackend, OpenAiCompatibleConfig, DEFAULT_HTTP_LLM_MAX_RETRIES,
-    DEFAULT_HTTP_LLM_TIMEOUT_SECS,
+    HttpLlmBackend, HttpLlmConfig, OpenAiCompatibleBackend, OpenAiCompatibleConfig,
+    DEFAULT_HTTP_LLM_MAX_RETRIES, DEFAULT_HTTP_LLM_TIMEOUT_SECS,
 };
 pub use memory::{
     ConsolidationSummary, Embedder, HashedNgramEmbedder, HybridMemoryHit, HybridMemoryStore,
@@ -94,8 +94,8 @@ pub use perception::{
 pub use plan_store::{InMemoryPlanStore, PlanFileStore, PlanStore};
 pub use planner::{GoalSpec, PlanGraph, PlanNode, PlanNodeStatus, PlanPatch};
 pub use reasoning::{
-    ReasoningBackend, ReasoningLedger, ReasoningRequest, ReasoningResponse, ReasoningRole,
-    ReasoningRouter, SchemaFieldType, StructuredSchema, VerificationVerdict,
+    LlmApiProtocol, ReasoningBackend, ReasoningLedger, ReasoningRequest, ReasoningResponse,
+    ReasoningRole, ReasoningRouter, SchemaFieldType, StructuredSchema, VerificationVerdict,
 };
 pub use repo_fix::{
     build_repo_bugfix_plan, GitRepoHandler, RepoFixAction, RepoSearchMatch,
@@ -105,9 +105,9 @@ pub use repo_fix::{
 pub use runner::{
     consolidate_memory_file, deny_repo_fix_hitl, evaluate_autonomy, inspect_repo_world_json,
     parse_autonomy_level, parse_risk_tier, render_plan_dag_ascii, render_top_view,
-    render_v6_contract_json, resume_repo_fix_hitl, run_repo_fix_goal,
-    run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GoalFixOptions,
-    RepoFixLlmOptions, RepoFixOptions, DEFAULT_RUNNER_LLM_TIMEOUT_SECS,
+    render_v6_contract_json, resolve_cli_llm_options, resolve_llm_protocol, resume_repo_fix_hitl,
+    run_repo_fix_goal, run_repo_fix_plan_with_options, start_collab_server, validate_plan_file,
+    GoalFixOptions, RepoFixLlmOptions, RepoFixOptions, DEFAULT_RUNNER_LLM_TIMEOUT_SECS,
 };
 pub use world::{
     classify_world_drift, DriftCause, FactChange, Modality, PredicateVerdict, StateDelta,

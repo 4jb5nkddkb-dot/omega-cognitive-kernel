@@ -53,6 +53,56 @@ fn parse_helpers_reject_unknown_values_fail_closed() {
         ActionRiskTier::Destructive
     );
     assert!(parse_risk_tier("root").is_err());
+
+    // Auto-inference from provider URLs + explicit provider default base URLs.
+    let ant = resolve_cli_llm_options(
+        "anthropic",
+        None,
+        Some("claude-sonnet-4-5"),
+        None,
+        None,
+        60,
+        0,
+        0,
+        false,
+    )
+    .expect("explicit anthropic defaults")
+    .expect("some opts");
+    assert_eq!(ant.protocol, LlmApiProtocol::AnthropicMessages);
+    assert_eq!(ant.base_url, "https://api.anthropic.com");
+
+    let gem = resolve_cli_llm_options(
+        "auto",
+        Some("https://generativelanguage.googleapis.com"),
+        Some("gemini-2.5-pro"),
+        None,
+        None,
+        60,
+        0,
+        0,
+        false,
+    )
+    .expect("auto-inferred gemini")
+    .expect("some opts");
+    assert_eq!(gem.protocol, LlmApiProtocol::GoogleGemini);
+
+    // Missing model or unknown provider must fail closed.
+    assert!(resolve_cli_llm_options("anthropic", None, None, None, None, 60, 0, 0, false).is_err());
+    assert!(resolve_cli_llm_options(
+        "unknown_proto",
+        None,
+        Some("m"),
+        None,
+        None,
+        60,
+        0,
+        0,
+        false
+    )
+    .is_err());
+    assert!(
+        resolve_cli_llm_options("auto", None, Some("gpt-4o"), None, None, 60, 0, 0, false).is_err()
+    );
 }
 
 #[test]

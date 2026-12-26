@@ -999,19 +999,22 @@ pub(crate) enum AgentAction {
         /// Optional HybridMemoryStore JSON path (loaded before execution, saved after).
         #[arg(long)]
         memory: Option<PathBuf>,
-        /// Optional OpenAI-compatible or Ollama base URL for planning/replanning.
+        /// LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`). Defaults to `auto` (inferred from --llm-base-url).
+        #[arg(long, default_value = "auto")]
+        llm_provider: String,
+        /// Optional LLM base URL (required for local/custom endpoints; optional when --llm-provider anthropic|gemini|openai is explicit).
         #[arg(long)]
         llm_base_url: Option<String>,
-        /// Model identifier used when --llm-base-url is set.
+        /// Model identifier used for planning/replanning (e.g., `gpt-4o`, `claude-sonnet-4-5`, `gemini-2.5-pro`, `qwen2.5-coder`).
         #[arg(long)]
         llm_model: Option<String>,
         /// Optional separate verifier model identifier (defaults to --llm-model).
         #[arg(long)]
         verifier_model: Option<String>,
-        /// Environment variable holding an optional Bearer API key for --llm-base-url.
-        #[arg(long, default_value = "OPENAI_API_KEY")]
-        llm_api_key_env: String,
-        /// Per-request HTTP timeout in seconds for --llm-base-url.
+        /// Environment variable holding an optional API key (defaults to OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY by provider).
+        #[arg(long)]
+        llm_api_key_env: Option<String>,
+        /// Per-request HTTP timeout in seconds for LLM calls.
         #[arg(long, default_value_t = 60)]
         llm_timeout_secs: u64,
         /// Estimated cost in micro-USD per 1,000 prompt tokens.
@@ -1050,18 +1053,21 @@ pub(crate) enum AgentAction {
         /// Optional HybridMemoryStore JSON path.
         #[arg(long)]
         memory: Option<PathBuf>,
-        /// Optional OpenAI-compatible or Ollama base URL for resumed replanning.
+        /// LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`). Defaults to `auto`.
+        #[arg(long, default_value = "auto")]
+        llm_provider: String,
+        /// Optional LLM base URL for resumed replanning.
         #[arg(long)]
         llm_base_url: Option<String>,
-        /// Model identifier used when --llm-base-url is set.
+        /// Model identifier used for resumed replanning.
         #[arg(long)]
         llm_model: Option<String>,
         /// Optional separate verifier model identifier.
         #[arg(long)]
         verifier_model: Option<String>,
-        /// Environment variable holding an optional Bearer API key.
-        #[arg(long, default_value = "OPENAI_API_KEY")]
-        llm_api_key_env: String,
+        /// Environment variable holding an optional API key (defaults by provider).
+        #[arg(long)]
+        llm_api_key_env: Option<String>,
         /// Per-request HTTP timeout in seconds.
         #[arg(long, default_value_t = 60)]
         llm_timeout_secs: u64,

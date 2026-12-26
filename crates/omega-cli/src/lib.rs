@@ -12,7 +12,11 @@ use omega_agent::{ActionRiskTier, AutonomyDecision, CollabServerHandle, PlanGrap
 use omega_core::AutonomyLevel;
 use std::path::Path;
 
-pub use omega_agent::runner::{GoalFixOptions, RepoFixLlmOptions, RepoFixOptions};
+pub use omega_agent::reasoning::LlmApiProtocol;
+pub use omega_agent::runner::{
+    resolve_cli_llm_options, resolve_llm_protocol, GoalFixOptions, RepoFixLlmOptions,
+    RepoFixOptions,
+};
 
 /// Parses a `snake_case` [`AutonomyLevel`] string from CLI flags.
 pub fn parse_autonomy_level(raw: &str) -> Result<AutonomyLevel> {
