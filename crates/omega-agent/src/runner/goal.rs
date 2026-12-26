@@ -1,0 +1,619 @@
+//! Native `--goal` repository bug-fixing planner with two-stage exploration for medium/large repos.
+//!
+//! - **Small repositories** (`<= MAX_AUTO_SCAN_FILES` files): single-pass relevance-ranked context
+//!   synthesis (100% backwards-compatible and minimal token cost).
+//! - **Medium/large repositories** (`> MAX_AUTO_SCAN_FILES` files): Stage 1 sends the compact
+//!   [`GitRepoHandler::list_files`] tree + initial test failure output to the Planner so it selects
+//!   exact `inspect_files` and `search_queries` (executed safely via [`GitRepoHandler::search_repo`]);
+//!   Stage 2 synthesizes validated multi-file `ApplySearchReplace` patches and/or `CreateFile` actions.
+
+use super::{build_reasoning_router, current_epoch_secs, execute_plan_graph, GoalFixOptions};
+use crate::autonomy::ActionRiskTier;
+use crate::executor::PlanRunReport;
+use crate::memory::HybridMemoryStore;
+use crate::planner::{GoalSpec, PlanGraph, PlanNode, PlanNodeStatus};
+use crate::reasoning::{
+    ReasoningRequest, ReasoningRole, ReasoningRouter, SchemaFieldType, StructuredSchema,
+};
+use crate::repo_fix::{
+    GitRepoHandler, RepoFixAction, RepoSearchMatch, DEFAULT_MAX_INSPECT_BYTES,
+    DEFAULT_MAX_LIST_ENTRIES, MAX_CREATE_FILE_BYTES,
+};
+use omega_core::{AutonomyLevel, OmegaError, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+use std::sync::Arc;
+
+/// Maximum number of repository source files loaded into the synthesis prompt.
+pub(super) const MAX_AUTO_SCAN_FILES: usize = 12;
+/// Maximum total source bytes injected into the synthesis planning prompt.
+const MAX_AUTO_SCAN_TOTAL_BYTES: usize = 32 * 1024;
+/// Maximum bytes read from a single auto-scanned source file.
+const MAX_AUTO_SCAN_SINGLE_FILE_BYTES: usize = 8 * 1024;
+/// Maximum search queries executed during Stage 1 exploration.
+const MAX_EXPLORATION_QUERIES: usize = 4;
+/// Maximum matches collected per Stage 1 exploration query.
+const MAX_EXPLORATION_MATCHES_PER_QUERY: usize = 15;
+
+#[derive(Debug, Deserialize, Serialize)]
+struct ProposedPatch {
+    relative_path: String,
+    search: String,
+    replace: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+struct ProposedCreate {
+    relative_path: String,
+    content: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ExplorationSelection {
+    #[serde(default)]
+    inspect_files: Vec<String>,
+    #[serde(default)]
+    search_queries: Vec<String>,
+}
+
+struct GoalContext {
+    files: Vec<(String, String)>,
+    search_hits: Vec<RepoSearchMatch>,
+}
+
+/// Zero-boilerplate natural-language repository bug-fixing flow:
+/// 1. Opens and validates the target Git repository via [`GitRepoHandler`].
+/// 2. Reproduces the failure using the allowlisted `test_command`.
+/// 3. Collects targeted source files: explicit `target_files`, single-pass scan for small repos,
+///    or two-stage LLM exploration (`ListFiles` + `SearchRepo` + targeted `InspectFile`) for
+///    medium/large repos (`> 12` files).
+/// 4. Loads matching [`crate::NegativeConstraint`] lessons from `memory_path` (if configured).
+/// 5. Calls [`ReasoningRouter`] (`Planner`) to synthesize validated repo-scoped `patches` and/or
+///    new file `creates`.
+/// 6. Builds a [`PlanGraph`] and runs it end-to-end through [`crate::PlanExecutor`] (checkpoint
+///    rollback, bounded local replanning, independent verification, HITL gating, and memory persistence).
+pub fn run_repo_fix_goal(
+    repo_root: &Path,
+    state_path: &Path,
+    goal_opts: &GoalFixOptions,
+) -> Result<PlanRunReport> {
+    if goal_opts.objective.trim().is_empty() {
+        return Err(OmegaError::Config(
+            "goal objective must not be empty".into(),
+        ));
+    }
+    if goal_opts.test_command.is_empty() {
+        return Err(OmegaError::Config(
+            "goal mode requires a non-empty --test-cmd argv".into(),
+        ));
+    }
+    let Some(llm_opts) = goal_opts.base.llm.as_ref() else {
+        return Err(OmegaError::Config(
+            "goal mode requires --llm-base-url and --llm-model".into(),
+        ));
+    };
+
+    let handler = GitRepoHandler::new(repo_root)?;
+    let (pre_passed, repro_output) = handler.run_allowed_command(&goal_opts.test_command)?;
+    let router = Arc::new(build_reasoning_router(Some(llm_opts))?);
+
+    let GoalContext {
+        files: scanned_files,
+        search_hits,
+    } = collect_goal_context(
+        &handler,
+        &router,
+        &goal_opts.objective,
+        &repro_output,
+        &goal_opts.target_files,
+    )?;
+    if scanned_files.is_empty() {
+        return Err(OmegaError::Config(format!(
+            "no readable source files found in repository '{}'",
+            handler.repo_root().display()
+        )));
+    }
+
+    let memory_constraints = if let Some(mem_path) = &goal_opts.base.memory_path {
+        if mem_path.exists() {
+            let store = HybridMemoryStore::load_from(mem_path)?;
+            let query = format!("{} {repro_output}", goal_opts.objective);
+            store
+                .matching_constraints(&query, 5)
+                .into_iter()
+                .map(|c| format!("[{}] {}", c.scope, c.avoid_instruction))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    let schema =
+        StructuredSchema::object("goal_patch_plan").require("patches", SchemaFieldType::Array);
+
+    let files_block = scanned_files
+        .iter()
+        .map(|(rel, content)| format!("--- FILE: {rel} ---\n{content}"))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let search_block = if search_hits.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nRepository search hits:\n{}\n",
+            search_hits
+                .iter()
+                .map(|m| format!("- {}:{}: {}", m.relative_path, m.line_number, m.line))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    };
+    let constraints_block = if memory_constraints.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nKnown NegativeConstraints to avoid:\n{}\n",
+            memory_constraints
+                .iter()
+                .map(|c| format!("- {c}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    };
+    let repro_status = if pre_passed {
+        "Note: test command currently exits 0 before edits."
+    } else {
+        "Bug reproduced (test command exited non-zero)."
+    };
+
+    let request = ReasoningRequest {
+        role: ReasoningRole::Planner,
+        system_prompt: concat!(
+            "You are a bounded code bug-fixing planner. ",
+            "Return ONLY a valid JSON object of the form ",
+            "{\"summary\":\"...\",\"patches\":[{\"relative_path\":\"...\",\"search\":\"exact unique snippet\",\"replace\":\"replacement\"}],\"creates\":[{\"relative_path\":\"...\",\"content\":\"...\"}]}. ",
+            "`creates` is optional and may be omitted or empty when only patching existing files. ",
+            "Every relative_path MUST stay inside the repository (no '..' or '.git'), ",
+            "every search snippet MUST match exactly once in the target file, ",
+            "and every created file MUST NOT already exist."
+        )
+        .into(),
+        user_prompt: format!(
+            "Objective: {}\nTest command: {}\n{repro_status}\nTest output:\n{repro_output}\n{constraints_block}{search_block}\nRepository source files:\n{files_block}\n",
+            goal_opts.objective,
+            goal_opts.test_command.join(" "),
+        ),
+        repair_feedback: None,
+    };
+
+    let (parsed, _plan_cost) = router.complete_structured(&request, &schema)?;
+    let patches_val = parsed.get("patches").cloned().unwrap_or_default();
+    let patches: Vec<ProposedPatch> = serde_json::from_value(patches_val).map_err(|err| {
+        OmegaError::SandboxRejection(format!("goal planner patches JSON invalid: {err}"))
+    })?;
+    let creates: Vec<ProposedCreate> = match parsed.get("creates") {
+        Some(val) if !val.is_null() => serde_json::from_value(val.clone()).map_err(|err| {
+            OmegaError::SandboxRejection(format!("goal planner creates JSON invalid: {err}"))
+        })?,
+        _ => Vec::new(),
+    };
+    if patches.is_empty() && creates.is_empty() {
+        return Err(OmegaError::SandboxRejection(
+            "goal planner returned neither patches nor creates".into(),
+        ));
+    }
+
+    // Fail-closed pre-flight validation of every proposed patch and created file before building PlanGraph.
+    let mut target_files_set = BTreeSet::new();
+    for patch in &patches {
+        let _ = handler.resolve_safe_path(&patch.relative_path)?;
+        if patch.search.is_empty() {
+            return Err(OmegaError::SandboxRejection(format!(
+                "goal planner proposed an empty search snippet for '{}'",
+                patch.relative_path
+            )));
+        }
+        target_files_set.insert(patch.relative_path.clone());
+    }
+    let mut created_paths_set = BTreeSet::new();
+    for create in &creates {
+        let _ = handler.resolve_safe_new_path(&create.relative_path)?;
+        if create.content.len() > MAX_CREATE_FILE_BYTES {
+            return Err(OmegaError::SandboxRejection(format!(
+                "goal planner proposed oversized new file '{}' ({} bytes > {MAX_CREATE_FILE_BYTES})",
+                create.relative_path,
+                create.content.len()
+            )));
+        }
+        if !created_paths_set.insert(create.relative_path.clone()) {
+            return Err(OmegaError::SandboxRejection(format!(
+                "goal planner proposed duplicate CreateFile target '{}'",
+                create.relative_path
+            )));
+        }
+    }
+    let inspect_files: Vec<String> = target_files_set.into_iter().collect();
+
+    let goal_id = format!("goal-{}", current_epoch_secs());
+    let graph = build_goal_plan_graph(
+        goal_id,
+        &goal_opts.objective,
+        goal_opts.base.level,
+        &inspect_files,
+        &creates,
+        &patches,
+        &goal_opts.test_command,
+        goal_opts.max_replans,
+        goal_opts.include_destructive_push,
+    )?;
+
+    execute_plan_graph(repo_root, graph, state_path, &goal_opts.base, router)
+}
+
+fn collect_goal_context(
+    handler: &GitRepoHandler,
+    router: &ReasoningRouter,
+    objective: &str,
+    repro_output: &str,
+    explicit_files: &[String],
+) -> Result<GoalContext> {
+    if !explicit_files.is_empty() {
+        let files = load_bounded_files(handler, explicit_files, true)?;
+        return Ok(GoalContext {
+            files,
+            search_hits: Vec::new(),
+        });
+    }
+
+    let all_files = handler.list_files(None, DEFAULT_MAX_LIST_ENTRIES)?;
+    if all_files.is_empty() {
+        return Ok(GoalContext {
+            files: Vec::new(),
+            search_hits: Vec::new(),
+        });
+    }
+
+    // Small-repo fast path: load all files directly (relevance-ranked) in 0 extra LLM turns.
+    if all_files.len() <= MAX_AUTO_SCAN_FILES {
+        let ranked = rank_files_by_relevance(&all_files, objective, repro_output);
+        let files = load_bounded_files(handler, &ranked, false)?;
+        return Ok(GoalContext {
+            files,
+            search_hits: Vec::new(),
+        });
+    }
+
+    // Medium/large-repo Stage 1 exploration: ask Planner to choose files + search queries.
+    let file_tree_preview = all_files.join("\n");
+    let explore_schema = StructuredSchema::object("goal_exploration_plan")
+        .require("inspect_files", SchemaFieldType::Array);
+    let explore_request = ReasoningRequest {
+        role: ReasoningRole::Planner,
+        system_prompt: concat!(
+            "You are Stage 1 of a bounded code bug-fixing planner. ",
+            "Given the repository file list, objective, and failing test output, select the most ",
+            "relevant files to inspect and optional literal search queries to run. ",
+            "Return ONLY a valid JSON object of the form ",
+            "{\"inspect_files\":[\"path/a.py\"],\"search_queries\":[\"symbol_name\"]}. ",
+            "Pick at most 8 files from the listed repository paths and at most 4 short search queries."
+        )
+        .into(),
+        user_prompt: format!(
+            "Objective: {objective}\nTest output:\n{repro_output}\n\nRepository files ({} total):\n{file_tree_preview}\n",
+            all_files.len()
+        ),
+        repair_feedback: None,
+    };
+
+    let selection: ExplorationSelection =
+        match router.complete_structured(&explore_request, &explore_schema) {
+            Ok((val, _cost)) => serde_json::from_value(val).unwrap_or_default(),
+            Err(_) => ExplorationSelection::default(),
+        };
+
+    let mut search_hits = Vec::new();
+    let mut candidate_paths = Vec::new();
+    let mut seen = BTreeSet::new();
+
+    for rel in selection
+        .inspect_files
+        .into_iter()
+        .take(MAX_AUTO_SCAN_FILES)
+    {
+        if handler.resolve_safe_path(&rel).is_ok() && seen.insert(rel.clone()) {
+            candidate_paths.push(rel);
+        }
+    }
+
+    for query in selection
+        .search_queries
+        .into_iter()
+        .filter(|q| !q.trim().is_empty())
+        .take(MAX_EXPLORATION_QUERIES)
+    {
+        if let Ok(hits) =
+            handler.search_repo(&query, None, MAX_EXPLORATION_MATCHES_PER_QUERY, false)
+        {
+            for hit in hits {
+                if seen.insert(hit.relative_path.clone()) {
+                    candidate_paths.push(hit.relative_path.clone());
+                }
+                search_hits.push(hit);
+            }
+        }
+    }
+
+    // Backfill remaining slots with deterministic relevance ranking (traceback paths + keywords).
+    for rel in rank_files_by_relevance(&all_files, objective, repro_output) {
+        if candidate_paths.len() >= MAX_AUTO_SCAN_FILES {
+            break;
+        }
+        if seen.insert(rel.clone()) {
+            candidate_paths.push(rel);
+        }
+    }
+
+    candidate_paths.truncate(MAX_AUTO_SCAN_FILES);
+    let files = load_bounded_files(handler, &candidate_paths, false)?;
+    Ok(GoalContext { files, search_hits })
+}
+
+fn rank_files_by_relevance(
+    all_files: &[String],
+    objective: &str,
+    repro_output: &str,
+) -> Vec<String> {
+    let combined = format!("{objective}\n{repro_output}").to_lowercase();
+    let tokens: Vec<&str> = combined
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .filter(|t| t.len() >= 3)
+        .collect();
+
+    let mut scored: Vec<(usize, &String)> = all_files
+        .iter()
+        .map(|rel| {
+            let rel_lower = rel.to_lowercase();
+            let mut score = 0usize;
+            if combined.contains(&rel_lower) {
+                score += 100;
+            }
+            if let Some(file_name) = Path::new(rel).file_name().and_then(|n| n.to_str()) {
+                let name_lower = file_name.to_lowercase();
+                if name_lower.len() >= 3 && combined.contains(&name_lower) {
+                    score += 50;
+                }
+            }
+            for tok in &tokens {
+                if rel_lower.contains(tok) {
+                    score += 5;
+                }
+            }
+            (score, rel)
+        })
+        .collect();
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    scored.into_iter().map(|(_, rel)| rel.clone()).collect()
+}
+
+fn load_bounded_files(
+    handler: &GitRepoHandler,
+    paths: &[String],
+    strict: bool,
+) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    let mut total_bytes = 0usize;
+    for rel in paths {
+        let safe = match handler.resolve_safe_path(rel) {
+            Ok(p) => p,
+            Err(err) if strict => return Err(err),
+            Err(_) => continue,
+        };
+        let content = match read_bounded_utf8(&safe, MAX_AUTO_SCAN_SINGLE_FILE_BYTES) {
+            Ok(c) => c,
+            Err(err) if strict => return Err(err),
+            Err(_) => continue,
+        };
+        if total_bytes.saturating_add(content.len()) > MAX_AUTO_SCAN_TOTAL_BYTES && !out.is_empty()
+        {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(content.len());
+        out.push((rel.clone(), content));
+        if out.len() >= MAX_AUTO_SCAN_FILES || total_bytes >= MAX_AUTO_SCAN_TOTAL_BYTES {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+fn read_bounded_utf8(path: &Path, max_bytes: usize) -> Result<String> {
+    let file = fs::File::open(path).map_err(|err| {
+        OmegaError::Persist(format!("failed to open '{}': {err}", path.display()))
+    })?;
+    let mut buf = Vec::new();
+    file.take(max_bytes as u64)
+        .read_to_end(&mut buf)
+        .map_err(|err| {
+            OmegaError::Persist(format!("failed to read '{}': {err}", path.display()))
+        })?;
+    String::from_utf8(buf).map_err(|err| {
+        OmegaError::Config(format!(
+            "file '{}' is not valid UTF-8: {err}",
+            path.display()
+        ))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_goal_plan_graph(
+    goal_id: String,
+    objective: &str,
+    autonomy_level: AutonomyLevel,
+    inspect_files: &[String],
+    creates: &[ProposedCreate],
+    patches: &[ProposedPatch],
+    test_command: &[String],
+    max_replans: u32,
+    include_destructive_push: bool,
+) -> Result<PlanGraph> {
+    let goal = GoalSpec {
+        goal_id,
+        objective: objective.to_string(),
+        success_criteria: vec![format!("{} exits 0", test_command.join(" "))],
+        max_steps: 32,
+        max_replans,
+        autonomy_level,
+    };
+
+    let mut nodes = Vec::new();
+    nodes.push(PlanNode {
+        node_id: "repro".into(),
+        depends_on: vec![],
+        intent: RepoFixAction::ReproduceBug {
+            test_command: test_command.to_vec(),
+        }
+        .to_intent_json()?,
+        expected_postcondition: "bug reproduction observed".into(),
+        risk_tier: ActionRiskTier::ClickSafe,
+        rollback_checkpoint_id: None,
+        expected_state_predicate: None,
+        allowed_mutated_keys: vec!["tests.*".into()],
+        status: PlanNodeStatus::Pending,
+        attempts: 0,
+    });
+
+    let mut inspect_ids = Vec::new();
+    for (idx, rel) in inspect_files.iter().enumerate() {
+        let nid = if inspect_files.len() == 1 {
+            "inspect".to_string()
+        } else {
+            format!("inspect_{}", idx + 1)
+        };
+        inspect_ids.push(nid.clone());
+        nodes.push(PlanNode {
+            node_id: nid,
+            depends_on: vec!["repro".into()],
+            intent: RepoFixAction::InspectFile {
+                relative_path: rel.clone(),
+                max_bytes: DEFAULT_MAX_INSPECT_BYTES,
+            }
+            .to_intent_json()?,
+            expected_postcondition: format!("read {rel} within repo scope"),
+            risk_tier: ActionRiskTier::Read,
+            rollback_checkpoint_id: None,
+            expected_state_predicate: None,
+            allowed_mutated_keys: Vec::new(),
+            status: PlanNodeStatus::Pending,
+            attempts: 0,
+        });
+    }
+
+    let mut prev_deps = if inspect_ids.is_empty() {
+        vec!["repro".into()]
+    } else {
+        inspect_ids
+    };
+
+    for (idx, create) in creates.iter().enumerate() {
+        let nid = if creates.len() == 1 {
+            "create".to_string()
+        } else {
+            format!("create_{}", idx + 1)
+        };
+        nodes.push(PlanNode {
+            node_id: nid.clone(),
+            depends_on: prev_deps,
+            intent: RepoFixAction::CreateFile {
+                relative_path: create.relative_path.clone(),
+                content: create.content.clone(),
+            }
+            .to_intent_json()?,
+            expected_postcondition: format!(
+                "reversible new file created at {}",
+                create.relative_path
+            ),
+            risk_tier: ActionRiskTier::ReversibleWrite,
+            rollback_checkpoint_id: None,
+            expected_state_predicate: None,
+            allowed_mutated_keys: vec![
+                format!("file.sha256:{}", create.relative_path),
+                "repo.dirty_files".into(),
+            ],
+            status: PlanNodeStatus::Pending,
+            attempts: 0,
+        });
+        prev_deps = vec![nid];
+    }
+
+    for (idx, patch) in patches.iter().enumerate() {
+        let nid = if patches.len() == 1 {
+            "patch".to_string()
+        } else {
+            format!("patch_{}", idx + 1)
+        };
+        nodes.push(PlanNode {
+            node_id: nid.clone(),
+            depends_on: prev_deps,
+            intent: RepoFixAction::ApplySearchReplace {
+                relative_path: patch.relative_path.clone(),
+                search: patch.search.clone(),
+                replace: patch.replace.clone(),
+            }
+            .to_intent_json()?,
+            expected_postcondition: format!("reversible patch applied to {}", patch.relative_path),
+            risk_tier: ActionRiskTier::ReversibleWrite,
+            rollback_checkpoint_id: None,
+            expected_state_predicate: None,
+            allowed_mutated_keys: vec![
+                format!("file.sha256:{}", patch.relative_path),
+                "repo.dirty_files".into(),
+            ],
+            status: PlanNodeStatus::Pending,
+            attempts: 0,
+        });
+        prev_deps = vec![nid];
+    }
+
+    nodes.push(PlanNode {
+        node_id: "verify_tests".into(),
+        depends_on: prev_deps,
+        intent: RepoFixAction::RunTests {
+            test_command: test_command.to_vec(),
+        }
+        .to_intent_json()?,
+        expected_postcondition: "all repository tests pass".into(),
+        risk_tier: ActionRiskTier::ClickSafe,
+        rollback_checkpoint_id: None,
+        expected_state_predicate: None,
+        allowed_mutated_keys: vec!["tests.*".into()],
+        status: PlanNodeStatus::Pending,
+        attempts: 0,
+    });
+
+    if include_destructive_push {
+        nodes.push(PlanNode {
+            node_id: "git_push".into(),
+            depends_on: vec!["verify_tests".into()],
+            intent: RepoFixAction::GitPush {
+                remote: "origin".into(),
+                branch: "HEAD".into(),
+            }
+            .to_intent_json()?,
+            expected_postcondition: "remote branch updated after HITL approval".into(),
+            risk_tier: ActionRiskTier::Destructive,
+            rollback_checkpoint_id: None,
+            expected_state_predicate: None,
+            allowed_mutated_keys: vec!["repo.*".into()],
+            status: PlanNodeStatus::Pending,
+            attempts: 0,
+        });
+    }
+
+    PlanGraph::new(goal, nodes)
+}

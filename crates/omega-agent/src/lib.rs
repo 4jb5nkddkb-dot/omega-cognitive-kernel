@@ -97,7 +97,11 @@ pub use reasoning::{
     ReasoningBackend, ReasoningLedger, ReasoningRequest, ReasoningResponse, ReasoningRole,
     ReasoningRouter, SchemaFieldType, StructuredSchema, VerificationVerdict,
 };
-pub use repo_fix::{build_repo_bugfix_plan, GitRepoHandler, RepoFixAction};
+pub use repo_fix::{
+    build_repo_bugfix_plan, GitRepoHandler, RepoFixAction, RepoSearchMatch,
+    DEFAULT_MAX_INSPECT_BYTES, DEFAULT_MAX_LIST_ENTRIES, DEFAULT_MAX_SEARCH_MATCHES,
+    MAX_CREATE_FILE_BYTES,
+};
 pub use runner::{
     consolidate_memory_file, deny_repo_fix_hitl, evaluate_autonomy, inspect_repo_world_json,
     parse_autonomy_level, parse_risk_tier, render_plan_dag_ascii, render_top_view,

@@ -1,0 +1,581 @@
+//! Shared high-level CLI/SDK runner, native `--goal` PlanGraph generator, and
+//! HITL approval/denial resume helpers (`v6.2`–`v6.3`).
+//!
+//! Centralizes the shared application logic used by both the standalone
+//! `omega-agent` CLI (`omega-cognitive-cli`) and the converged
+//! `omega-kernel agent` subcommand so both entry points stay 100% consistent
+//! without duplicating business logic or requiring `clap` inside `omega-agent`.
+
+mod goal;
+#[cfg(test)]
+mod tests;
+
+pub use goal::run_repo_fix_goal;
+
+use crate::autonomy::{ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy};
+use crate::collab::{CollabHub, CollabServer, CollabServerConfig, CollabServerHandle};
+use crate::executor::{PlanExecutor, PlanRunOutcome, PlanRunReport};
+use crate::memory::HybridMemoryStore;
+use crate::perception::{CompositePerception, RepoPerceptionAdapter};
+use crate::plan_store::{PlanFileStore, PlanStore};
+use crate::planner::{PlanGraph, PlanNodeStatus};
+use crate::reasoning::ReasoningRouter;
+use crate::repo_fix::{GitRepoHandler, RepoFixAction};
+use crate::world::{WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE};
+use omega_core::{AutonomyLevel, OmegaError, Result, V6ContractManifest};
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Default per-request HTTP timeout in seconds for [`RepoFixLlmOptions`].
+pub const DEFAULT_RUNNER_LLM_TIMEOUT_SECS: u64 = 60;
+
+/// OpenAI-compatible / Ollama HTTP LLM routing options for repository fix runs.
+#[derive(Clone)]
+pub struct RepoFixLlmOptions {
+    /// Base URL for the `/chat/completions` API (e.g. `http://127.0.0.1:11434/v1` or `https://api.openai.com/v1`).
+    pub base_url: String,
+    /// Primary planner/fast model name.
+    pub model: String,
+    /// Optional independent verifier model name (defaults to `model` when `None`).
+    pub verifier_model: Option<String>,
+    /// Optional Bearer API key (omit for local unauthenticated Ollama servers).
+    pub api_key: Option<String>,
+    /// HTTP timeout per completion call in seconds.
+    pub timeout_secs: u64,
+    /// Cost per 1,000 prompt tokens in micro-USD.
+    pub input_cost_micros_per_1k: u64,
+    /// Cost per 1,000 completion tokens in micro-USD.
+    pub output_cost_micros_per_1k: u64,
+    /// Allow plaintext `http://` to non-loopback hosts (default `false`).
+    pub allow_insecure_http: bool,
+}
+
+impl std::fmt::Debug for RepoFixLlmOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RepoFixLlmOptions")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("verifier_model", &self.verifier_model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("timeout_secs", &self.timeout_secs)
+            .field("input_cost_micros_per_1k", &self.input_cost_micros_per_1k)
+            .field("output_cost_micros_per_1k", &self.output_cost_micros_per_1k)
+            .field("allow_insecure_http", &self.allow_insecure_http)
+            .finish()
+    }
+}
+
+impl RepoFixLlmOptions {
+    /// Creates LLM options with safe defaults (`timeout_secs = 60`, `allow_insecure_http = false`).
+    pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            model: model.into(),
+            verifier_model: None,
+            api_key: None,
+            timeout_secs: DEFAULT_RUNNER_LLM_TIMEOUT_SECS,
+            input_cost_micros_per_1k: 0,
+            output_cost_micros_per_1k: 0,
+            allow_insecure_http: false,
+        }
+    }
+}
+
+/// Execution options shared by `fix-repo` and HITL `resume` flows.
+#[derive(Debug, Clone)]
+pub struct RepoFixOptions {
+    /// Autonomy level governing execution (defaults to `L2BoundedReversible`).
+    pub level: AutonomyLevel,
+    /// Optional path to a persisted [`HybridMemoryStore`] JSON file (loaded before run and saved after).
+    pub memory_path: Option<PathBuf>,
+    /// Optional HTTP LLM backend configuration for planning, bounded replanning, and verification.
+    pub llm: Option<RepoFixLlmOptions>,
+    /// Disable independent Verifier cross-checking on replan patches (offline harnesses only).
+    pub skip_verifier: bool,
+}
+
+impl Default for RepoFixOptions {
+    fn default() -> Self {
+        Self {
+            level: AutonomyLevel::L2BoundedReversible,
+            memory_path: None,
+            llm: None,
+            skip_verifier: false,
+        }
+    }
+}
+
+/// Options for zero-boilerplate natural-language `--goal` repository fixing.
+#[derive(Debug, Clone)]
+pub struct GoalFixOptions {
+    /// Natural-language bug-fixing objective.
+    pub objective: String,
+    /// Direct argv test command (allowlisted executable, never invoked via a shell).
+    pub test_command: Vec<String>,
+    /// Optional explicit repository-relative target files; auto-scanned / explored when empty.
+    pub target_files: Vec<String>,
+    /// Maximum bounded local replans allowed on test failure or world drift.
+    pub max_replans: u32,
+    /// When `true`, appends a `Destructive` `git_push` node so execution pauses for HITL before push.
+    pub include_destructive_push: bool,
+    /// Shared autonomy, memory, and HTTP LLM execution options.
+    pub base: RepoFixOptions,
+}
+
+/// Parses a `snake_case` [`AutonomyLevel`] string from CLI flags.
+pub fn parse_autonomy_level(raw: &str) -> Result<AutonomyLevel> {
+    match raw.trim() {
+        "l0" | "l0_observe" => Ok(AutonomyLevel::L0Observe),
+        "l1" | "l1_suggest" => Ok(AutonomyLevel::L1Suggest),
+        "l2" | "l2_bounded_reversible" => Ok(AutonomyLevel::L2BoundedReversible),
+        "l3" | "l3_scoped_autonomous" => Ok(AutonomyLevel::L3ScopedAutonomous),
+        "l4" | "l4_sandbox_unattended" => Ok(AutonomyLevel::L4SandboxUnattended),
+        other => Err(OmegaError::Config(format!(
+            "unsupported autonomy level '{other}' (expected l0_observe|l1_suggest|l2_bounded_reversible|l3_scoped_autonomous|l4_sandbox_unattended)"
+        ))),
+    }
+}
+
+/// Parses a `snake_case` [`ActionRiskTier`] string from CLI flags.
+pub fn parse_risk_tier(raw: &str) -> Result<ActionRiskTier> {
+    match raw.trim() {
+        "read" => Ok(ActionRiskTier::Read),
+        "click_safe" => Ok(ActionRiskTier::ClickSafe),
+        "reversible_write" => Ok(ActionRiskTier::ReversibleWrite),
+        "destructive" => Ok(ActionRiskTier::Destructive),
+        other => Err(OmegaError::Config(format!(
+            "unsupported risk tier '{other}' (expected read|click_safe|reversible_write|destructive)"
+        ))),
+    }
+}
+
+/// Evaluates an action against [`AutonomyPolicy`] and returns the decision.
+pub fn evaluate_autonomy(
+    level: AutonomyLevel,
+    tier: ActionRiskTier,
+    scope: &str,
+    has_checkpoint: bool,
+    in_hard_sandbox: bool,
+    kill_switch_tripped: bool,
+) -> AutonomyDecision {
+    let mut policy = AutonomyPolicy::with_level(level);
+    if kill_switch_tripped {
+        policy.trip_kill_switch("cli --kill-switch flag");
+    }
+    let ctx = AutonomyContext {
+        scope: scope.to_string(),
+        risk_tier: tier,
+        has_rollback_checkpoint: has_checkpoint,
+        in_hard_sandbox,
+        now_epoch_secs: 0,
+    };
+    policy.evaluate(&ctx, None)
+}
+
+/// Loads and validates a [`PlanGraph`] JSON file, returning `(topological_order, ready_nodes)`.
+pub fn validate_plan_file(path: &Path) -> Result<(Vec<String>, Vec<String>)> {
+    let raw = fs::read_to_string(path).map_err(|err| {
+        OmegaError::Persist(format!(
+            "failed to read plan file '{}': {err}",
+            path.display()
+        ))
+    })?;
+    let mut graph: PlanGraph = serde_json::from_str(&raw).map_err(|err| {
+        OmegaError::Config(format!(
+            "failed to parse PlanGraph JSON '{}': {err}",
+            path.display()
+        ))
+    })?;
+    let order = graph.validate()?;
+    graph.refresh_readiness();
+    let ready = graph.ready_node_ids();
+    Ok((order, ready))
+}
+
+/// Executes a serialized [`PlanGraph`] file against a real Git repository with optional
+/// [`HybridMemoryStore`] persistence and OpenAI-compatible HTTP LLM routing.
+pub fn run_repo_fix_plan_with_options(
+    repo_root: &Path,
+    plan_path: &Path,
+    state_path: &Path,
+    options: &RepoFixOptions,
+) -> Result<PlanRunReport> {
+    let raw = fs::read_to_string(plan_path).map_err(|err| {
+        OmegaError::Persist(format!(
+            "failed to read plan file '{}': {err}",
+            plan_path.display()
+        ))
+    })?;
+    let graph: PlanGraph = serde_json::from_str(&raw).map_err(|err| {
+        OmegaError::Config(format!(
+            "failed to parse PlanGraph JSON '{}': {err}",
+            plan_path.display()
+        ))
+    })?;
+    let router = Arc::new(build_reasoning_router(options.llm.as_ref())?);
+    execute_plan_graph(repo_root, graph, state_path, options, router)
+}
+
+/// Resumes a persisted [`PlanGraph`] paused in `WaitingApproval` after an operator
+/// explicitly approves `node_id` via CLI/SDK HITL handoff.
+pub fn resume_repo_fix_hitl(
+    repo_root: &Path,
+    state_path: &Path,
+    approve_node_id: &str,
+    options: &RepoFixOptions,
+) -> Result<PlanRunReport> {
+    let store = Arc::new(PlanFileStore::new(state_path));
+    let Some(graph) = store.load()? else {
+        return Err(OmegaError::Persist(format!(
+            "no persisted PlanGraph found at '{}'",
+            state_path.display()
+        )));
+    };
+    let watched_files = collect_watched_files(&graph);
+    let handler = Arc::new(GitRepoHandler::new(repo_root)?);
+    let perception = Arc::new(CompositePerception::new().add_adapter(Arc::new(
+        RepoPerceptionAdapter::new(repo_root, watched_files)?,
+    )));
+    let router = Arc::new(build_reasoning_router(options.llm.as_ref())?);
+    let policy = AutonomyPolicy::with_level(options.level);
+    let mut executor = PlanExecutor::new(store, handler, router, policy)
+        .with_perception(perception)
+        .with_require_verifier_for_replan(!options.skip_verifier);
+
+    let memory_arc = load_memory_store(options.memory_path.as_deref())?;
+    if let Some((_, ref arc)) = memory_arc {
+        executor = executor.with_memory_store(Arc::clone(arc));
+    }
+    let result = executor.resume_after_hitl_approval(approve_node_id, true);
+    persist_memory_store(memory_arc)?;
+    result
+}
+
+/// Explicitly denies a persisted `WaitingApproval` node in `state_path`, marking it
+/// failed (and freezing downstream nodes fail-closed) without executing it.
+pub fn deny_repo_fix_hitl(
+    state_path: &Path,
+    deny_node_id: &str,
+    reason: &str,
+) -> Result<PlanRunReport> {
+    let store = PlanFileStore::new(state_path);
+    let Some(mut graph) = store.load()? else {
+        return Err(OmegaError::Persist(format!(
+            "no persisted PlanGraph found at '{}'",
+            state_path.display()
+        )));
+    };
+    let Some(node) = graph.nodes.get(deny_node_id) else {
+        return Err(OmegaError::Config(format!(
+            "unknown PlanNode '{deny_node_id}'"
+        )));
+    };
+    if node.status != PlanNodeStatus::WaitingApproval {
+        return Err(OmegaError::ConstraintViolation(format!(
+            "PlanNode '{deny_node_id}' is {:?}, expected WaitingApproval",
+            node.status
+        )));
+    }
+    let frozen = graph.mark_failed(deny_node_id)?;
+    store.save(&graph)?;
+    let detail = if reason.trim().is_empty() {
+        "denied by human operator".to_string()
+    } else {
+        reason.trim().to_string()
+    };
+    let level = graph.goal.autonomy_level;
+    Ok(PlanRunReport {
+        outcome: PlanRunOutcome::Halted {
+            node_id: deny_node_id.to_string(),
+            reason: format!("HITL denied: {detail} (frozen downstream: {frozen:?})"),
+        },
+        graph,
+        steps_executed: 0,
+        rollbacks_performed: 0,
+        replans_applied: 0,
+        final_autonomy_level: level,
+        reasoning_ledger: Default::default(),
+        world_state_revision: 0,
+        world_state_fingerprint: String::new(),
+        world_drift_events: 0,
+        trace: vec![crate::executor::PlanExecutionTraceEntry {
+            node_id: deny_node_id.to_string(),
+            event: "halted".into(),
+            detail: format!("HITL denied: {detail}"),
+        }],
+    })
+}
+
+/// Captures a live [`WorldState`] snapshot and SHA-256 fingerprint for a Git repository.
+pub fn inspect_repo_world_json(repo_root: &Path, watched_files: Vec<String>) -> Result<String> {
+    let adapter = RepoPerceptionAdapter::new(repo_root, watched_files)?;
+    let perception = CompositePerception::new().add_adapter(Arc::new(adapter));
+    let mut state = WorldState::new();
+    let _ = perception.refresh_world(&mut state, DEFAULT_MIN_SENSOR_CONFIDENCE)?;
+    let payload = serde_json::json!({
+        "revision": state.revision,
+        "fingerprint": state.fingerprint(),
+        "facts": state.facts,
+    });
+    serde_json::to_string_pretty(&payload)
+        .map_err(|err| OmegaError::Persist(format!("failed to serialize WorldState JSON: {err}")))
+}
+
+/// Runs offline sleep-phase consolidation on a persisted [`HybridMemoryStore`] file
+/// and writes the compacted store back atomically.
+pub fn consolidate_memory_file(path: &Path) -> Result<String> {
+    let mut store = HybridMemoryStore::load_from(path)?;
+    let summary = store.consolidate(current_epoch_secs());
+    store.save_to(path)?;
+    serde_json::to_string_pretty(&summary).map_err(|err| {
+        OmegaError::Persist(format!("failed to serialize ConsolidationSummary: {err}"))
+    })
+}
+
+/// Renders a human-readable ASCII DAG overview of a [`PlanGraph`] for `top`.
+pub fn render_plan_dag_ascii(
+    graph: &PlanGraph,
+    level: AutonomyLevel,
+    world_fingerprint: Option<&str>,
+) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "=== Omega Cognitive Kernel v6.0 — Agent Top ===");
+    let _ = writeln!(
+        out,
+        "Goal     : {} ({})",
+        graph.goal.goal_id, graph.goal.objective
+    );
+    let _ = writeln!(
+        out,
+        "Autonomy : {} | Replans: {}/{} | Step Cap: {}",
+        level.as_str(),
+        graph.replans_used,
+        graph.goal.max_replans,
+        graph.goal.max_steps
+    );
+    if let Some(fp) = world_fingerprint {
+        let short_fp = fp.get(..16).unwrap_or(fp);
+        let _ = writeln!(out, "World FP : {short_fp}...");
+    }
+    let _ = writeln!(out, "Nodes ({}):", graph.nodes.len());
+
+    let ordered_ids = graph
+        .validate()
+        .unwrap_or_else(|_| graph.nodes.keys().cloned().collect());
+    for node_id in ordered_ids {
+        let Some(node) = graph.nodes.get(&node_id) else {
+            continue;
+        };
+        let badge = match node.status {
+            PlanNodeStatus::Verified => "[OK]",
+            PlanNodeStatus::Ready => "[READY]",
+            PlanNodeStatus::Running => "[RUN]",
+            PlanNodeStatus::WaitingApproval => "[WAIT-HITL]",
+            PlanNodeStatus::Approved => "[APPROVED]",
+            PlanNodeStatus::Failed => "[FAIL]",
+            PlanNodeStatus::BlockedByUpstream => "[BLOCKED]",
+            PlanNodeStatus::Replanned => "[REPLANNED]",
+            PlanNodeStatus::Pending => "[PEND]",
+        };
+        let risk = match node.risk_tier {
+            ActionRiskTier::Read => "read",
+            ActionRiskTier::ClickSafe => "click_safe",
+            ActionRiskTier::ReversibleWrite => "reversible_write",
+            ActionRiskTier::Destructive => "destructive",
+        };
+        let deps = if node.depends_on.is_empty() {
+            "-".to_string()
+        } else {
+            node.depends_on.join(",")
+        };
+        let ckpt = node
+            .rollback_checkpoint_id
+            .map(|id| format!(" ckpt={id}"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "  {badge:<11} {node_id} [{risk}] deps=[{deps}] attempts={}{ckpt} :: {}",
+            node.attempts, node.intent
+        );
+    }
+    out
+}
+
+/// Loads persisted plan state from `state_path` and renders the ASCII `top` view.
+pub fn render_top_view(state_path: &Path, repo_root: Option<&Path>) -> Result<String> {
+    let store = PlanFileStore::new(state_path);
+    let Some(graph) = store.load()? else {
+        return Err(OmegaError::Persist(format!(
+            "no persisted PlanGraph found at '{}'",
+            state_path.display()
+        )));
+    };
+    let world_fp = if let Some(root) = repo_root {
+        let adapter = RepoPerceptionAdapter::new(root, Vec::new())?;
+        let perception = CompositePerception::new().add_adapter(Arc::new(adapter));
+        let mut ws = WorldState::new();
+        let _ = perception.refresh_world(&mut ws, DEFAULT_MIN_SENSOR_CONFIDENCE)?;
+        Some(ws.fingerprint())
+    } else {
+        None
+    };
+    Ok(render_plan_dag_ascii(
+        &graph,
+        graph.goal.autonomy_level,
+        world_fp.as_deref(),
+    ))
+}
+
+/// Starts the authenticated HTTP + SSE [`CollabServer`] reading its Bearer token
+/// from environment variable `token_env` (fail-closed if unset or blank).
+pub fn start_collab_server(
+    bind_addr: &str,
+    token_env: &str,
+    state_path: &Path,
+    level: AutonomyLevel,
+) -> Result<CollabServerHandle> {
+    let token = std::env::var(token_env).map_err(|_| {
+        OmegaError::Config(format!(
+            "missing required Bearer token environment variable '{token_env}' (fail-closed)"
+        ))
+    })?;
+    let cfg = CollabServerConfig::new(bind_addr, token)?;
+    let store = Arc::new(PlanFileStore::new(state_path));
+    let hub = Arc::new(CollabHub::try_new(
+        AutonomyPolicy::with_level(level),
+        Some(store),
+    )?);
+    CollabServer::start(cfg, hub)
+}
+
+/// Returns the current [`V6ContractManifest`] as pretty JSON.
+pub fn render_v6_contract_json() -> Result<String> {
+    serde_json::to_string_pretty(&V6ContractManifest::current()).map_err(|err| {
+        OmegaError::Persist(format!("failed to serialize V6ContractManifest: {err}"))
+    })
+}
+
+pub(super) fn execute_plan_graph(
+    repo_root: &Path,
+    graph: PlanGraph,
+    state_path: &Path,
+    options: &RepoFixOptions,
+    router: Arc<ReasoningRouter>,
+) -> Result<PlanRunReport> {
+    let watched_files = collect_watched_files(&graph);
+    let store = Arc::new(PlanFileStore::new(state_path));
+    let handler = Arc::new(GitRepoHandler::new(repo_root)?);
+    let perception = Arc::new(CompositePerception::new().add_adapter(Arc::new(
+        RepoPerceptionAdapter::new(repo_root, watched_files)?,
+    )));
+    let policy = AutonomyPolicy::with_level(options.level);
+    let mut executor = PlanExecutor::new(store, handler, router, policy)
+        .with_perception(perception)
+        .with_require_verifier_for_replan(!options.skip_verifier);
+
+    let memory_arc = load_memory_store(options.memory_path.as_deref())?;
+    if let Some((_, ref arc)) = memory_arc {
+        executor = executor.with_memory_store(Arc::clone(arc));
+    }
+    let run_result = executor.run(graph);
+    persist_memory_store(memory_arc)?;
+    run_result
+}
+
+fn load_memory_store(
+    memory_path: Option<&Path>,
+) -> Result<Option<(PathBuf, Arc<Mutex<HybridMemoryStore>>)>> {
+    let Some(path) = memory_path else {
+        return Ok(None);
+    };
+    let loaded = if path.exists() {
+        HybridMemoryStore::load_from(path)?
+    } else {
+        HybridMemoryStore::new()
+    };
+    Ok(Some((path.to_path_buf(), Arc::new(Mutex::new(loaded)))))
+}
+
+fn persist_memory_store(slot: Option<(PathBuf, Arc<Mutex<HybridMemoryStore>>)>) -> Result<()> {
+    if let Some((path, arc)) = slot {
+        let guard = match arc.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.save_to(&path)?;
+    }
+    Ok(())
+}
+
+fn collect_watched_files(graph: &PlanGraph) -> Vec<String> {
+    let mut watched_set = BTreeSet::new();
+    for node in graph.nodes.values() {
+        if let Ok(
+            RepoFixAction::InspectFile { relative_path, .. }
+            | RepoFixAction::ApplySearchReplace { relative_path, .. },
+        ) = RepoFixAction::from_intent_json(&node.intent)
+        {
+            watched_set.insert(relative_path);
+        }
+    }
+    watched_set.into_iter().collect()
+}
+
+pub(super) fn build_reasoning_router(llm: Option<&RepoFixLlmOptions>) -> Result<ReasoningRouter> {
+    #[cfg_attr(not(feature = "http-llm"), allow(unused_mut))]
+    let mut router = ReasoningRouter::new();
+    let Some(llm) = llm else {
+        return Ok(router);
+    };
+
+    #[cfg(feature = "http-llm")]
+    {
+        use crate::http_llm::{OpenAiCompatibleBackend, OpenAiCompatibleConfig};
+        use crate::reasoning::ReasoningRole;
+
+        let planner_cfg = OpenAiCompatibleConfig::new(&llm.base_url, &llm.model)
+            .with_api_key(llm.api_key.clone())
+            .with_timeout_secs(llm.timeout_secs)
+            .with_pricing_micros_per_1k(llm.input_cost_micros_per_1k, llm.output_cost_micros_per_1k)
+            .with_allow_insecure_http(llm.allow_insecure_http)
+            .with_backend_name(format!("planner:{}", llm.model));
+        let planner_backend = Arc::new(OpenAiCompatibleBackend::new(planner_cfg)?);
+        router.register_backend(ReasoningRole::Planner, Arc::clone(&planner_backend) as _);
+        router.register_backend(ReasoningRole::Fast, planner_backend);
+
+        let verifier_model = llm
+            .verifier_model
+            .as_deref()
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or(&llm.model);
+        let verifier_cfg = OpenAiCompatibleConfig::new(&llm.base_url, verifier_model)
+            .with_api_key(llm.api_key.clone())
+            .with_timeout_secs(llm.timeout_secs)
+            .with_pricing_micros_per_1k(llm.input_cost_micros_per_1k, llm.output_cost_micros_per_1k)
+            .with_allow_insecure_http(llm.allow_insecure_http)
+            .with_backend_name(format!("verifier:{verifier_model}"));
+        let verifier_backend = Arc::new(OpenAiCompatibleBackend::new(verifier_cfg)?);
+        router.register_backend(ReasoningRole::Verifier, verifier_backend);
+        Ok(router)
+    }
+
+    #[cfg(not(feature = "http-llm"))]
+    {
+        let _ = llm;
+        Err(OmegaError::Config(
+            "HTTP LLM routing requires building with the `http-llm` (or `ureq`) feature enabled"
+                .into(),
+        ))
+    }
+}
+
+pub(super) fn current_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
