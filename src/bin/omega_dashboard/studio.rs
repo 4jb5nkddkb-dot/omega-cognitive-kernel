@@ -88,6 +88,27 @@ impl ProviderPreset {
     pub(crate) const fn requires_api_key(self) -> bool {
         !matches!(self, Self::OllamaLocal)
     }
+
+    pub(crate) const fn id(self) -> &'static str {
+        match self {
+            Self::OllamaLocal => "ollama",
+            Self::OpenAi => "openai",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::CustomOpenAi => "custom",
+        }
+    }
+
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "ollama" => Some(Self::OllamaLocal),
+            "openai" => Some(Self::OpenAi),
+            "anthropic" => Some(Self::Anthropic),
+            "gemini" => Some(Self::Gemini),
+            "custom" => Some(Self::CustomOpenAi),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,6 +197,7 @@ impl Default for StudioPanelState {
 pub(crate) struct StudioUiAction {
     pub completed_run: Option<(PathBuf, PathBuf, PlanRunReport)>,
     pub open_plan_tab: bool,
+    pub prefs_dirty: bool,
     pub status_msg: Option<String>,
     pub error_msg: Option<String>,
 }
@@ -190,6 +212,56 @@ impl StudioPanelState {
         self.base_url = preset.default_base_url().into();
         self.model = preset.default_model().into();
         self.api_key_env = preset.default_api_key_env().into();
+    }
+
+    pub(crate) fn apply_prefs(&mut self, prefs: &crate::prefs::StudioPrefs) {
+        if let Some(preset) = ProviderPreset::from_id(&prefs.provider_preset) {
+            self.apply_preset(preset);
+        }
+        if !prefs.base_url.trim().is_empty() {
+            self.base_url = prefs.base_url.clone();
+        }
+        if !prefs.model.trim().is_empty() {
+            self.model = prefs.model.clone();
+        }
+        if !prefs.api_key_env_name.trim().is_empty() {
+            self.api_key_env = prefs.api_key_env_name.clone();
+        }
+        if let Ok(level) =
+            omega_cognitive_kernel::agent::parse_autonomy_level(&prefs.autonomy_level)
+        {
+            self.autonomy_level = level;
+        }
+        if let Some(first_repo) = prefs.recent_repos.first() {
+            let path = PathBuf::from(first_repo);
+            if path.exists() {
+                self.set_repo_path(&path);
+            }
+        }
+        if !prefs.last_state_path.trim().is_empty() {
+            self.state_path = prefs.last_state_path.clone();
+        }
+        if !prefs.last_memory_path.trim().is_empty() {
+            self.memory_path = prefs.last_memory_path.clone();
+        }
+    }
+
+    pub(crate) fn export_prefs(
+        &self,
+        current: &crate::prefs::StudioPrefs,
+    ) -> crate::prefs::StudioPrefs {
+        let mut out = current.clone();
+        out.provider_preset = self.preset.id().to_string();
+        out.model = self.model.trim().to_string();
+        out.base_url = self.base_url.trim().to_string();
+        out.api_key_env_name = self.api_key_env.trim().to_string();
+        out.autonomy_level = self.autonomy_level.as_str().to_string();
+        out.last_state_path = self.state_path.trim().to_string();
+        out.last_memory_path = self.memory_path.trim().to_string();
+        if !self.repo_path.trim().is_empty() {
+            out.push_recent_repo(&self.repo_path);
+        }
+        out.sanitized()
     }
 
     pub(crate) fn set_repo_path(&mut self, path: &Path) {
@@ -409,13 +481,14 @@ impl StudioPanelState {
         }
     }
 
-    pub(crate) fn ui(&mut self, ui: &mut egui::Ui) -> StudioUiAction {
+    pub(crate) fn ui(&mut self, ui: &mut egui::Ui, recent_repos: &[String]) -> StudioUiAction {
         let completed_run = self.poll_job();
         if self.active_job.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(120));
         }
 
         let mut open_plan_tab = false;
+        let mut prefs_dirty = false;
 
         theme::section_header(
             ui,
@@ -445,6 +518,7 @@ impl StudioPanelState {
                         );
                         if resp.lost_focus() && !self.repo_path.trim().is_empty() {
                             self.refresh_repo_summary();
+                            prefs_dirty = true;
                         }
                         if ui.button("Select folder…").clicked() {
                             if let Some(dir) = rfd::FileDialog::new()
@@ -452,12 +526,35 @@ impl StudioPanelState {
                                 .pick_folder()
                             {
                                 self.set_repo_path(&dir);
+                                prefs_dirty = true;
                             }
                         }
                         if ui.button("Scan").clicked() {
                             self.refresh_repo_summary();
                         }
                     });
+
+                    if !recent_repos.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Recent:").small().color(TEXT_MUTED));
+                            for repo in recent_repos.iter().take(6) {
+                                let name = Path::new(repo)
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .filter(|n| !n.is_empty())
+                                    .unwrap_or(repo.as_str());
+                                let active = self.repo_path.trim() == repo.as_str();
+                                if ui
+                                    .selectable_label(active, RichText::new(name).small())
+                                    .on_hover_text(repo)
+                                    .clicked()
+                                {
+                                    self.set_repo_path(Path::new(repo));
+                                    prefs_dirty = true;
+                                }
+                            }
+                        });
+                    }
 
                     if let Some(ref summary) = self.repo_summary {
                         ui.horizontal_wrapped(|ui| {
@@ -694,8 +791,9 @@ impl StudioPanelState {
                         .min_size(egui::vec2(210.0, 34.0)),
                     );
                     if run_btn.clicked() {
-                        if let Err(err) = self.start_background_run() {
-                            self.last_error = Some(err);
+                        match self.start_background_run() {
+                            Ok(()) => prefs_dirty = true,
+                            Err(err) => self.last_error = Some(err),
                         }
                     }
 
@@ -811,6 +909,7 @@ impl StudioPanelState {
         StudioUiAction {
             completed_run,
             open_plan_tab,
+            prefs_dirty,
             status_msg: Some(self.last_status.clone()),
             error_msg: self.last_error.clone(),
         }
