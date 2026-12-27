@@ -78,6 +78,23 @@ impl AgentPanelState {
         counts
     }
 
+    pub(crate) fn waiting_hitl_count(&self) -> usize {
+        self.graph
+            .as_ref()
+            .map(|g| Self::summarize_counts(g).waiting_hitl)
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn sync_from_studio_run(
+        &mut self,
+        repo_root: &std::path::Path,
+        state_path: &std::path::Path,
+    ) {
+        self.repo_root_input = repo_root.display().to_string();
+        self.state_path_input = state_path.display().to_string();
+        self.reload();
+    }
+
     pub(crate) fn waiting_hitl_nodes(&self) -> Vec<(String, String)> {
         let Some(ref graph) = self.graph else {
             return Vec::new();
