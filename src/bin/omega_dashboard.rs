@@ -10,6 +10,10 @@
 mod agent_panel;
 #[path = "omega_dashboard/diff_view.rs"]
 mod diff_view;
+#[path = "omega_dashboard/memory_panel.rs"]
+mod memory_panel;
+#[path = "omega_dashboard/prefs.rs"]
+mod prefs;
 #[path = "omega_dashboard/studio.rs"]
 mod studio;
 #[path = "omega_dashboard/theme.rs"]
@@ -27,6 +31,7 @@ use std::path::PathBuf;
 enum NavSection {
     Studio,
     PlanHitl,
+    MemorySkills,
     KernelLab,
     Settings,
 }
@@ -109,6 +114,11 @@ struct DashboardApp {
     studio_panel: studio::StudioPanelState,
     /// v6 Bounded Autonomous Agent PlanGraph & HITL panel state.
     agent_panel: agent_panel::AgentPanelState,
+    /// v6.4 Memory & Alaya Skills inspector state.
+    memory_panel: memory_panel::MemoryPanelState,
+    /// Strictly non-secret UI preferences persisted to disk.
+    prefs: prefs::StudioPrefs,
+    prefs_path: PathBuf,
 }
 
 impl DashboardApp {
@@ -123,6 +133,27 @@ impl DashboardApp {
         kernel.set_autosave(true);
         kernel.set_dump_trajectory(true);
         kernel.set_l1_self_modify_enabled(false);
+
+        let prefs_path = prefs::StudioPrefs::default_path();
+        let saved_prefs = prefs::StudioPrefs::load_from(&prefs_path);
+        let mut studio_panel = studio::StudioPanelState::default();
+        studio_panel.apply_prefs(&saved_prefs);
+
+        let mut agent_panel = agent_panel::AgentPanelState::default();
+        if !saved_prefs.last_state_path.trim().is_empty() {
+            agent_panel.state_path_input = saved_prefs.last_state_path.clone();
+            if let Some(first_repo) = saved_prefs.recent_repos.first() {
+                agent_panel.repo_root_input = first_repo.clone();
+            }
+            if PathBuf::from(&saved_prefs.last_state_path).exists() {
+                agent_panel.reload();
+            }
+        }
+
+        let mut memory_panel = memory_panel::MemoryPanelState::default();
+        if !saved_prefs.last_memory_path.trim().is_empty() {
+            memory_panel.sync_from_studio_run(&PathBuf::from(&saved_prefs.last_memory_path));
+        }
 
         let slot = WorkspaceSlot {
             label: "default".into(),
@@ -148,8 +179,11 @@ impl DashboardApp {
             audit_follow: false,
             audit_live: Vec::new(),
             fixed_point_events: Vec::new(),
-            studio_panel: studio::StudioPanelState::default(),
-            agent_panel: agent_panel::AgentPanelState::default(),
+            studio_panel,
+            agent_panel,
+            memory_panel,
+            prefs: saved_prefs,
+            prefs_path,
         }
     }
 
@@ -436,6 +470,13 @@ impl eframe::App for DashboardApp {
                 ) {
                     self.section = NavSection::PlanHitl;
                 }
+                if nav_button(
+                    ui,
+                    self.section == NavSection::MemorySkills,
+                    "✦  Memory & Skills",
+                ) {
+                    self.section = NavSection::MemorySkills;
+                }
 
                 ui.add_space(14.0);
                 ui.label(
@@ -488,8 +529,9 @@ impl eframe::App for DashboardApp {
                     let active_title = match self.section {
                         NavSection::Studio => "Agent Studio",
                         NavSection::PlanHitl => "PlanGraph & HITL Console",
+                        NavSection::MemorySkills => "Memory & Alaya Skills",
                         NavSection::KernelLab => "Kernel Lab (L0/L1/L2 Simulator)",
-                        NavSection::Settings => "Settings & Workspaces",
+                        NavSection::Settings => "Settings & Preferences",
                     };
                     ui.label(
                         RichText::new(active_title)
@@ -522,11 +564,15 @@ impl eframe::App for DashboardApp {
                         ui.set_min_height(content_size.y);
                         match self.section {
                             NavSection::Studio => {
-                                let action = self.studio_panel.ui(ui);
+                                let recent_repos = self.prefs.recent_repos.clone();
+                                let action = self.studio_panel.ui(ui, &recent_repos);
                                 if let Some(msg) = action.status_msg {
                                     self.status_msg = msg;
                                 }
                                 self.error = action.error_msg;
+                                if action.prefs_dirty {
+                                    self.save_studio_prefs();
+                                }
                                 if let Some((repo_root, state_path, report)) = action.completed_run
                                 {
                                     self.handle_studio_completed(repo_root, state_path, &report);
@@ -537,6 +583,13 @@ impl eframe::App for DashboardApp {
                             }
                             NavSection::PlanHitl => {
                                 let (status, err) = self.agent_panel.ui(ui);
+                                if let Some(msg) = status {
+                                    self.status_msg = msg;
+                                }
+                                self.error = err;
+                            }
+                            NavSection::MemorySkills => {
+                                let (status, err) = self.memory_panel.ui(ui);
                                 if let Some(msg) = status {
                                     self.status_msg = msg;
                                 }
@@ -614,6 +667,13 @@ fn nav_button_accent(
 }
 
 impl DashboardApp {
+    fn save_studio_prefs(&mut self) {
+        self.prefs = self.studio_panel.export_prefs(&self.prefs);
+        if let Err(err) = self.prefs.save_to(&self.prefs_path) {
+            self.error = Some(format!("save preferences failed: {err}"));
+        }
+    }
+
     fn handle_studio_completed(
         &mut self,
         repo_root: PathBuf,
@@ -622,6 +682,12 @@ impl DashboardApp {
     ) {
         self.agent_panel
             .sync_from_studio_run(&repo_root, &state_path);
+        let mem_trimmed = self.studio_panel.memory_path.trim();
+        if !mem_trimmed.is_empty() {
+            self.memory_panel
+                .sync_from_studio_run(&PathBuf::from(mem_trimmed));
+        }
+        self.save_studio_prefs();
         if matches!(report.outcome, PlanRunOutcome::PausedForHitl { .. }) {
             self.section = NavSection::PlanHitl;
             self.status_msg = "Paused for HITL approval — review and approve/deny below.".into();
@@ -988,93 +1054,198 @@ impl DashboardApp {
     }
 
     fn ui_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Settings");
-        ui.add_space(8.0);
+        theme::section_header(
+            ui,
+            "Settings & Preferences",
+            "Manage non-secret Studio preferences, Kernel simulator flags, and multi-instance state workspaces.",
+        );
 
-        ui.checkbox(&mut self.self_modify, "self_modify_enabled (default off)");
-        ui.checkbox(&mut self.dump_trajectory, "dump trajectory.jsonl");
-        if ui.button("Apply flags to Kernel").clicked() {
-            self.apply_flags_to_kernel();
-            self.status_msg = format!(
-                "applied self_modify={} dump={}",
-                self.self_modify, self.dump_trajectory
-            );
-        }
+        egui::ScrollArea::vertical()
+            .id_salt("settings_main_scroll")
+            .show(ui, |ui| {
+                // Card 1: Non-Secret Studio Preferences.
+                theme::card_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Studio Preferences (Non-Secret)")
+                            .strong()
+                            .size(14.5)
+                            .color(theme::ACCENT_BLUE),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Stores recent repo paths, selected provider preset, model name, and sanitized base URL. API key values and URL credentials are NEVER saved to disk.",
+                        )
+                        .small()
+                        .color(theme::TEXT_MUTED),
+                    );
+                    ui.add_space(6.0);
+                    ui.monospace(
+                        RichText::new(format!("prefs file: {}", self.prefs_path.display()))
+                            .size(11.5)
+                            .color(theme::TEXT_MUTED),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "Saved recent repos: {}  ·  Preset: {}  ·  Model: {}",
+                            self.prefs.recent_repos.len(),
+                            if self.prefs.provider_preset.is_empty() {
+                                "default"
+                            } else {
+                                &self.prefs.provider_preset
+                            },
+                            if self.prefs.model.is_empty() {
+                                "default"
+                            } else {
+                                &self.prefs.model
+                            }
+                        ))
+                        .size(12.0)
+                        .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Save current Studio settings").clicked() {
+                            self.save_studio_prefs();
+                            if self.error.is_none() {
+                                self.status_msg = format!(
+                                    "Saved non-secret preferences to {}",
+                                    self.prefs_path.display()
+                                );
+                            }
+                        }
+                        if ui
+                            .button(
+                                RichText::new("Clear saved preferences").color(theme::ACCENT_RED),
+                            )
+                            .clicked()
+                        {
+                            match prefs::StudioPrefs::delete_file(&self.prefs_path) {
+                                Ok(()) => {
+                                    self.prefs = prefs::StudioPrefs::default();
+                                    self.error = None;
+                                    self.status_msg = "Cleared saved Studio preferences.".into();
+                                }
+                                Err(err) => {
+                                    self.error = Some(err);
+                                }
+                            }
+                        }
+                    });
+                });
 
-        ui.add_space(12.0);
-        ui.label(format!("state: {}", self.kernel.state_path().display()));
-        ui.horizontal(|ui| {
-            if ui.button("Open state").clicked() {
-                self.load_state_dialog();
-            }
-            if ui.button("Load omega.toml").clicked() {
-                self.load_config_dialog();
-            }
-            if ui.button("Save state as").clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_title("Save state")
-                    .set_file_name("state.json")
-                    .save_file()
-                {
-                    self.kernel.set_state_path(path.clone());
-                    match self.kernel.save() {
-                        Ok(()) => self.status_msg = format!("saved {}", path.display()),
-                        Err(e) => self.error = Some(format!("{e}")),
+                ui.add_space(10.0);
+
+                // Card 2: Kernel Simulator Flags & State.
+                theme::card_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Kernel Lab Simulator Flags & State")
+                            .strong()
+                            .size(14.5)
+                            .color(theme::ACCENT_BLUE),
+                    );
+                    ui.add_space(6.0);
+                    ui.checkbox(&mut self.self_modify, "self_modify_enabled (default off)");
+                    ui.checkbox(&mut self.dump_trajectory, "dump trajectory.jsonl");
+                    if ui.button("Apply flags to Kernel").clicked() {
+                        self.apply_flags_to_kernel();
+                        self.status_msg = format!(
+                            "applied self_modify={} dump={}",
+                            self.self_modify, self.dump_trajectory
+                        );
                     }
-                }
-            }
-        });
 
-        if let Some(ref p) = self.config_path {
-            ui.label(format!("last config: {}", p.display()));
-        }
+                    ui.add_space(10.0);
+                    ui.monospace(
+                        RichText::new(format!("state: {}", self.kernel.state_path().display()))
+                            .size(11.5)
+                            .color(theme::TEXT_MUTED),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Open state").clicked() {
+                            self.load_state_dialog();
+                        }
+                        if ui.button("Load omega.toml").clicked() {
+                            self.load_config_dialog();
+                        }
+                        if ui.button("Save state as").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .set_title("Save state")
+                                .set_file_name("state.json")
+                                .save_file()
+                            {
+                                self.kernel.set_state_path(path.clone());
+                                match self.kernel.save() {
+                                    Ok(()) => self.status_msg = format!("saved {}", path.display()),
+                                    Err(e) => self.error = Some(format!("{e}")),
+                                }
+                            }
+                        }
+                    });
 
-        ui.add_space(14.0);
-        ui.heading("Workspaces (multi-instance)");
-        ui.label(
-            RichText::new("Each workspace is a separate state.json. Switch without restarting.")
-                .weak()
-                .small(),
-        );
-        ui.horizontal(|ui| {
-            if ui.button("New workspace…").clicked() {
-                self.new_workspace();
-            }
-            if ui.button("Open state").clicked() {
-                self.load_state_dialog();
-            }
-        });
-        ui.add_space(6.0);
-        let active = self.active_workspace;
-        let labels: Vec<(usize, String, String)> = self
-            .workspaces
-            .iter()
-            .enumerate()
-            .map(|(i, w)| (i, w.label.clone(), w.path.display().to_string()))
-            .collect();
-        for (i, label, path) in labels {
-            ui.horizontal(|ui| {
-                let selected = i == active;
-                if ui
-                    .selectable_label(selected, label)
-                    .on_hover_text(&path)
-                    .clicked()
-                    && !selected
-                {
-                    self.switch_workspace(i);
-                }
-                ui.label(RichText::new(path).small().weak());
+                    if let Some(ref p) = self.config_path {
+                        ui.label(format!("last config: {}", p.display()));
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                // Card 3: Workspaces (multi-instance).
+                theme::card_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Workspaces (Multi-Instance Simulator)")
+                            .strong()
+                            .size(14.5)
+                            .color(theme::ACCENT_BLUE),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Each workspace is a separate state.json. Switch without restarting.",
+                        )
+                        .small()
+                        .color(theme::TEXT_MUTED),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("New workspace…").clicked() {
+                            self.new_workspace();
+                        }
+                        if ui.button("Open state").clicked() {
+                            self.load_state_dialog();
+                        }
+                    });
+                    ui.add_space(6.0);
+                    let active = self.active_workspace;
+                    let labels: Vec<(usize, String, String)> = self
+                        .workspaces
+                        .iter()
+                        .enumerate()
+                        .map(|(i, w)| (i, w.label.clone(), w.path.display().to_string()))
+                        .collect();
+                    for (i, label, path) in labels {
+                        ui.horizontal(|ui| {
+                            let selected = i == active;
+                            if ui
+                                .selectable_label(selected, label)
+                                .on_hover_text(&path)
+                                .clicked()
+                                && !selected
+                            {
+                                self.switch_workspace(i);
+                            }
+                            ui.label(RichText::new(path).small().color(theme::TEXT_MUTED));
+                        });
+                    }
+                });
+
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new(
+                        "Local-only operator UI. Keep self_modify=false until you intend L1 patches.",
+                    )
+                    .small()
+                    .color(theme::TEXT_MUTED),
+                );
             });
-        }
-
-        ui.add_space(16.0);
-        ui.separator();
-        ui.label(
-            RichText::new(
-                "Local-only operator UI. Keep self_modify=false until you intend L1 patches.",
-            )
-            .small(),
-        );
         ui.label(
             RichText::new(format!(
                 "Omega Dashboard v{}  ·  MIT OR Apache-2.0",
