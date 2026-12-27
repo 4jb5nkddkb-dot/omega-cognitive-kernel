@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [6.4.0] - 2026-12-27
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v6.4.0.md).
+
+### Omega Studio Desktop GUI Redesign — Phase 1: Sidebar Shell & One-Click Repo-Fix Launcher (`#559`)
+- **Modern Dark Operator Shell (`src/bin/omega_dashboard/theme.rs`, `src/bin/omega_dashboard.rs`):** Redesigned `omega-dashboard` (pure Rust `eframe`/`egui` 0.38, zero Electron bloat) around a fixed sidebar navigation (`Agent Studio` default landing view, `Plan & HITL` with live waiting badge, `Memory & Skills`, consolidated `Kernel Lab (Sim)` for legacy L0/L1/L2 simulation tabs, and `Settings`) with CJK font support and unified dark design tokens.
+- **One-Click `Agent Studio` Launcher (`src/bin/omega_dashboard/studio.rs`):** Added local Git repo picker with automatic branch/dirty-count/project-type and allowlisted `--test-cmd` detection, provider presets (`Ollama Local`, `OpenAI`, `Anthropic`, `Gemini`, `Custom OpenAI-Compatible`), live env-var API key detection pills (never reading or saving secrets), out-of-repo default `plan_state.json`/`memory.json` paths, and non-blocking background execution via `mpsc::channel` with auto-sync to `Plan & HITL`.
+- **Dependency Security Upgrade (`Cargo.toml`, `Cargo.lock`):** Upgraded `rfd` from `0.16` to `0.18` (`xdg-portal` pure-Rust portal backend with `pollster`), eliminating `RUSTSEC-2026-0724` (`zbus 5.19.0`) and 3 unmaintained `zvariant`/`zbus_names` transitive warnings while removing 34 transitive crates.
+
+### Omega Studio — Phase 2: Embedded Colored Git Diff Reviewer, Node Inspector & Async HITL (`#560`)
+- **Embedded Colored `git diff` Reviewer (`src/bin/omega_dashboard/diff_view.rs`):** Captures staged/unstaged tracked changes (`git diff HEAD --unified=3 --find-renames`), bounded inline previews of newly created untracked files (with size and binary guards), and unpushed commit diffs (`@{u}..HEAD`) when the working tree is clean so `git_push` HITL reviews always display exact code changes.
+- **Split PlanGraph DAG & Node Detail Inspector (`src/bin/omega_dashboard/agent_panel.rs`):** Upgraded `Plan & HITL` to a two-column split with clickable DAG step cards (auto-selecting `WaitingApproval`/`Failed` nodes) paired with a tabbed right inspector (`Git Diff`, `Node Inspector` with pretty-printed JSON intents, clickable upstream dependency jumps, checkpoint UUIDs & `StatePredicate` JSON, and `Log & ASCII`).
+- **Non-Blocking Async Approve & Resume:** Runs `resume_repo_fix_hitl` on a dedicated background thread (`omega-hitl-resume`) with live spinner, elapsed timer, double-click prevention, and cross-section polling in `DashboardApp::ui`.
+
+### Omega Studio — Phase 3: Memory & Alaya Skills Inspector, Recent Repos & Non-Secret Preferences (`#561`)
+- **`Memory & Skills` Inspector (`src/bin/omega_dashboard/memory_panel.rs`):** Added live BM25 + dense-vector RRF hybrid search (`HybridMemoryStore::search_hybrid`), category filters, Alaya v6 `ParameterizedSkill` SHA-256 verification and one-click fail-closed **Revoke**, `NegativeConstraint` viewer, and one-click offline **Consolidate** (`consolidate_memory_file`).
+- **Strictly Non-Secret Preferences Persistence (`src/bin/omega_dashboard/prefs.rs`):** Atomically persists recent repo paths (deduplicated max 8, surfaced as clickable **Recent** chips in `Agent Studio`), provider preset, model, sanitized base URL (stripping `user:pass@`, `?query`, `#fragment`), POSIX-validated env-var *name* (rejecting raw API keys), and last artifact paths with `0o600` permissions on Unix and Save/Clear controls in **Settings**.
+
 ## [6.3.0] - 2026-12-26
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v6.3.0.md).
