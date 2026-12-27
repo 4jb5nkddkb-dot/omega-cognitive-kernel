@@ -8,73 +8,34 @@
 
 #[path = "omega_dashboard/agent_panel.rs"]
 mod agent_panel;
+#[path = "omega_dashboard/studio.rs"]
+mod studio;
+#[path = "omega_dashboard/theme.rs"]
+mod theme;
 
 use eframe::egui::{self, Color32, RichText};
+use omega_cognitive_kernel::agent::PlanRunOutcome;
 use omega_cognitive_kernel::api::{Kernel, TrajectoryReplaySummary};
 use omega_cognitive_kernel::audit::{AuditEvent, AuditLog, AuditRecord};
 #[cfg(feature = "toml")]
 use omega_cognitive_kernel::config_toml;
 use std::path::PathBuf;
 
-fn setup_cjk_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    let candidates = [
-        r"C:\Windows\Fonts\msyh.ttc",
-        r"C:\Windows\Fonts\msyhbd.ttc",
-        r"C:\Windows\Fonts\simhei.ttf",
-        r"C:\Windows\Fonts\simsun.ttc",
-        r"C:\Windows\Fonts\msjh.ttc",
-        r"C:\Windows\Fonts\seguiemj.ttf",
-        r"C:\Windows\Fonts\segoeui.ttf",
-        "/System/Library/Fonts/PingFang.ttc",
-        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
-    ];
-    let mut loaded = false;
-    for path in candidates {
-        if let Ok(data) = std::fs::read(path) {
-            let name = if path.contains("seguiemj") || path.contains("segoeui") {
-                "emoji_font"
-            } else {
-                "cjk_font"
-            };
-            fonts
-                .font_data
-                .insert(name.to_owned(), egui::FontData::from_owned(data).into());
-            if name == "cjk_font" {
-                fonts
-                    .families
-                    .entry(egui::FontFamily::Proportional)
-                    .or_default()
-                    .insert(0, "cjk_font".to_owned());
-                fonts
-                    .families
-                    .entry(egui::FontFamily::Monospace)
-                    .or_default()
-                    .insert(0, "cjk_font".to_owned());
-                loaded = true;
-            } else {
-                fonts
-                    .families
-                    .entry(egui::FontFamily::Proportional)
-                    .or_default()
-                    .push("emoji_font".to_owned());
-            }
-        }
-    }
-    if loaded {
-        ctx.set_fonts(fonts);
-    }
+#[derive(PartialEq, Clone, Copy)]
+enum NavSection {
+    Studio,
+    PlanHitl,
+    KernelLab,
+    Settings,
 }
 
 #[derive(PartialEq, Clone, Copy)]
-enum Tab {
-    Dashboard,
-    AgentV6,
-    Run,
+enum LabTab {
+    Overview,
+    RunSim,
     Audit,
     Replay,
     Strategies,
-    Settings,
 }
 
 struct WorkspaceSlot {
@@ -121,7 +82,8 @@ fn fixed_point_events_from_rows(rows: &[AuditRecord]) -> Vec<FixedPointEvent> {
 }
 
 struct DashboardApp {
-    tab: Tab,
+    section: NavSection,
+    lab_tab: LabTab,
     kernel: Kernel,
     goal: String,
     steps_to_run: u32,
@@ -141,17 +103,15 @@ struct DashboardApp {
     audit_follow: bool,
     audit_live: Vec<String>,
     fixed_point_events: Vec<FixedPointEvent>,
+    /// v6.4 Agent Studio one-click repo-fix launcher state.
+    studio_panel: studio::StudioPanelState,
     /// v6 Bounded Autonomous Agent PlanGraph & HITL panel state.
     agent_panel: agent_panel::AgentPanelState,
 }
 
 impl DashboardApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        setup_cjk_fonts(&cc.egui_ctx);
-        let mut visuals = egui::Visuals::dark();
-        visuals.window_corner_radius = egui::CornerRadius::same(8);
-        visuals.panel_fill = Color32::from_rgb(16, 18, 24);
-        cc.egui_ctx.set_visuals(visuals);
+        theme::apply_studio_theme(&cc.egui_ctx);
 
         let state = std::env::temp_dir().join("omega-dashboard-state.json");
         let mut kernel = Kernel::with_state_path(&state);
@@ -167,12 +127,13 @@ impl DashboardApp {
             path: state.clone(),
         };
         Self {
-            tab: Tab::Dashboard,
+            section: NavSection::Studio,
+            lab_tab: LabTab::Overview,
             kernel,
             goal: "maintain coherent self-model while acting in world".into(),
             steps_to_run: 8,
             last_log: Vec::new(),
-            status_msg: "ready".into(),
+            status_msg: "Ready — select a Git repo in Agent Studio".into(),
             error: None,
             config_path: None,
             self_modify: false,
@@ -185,6 +146,7 @@ impl DashboardApp {
             audit_follow: false,
             audit_live: Vec::new(),
             fixed_point_events: Vec::new(),
+            studio_panel: studio::StudioPanelState::default(),
             agent_panel: agent_panel::AgentPanelState::default(),
         }
     }
@@ -386,92 +348,289 @@ impl DashboardApp {
 
 impl eframe::App for DashboardApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.heading(RichText::new("Omega Kernel").strong().size(22.0));
-                ui.label(RichText::new("operator console").weak().size(14.0));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // Keep polling active background Studio jobs even when viewing another section.
+        if self.section != NavSection::Studio {
+            if let Some((repo_root, state_path, report)) = self.studio_panel.poll_job() {
+                self.handle_studio_completed(repo_root, state_path, &report);
+            }
+            if self.studio_panel.is_running() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(120));
+            }
+        }
+
+        let waiting_hitl = self.agent_panel.waiting_hitl_count();
+        let studio_running = self.studio_panel.is_running();
+
+        egui::Panel::left("omega_nav_sidebar")
+            .resizable(false)
+            .default_size(214.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme::BG_SIDEBAR)
+                    .stroke(egui::Stroke::new(1.0, theme::BORDER_SUBTLE))
+                    .inner_margin(egui::Margin::same(14)),
+            )
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new("Omega Studio")
+                        .strong()
+                        .size(19.0)
+                        .color(theme::TEXT_PRIMARY),
+                );
+                ui.label(
+                    RichText::new(format!("v{}  ·  Bounded Agent", env!("CARGO_PKG_VERSION")))
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(14.0);
+
+                ui.label(
+                    RichText::new("AGENT v6")
+                        .size(10.5)
+                        .strong()
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(4.0);
+                let studio_label = if studio_running {
+                    "▶  Agent Studio  (running)"
+                } else {
+                    "▶  Agent Studio"
+                };
+                if nav_button(ui, self.section == NavSection::Studio, studio_label) {
+                    self.section = NavSection::Studio;
+                }
+                let plan_label = if waiting_hitl > 0 {
+                    format!("◈  Plan & HITL  [{waiting_hitl}]")
+                } else {
+                    "◈  Plan & HITL".into()
+                };
+                if nav_button_accent(
+                    ui,
+                    self.section == NavSection::PlanHitl,
+                    &plan_label,
+                    if waiting_hitl > 0 {
+                        Some(theme::ACCENT_AMBER)
+                    } else {
+                        None
+                    },
+                ) {
+                    self.section = NavSection::PlanHitl;
+                }
+
+                ui.add_space(14.0);
+                ui.label(
+                    RichText::new("SIMULATOR & SYSTEM")
+                        .size(10.5)
+                        .strong()
+                        .color(theme::TEXT_MUTED),
+                );
+                ui.add_space(4.0);
+                if nav_button(
+                    ui,
+                    self.section == NavSection::KernelLab,
+                    "⚗  Kernel Lab (Sim)",
+                ) {
+                    self.section = NavSection::KernelLab;
+                }
+                if nav_button(ui, self.section == NavSection::Settings, "⚙  Settings") {
+                    self.section = NavSection::Settings;
+                }
+
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     ui.label(
-                        RichText::new(&self.status_msg)
-                            .small()
-                            .color(Color32::from_rgb(140, 180, 255)),
+                        RichText::new("Default L2 · Fail-Closed HITL")
+                            .size(11.0)
+                            .color(theme::TEXT_MUTED),
                     );
+                    if studio_running {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new("Worker active")
+                                    .size(11.5)
+                                    .color(theme::ACCENT_CYAN),
+                            );
+                        });
+                    }
+                    ui.separator();
                 });
             });
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, Tab::Dashboard, "Dashboard");
-                ui.selectable_value(&mut self.tab, Tab::AgentV6, "Agent v6");
-                ui.selectable_value(&mut self.tab, Tab::Run, "Run");
-                ui.selectable_value(&mut self.tab, Tab::Audit, "Audit");
-                ui.selectable_value(&mut self.tab, Tab::Replay, "Replay");
-                ui.selectable_value(&mut self.tab, Tab::Strategies, "Strategies");
-                ui.selectable_value(&mut self.tab, Tab::Settings, "Settings");
-            });
-            ui.add_space(4.0);
-            ui.separator();
 
-            let footer_height = ui.spacing().interact_size.y * 2.0 + ui.spacing().item_spacing.y;
-            let content_size = egui::vec2(
-                ui.available_width(),
-                (ui.available_height() - footer_height).max(0.0),
-            );
-            ui.allocate_ui_with_layout(
-                content_size,
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.set_min_height(content_size.y);
-                    match self.tab {
-                        Tab::Dashboard => self.ui_dashboard(ui),
-                        Tab::AgentV6 => {
-                            let (status, err) = self.agent_panel.ui(ui);
-                            if let Some(msg) = status {
-                                self.status_msg = msg;
-                            }
-                            self.error = err;
-                        }
-                        Tab::Run => self.ui_run(ui),
-                        Tab::Audit => self.ui_audit(ui),
-                        Tab::Replay => self.ui_replay(ui),
-                        Tab::Strategies => self.ui_strategies(ui),
-                        Tab::Settings => self.ui_settings(ui),
-                    }
-                },
-            );
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label(format!("state: {}", self.kernel.state_path().display()));
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme::BG_BASE)
+                    .inner_margin(egui::Margin::symmetric(18, 12)),
+            )
+            .show(ui, |ui| {
+                // Top context bar.
+                ui.horizontal(|ui| {
+                    let active_title = match self.section {
+                        NavSection::Studio => "Agent Studio",
+                        NavSection::PlanHitl => "PlanGraph & HITL Console",
+                        NavSection::KernelLab => "Kernel Lab (L0/L1/L2 Simulator)",
+                        NavSection::Settings => "Settings & Workspaces",
+                    };
+                    ui.label(
+                        RichText::new(active_title)
+                            .strong()
+                            .size(14.0)
+                            .color(theme::ACCENT_BLUE),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(&self.status_msg)
+                                .small()
+                                .color(theme::TEXT_MUTED),
+                        );
+                    });
+                });
+                ui.add_space(4.0);
                 ui.separator();
-                let st = self.kernel.status();
-                ui.label(format!(
-                    "schema={}  steps={}  err={:.3}  self_modify={}",
-                    st.schema_version,
-                    st.total_steps,
-                    st.avg_prediction_error,
-                    st.self_modify_enabled
-                ));
-                if let Some(ref e) = self.error {
-                    ui.colored_label(Color32::from_rgb(255, 120, 120), e);
-                }
+                ui.add_space(6.0);
+
+                let footer_height =
+                    ui.spacing().interact_size.y * 1.8 + ui.spacing().item_spacing.y;
+                let content_size = egui::vec2(
+                    ui.available_width(),
+                    (ui.available_height() - footer_height).max(0.0),
+                );
+                ui.allocate_ui_with_layout(
+                    content_size,
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_min_height(content_size.y);
+                        match self.section {
+                            NavSection::Studio => {
+                                let action = self.studio_panel.ui(ui);
+                                if let Some(msg) = action.status_msg {
+                                    self.status_msg = msg;
+                                }
+                                self.error = action.error_msg;
+                                if let Some((repo_root, state_path, report)) = action.completed_run
+                                {
+                                    self.handle_studio_completed(repo_root, state_path, &report);
+                                }
+                                if action.open_plan_tab {
+                                    self.section = NavSection::PlanHitl;
+                                }
+                            }
+                            NavSection::PlanHitl => {
+                                let (status, err) = self.agent_panel.ui(ui);
+                                if let Some(msg) = status {
+                                    self.status_msg = msg;
+                                }
+                                self.error = err;
+                            }
+                            NavSection::KernelLab => self.ui_kernel_lab(ui),
+                            NavSection::Settings => self.ui_settings(ui),
+                        }
+                    },
+                );
+
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if !self.studio_panel.repo_path.trim().is_empty() {
+                        ui.label(
+                            RichText::new(format!("repo: {}", self.studio_panel.repo_path))
+                                .small()
+                                .color(theme::TEXT_MUTED),
+                        );
+                        ui.separator();
+                    }
+                    let st = self.kernel.status();
+                    ui.label(
+                        RichText::new(format!(
+                            "kernel schema={}  sim_steps={}  self_modify={}",
+                            st.schema_version, st.total_steps, st.self_modify_enabled
+                        ))
+                        .small()
+                        .color(theme::TEXT_MUTED),
+                    );
+                    if let Some(ref e) = self.error {
+                        ui.separator();
+                        ui.colored_label(theme::ACCENT_RED, e);
+                    }
+                });
             });
-        });
     }
 }
 
+fn nav_button(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
+    nav_button_accent(ui, selected, label, None)
+}
+
+fn nav_button_accent(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: &str,
+    accent: Option<Color32>,
+) -> bool {
+    let text_color = if let Some(c) = accent {
+        c
+    } else if selected {
+        theme::TEXT_PRIMARY
+    } else {
+        theme::TEXT_MUTED
+    };
+    let fill = if selected {
+        Color32::from_rgb(33, 52, 86)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke = if selected {
+        egui::Stroke::new(1.0, theme::ACCENT_BLUE)
+    } else {
+        egui::Stroke::NONE
+    };
+    ui.add_sized(
+        [ui.available_width(), 32.0],
+        egui::Button::new(RichText::new(label).size(13.0).color(text_color).strong())
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(egui::CornerRadius::same(7)),
+    )
+    .clicked()
+}
+
 impl DashboardApp {
+    fn handle_studio_completed(
+        &mut self,
+        repo_root: PathBuf,
+        state_path: PathBuf,
+        report: &omega_cognitive_kernel::agent::PlanRunReport,
+    ) {
+        self.agent_panel
+            .sync_from_studio_run(&repo_root, &state_path);
+        if matches!(report.outcome, PlanRunOutcome::PausedForHitl { .. }) {
+            self.section = NavSection::PlanHitl;
+            self.status_msg = "Paused for HITL approval — review and approve/deny below.".into();
+        }
+    }
+
+    fn ui_kernel_lab(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.lab_tab, LabTab::Overview, "Overview");
+            ui.selectable_value(&mut self.lab_tab, LabTab::RunSim, "Run Sim");
+            ui.selectable_value(&mut self.lab_tab, LabTab::Audit, "Audit");
+            ui.selectable_value(&mut self.lab_tab, LabTab::Replay, "Replay");
+            ui.selectable_value(&mut self.lab_tab, LabTab::Strategies, "Strategies");
+        });
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
+        match self.lab_tab {
+            LabTab::Overview => self.ui_dashboard(ui),
+            LabTab::RunSim => self.ui_run(ui),
+            LabTab::Audit => self.ui_audit(ui),
+            LabTab::Replay => self.ui_replay(ui),
+            LabTab::Strategies => self.ui_strategies(ui),
+        }
+    }
+
     fn stat_card(&self, ui: &mut egui::Ui, title: &str, value: &str, accent: Color32) {
-        egui::Frame::NONE
-            .fill(Color32::from_rgb(28, 30, 38))
-            .corner_radius(8)
-            .inner_margin(14.0)
-            .show(ui, |ui| {
-                ui.set_min_width(120.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(title).small().weak());
-                    ui.label(RichText::new(value).size(22.0).color(accent).strong());
-                });
-            });
+        theme::metric_card(ui, title, value, accent);
     }
 
     fn ui_dashboard(&mut self, ui: &mut egui::Ui) {
@@ -580,11 +739,11 @@ impl DashboardApp {
                     Err(e) => self.error = Some(format!("{e}")),
                 }
             }
-            if ui.button("Run").clicked() {
-                self.tab = Tab::Run;
+            if ui.button("Run Sim").clicked() {
+                self.lab_tab = LabTab::RunSim;
             }
             if ui.button("Replay").clicked() {
-                self.tab = Tab::Replay;
+                self.lab_tab = LabTab::Replay;
             }
         });
     }
@@ -911,12 +1070,13 @@ impl DashboardApp {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([980.0, 700.0])
-            .with_title("Omega Kernel Dashboard"),
+            .with_inner_size([1180.0, 760.0])
+            .with_min_inner_size([860.0, 560.0])
+            .with_title("Omega Studio — Cognitive Kernel Dashboard"),
         ..Default::default()
     };
     eframe::run_native(
-        "Omega Kernel Dashboard",
+        "Omega Studio — Cognitive Kernel Dashboard",
         options,
         Box::new(|cc| Ok(Box::new(DashboardApp::new(cc)))),
     )

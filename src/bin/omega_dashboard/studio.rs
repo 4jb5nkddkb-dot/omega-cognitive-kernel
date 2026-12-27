@@ -1,0 +1,1127 @@
+//! `Agent Studio` one-click repository bug-fix launcher (`v6.4` Phase 1).
+//!
+//! Lets operators select a local Git repository, auto-detect its test command,
+//! pick a local or cloud LLM provider (`Ollama`, `OpenAI`, `Anthropic`, `Gemini`),
+//! and run `omega-agent`'s bounded `--goal` loop on a background worker thread
+//! without freezing the GUI.
+
+use crate::theme::{
+    self, ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_GREEN, ACCENT_PURPLE, ACCENT_RED,
+    TEXT_MUTED, TEXT_PRIMARY,
+};
+use eframe::egui::{self, Color32, RichText};
+use omega_cognitive_kernel::agent::{
+    resolve_cli_llm_options, run_repo_fix_goal, AutonomyLevel, GoalFixOptions, PlanRunOutcome,
+    PlanRunReport, RepoFixOptions,
+};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProviderPreset {
+    OllamaLocal,
+    OpenAi,
+    Anthropic,
+    Gemini,
+    CustomOpenAi,
+}
+
+impl ProviderPreset {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::OllamaLocal,
+        Self::OpenAi,
+        Self::Anthropic,
+        Self::Gemini,
+        Self::CustomOpenAi,
+    ];
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::OllamaLocal => "Ollama (Local)",
+            Self::OpenAi => "OpenAI",
+            Self::Anthropic => "Anthropic (Claude)",
+            Self::Gemini => "Google Gemini",
+            Self::CustomOpenAi => "Custom OpenAI-Compatible",
+        }
+    }
+
+    pub(crate) const fn provider_arg(self) -> &'static str {
+        match self {
+            Self::OllamaLocal | Self::OpenAi | Self::CustomOpenAi => "openai",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+        }
+    }
+
+    pub(crate) const fn default_base_url(self) -> &'static str {
+        match self {
+            Self::OllamaLocal => "http://127.0.0.1:11434/v1",
+            Self::OpenAi => "https://api.openai.com/v1",
+            Self::Anthropic => "https://api.anthropic.com",
+            Self::Gemini => "https://generativelanguage.googleapis.com",
+            Self::CustomOpenAi => "https://api.deepseek.com/v1",
+        }
+    }
+
+    pub(crate) const fn default_model(self) -> &'static str {
+        match self {
+            Self::OllamaLocal => "qwen2.5-coder:7b",
+            Self::OpenAi => "gpt-4o",
+            Self::Anthropic => "claude-sonnet-4-5",
+            Self::Gemini => "gemini-2.5-pro",
+            Self::CustomOpenAi => "deepseek-coder",
+        }
+    }
+
+    pub(crate) const fn default_api_key_env(self) -> &'static str {
+        match self {
+            Self::OllamaLocal => "",
+            Self::OpenAi | Self::CustomOpenAi => "OPENAI_API_KEY",
+            Self::Anthropic => "ANTHROPIC_API_KEY",
+            Self::Gemini => "GEMINI_API_KEY",
+        }
+    }
+
+    pub(crate) const fn requires_api_key(self) -> bool {
+        !matches!(self, Self::OllamaLocal)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RepoSummary {
+    pub is_git_repo: bool,
+    pub branch: String,
+    pub dirty_count: usize,
+    pub project_kind: &'static str,
+    pub suggested_test_cmd: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct StudioRunFinished {
+    pub repo_root: PathBuf,
+    pub state_path: PathBuf,
+    pub elapsed: Duration,
+    pub result: Result<PlanRunReport, String>,
+}
+
+pub(crate) struct StudioJob {
+    pub started_at: Instant,
+    pub goal_preview: String,
+    rx: Receiver<StudioRunFinished>,
+}
+
+pub(crate) struct StudioPanelState {
+    pub repo_path: String,
+    pub repo_summary: Option<RepoSummary>,
+    pub objective: String,
+    pub test_cmd: String,
+    pub target_files_csv: String,
+    pub preset: ProviderPreset,
+    pub base_url: String,
+    pub model: String,
+    pub verifier_model: String,
+    pub api_key_env: String,
+    pub max_replans: u32,
+    pub timeout_secs: u64,
+    pub include_git_push: bool,
+    pub allow_insecure_http: bool,
+    pub skip_verifier: bool,
+    pub use_memory: bool,
+    pub state_path: String,
+    pub memory_path: String,
+    pub autonomy_level: AutonomyLevel,
+    pub active_job: Option<StudioJob>,
+    pub last_report: Option<PlanRunReport>,
+    pub last_elapsed: Option<Duration>,
+    pub last_error: Option<String>,
+    pub last_status: String,
+}
+
+impl Default for StudioPanelState {
+    fn default() -> Self {
+        let preset = ProviderPreset::OllamaLocal;
+        let default_dir = std::env::temp_dir().join("omega-studio").join("default");
+        Self {
+            repo_path: String::new(),
+            repo_summary: None,
+            objective: String::new(),
+            test_cmd: String::new(),
+            target_files_csv: String::new(),
+            preset,
+            base_url: preset.default_base_url().into(),
+            model: preset.default_model().into(),
+            verifier_model: String::new(),
+            api_key_env: preset.default_api_key_env().into(),
+            max_replans: 2,
+            timeout_secs: 90,
+            include_git_push: false,
+            allow_insecure_http: false,
+            skip_verifier: false,
+            use_memory: true,
+            state_path: default_dir.join("plan_state.json").display().to_string(),
+            memory_path: default_dir.join("memory.json").display().to_string(),
+            autonomy_level: AutonomyLevel::L2BoundedReversible,
+            active_job: None,
+            last_report: None,
+            last_elapsed: None,
+            last_error: None,
+            last_status: "Select a local Git repository to start an autonomous fix.".into(),
+        }
+    }
+}
+
+pub(crate) struct StudioUiAction {
+    pub completed_run: Option<(PathBuf, PathBuf, PlanRunReport)>,
+    pub open_plan_tab: bool,
+    pub status_msg: Option<String>,
+    pub error_msg: Option<String>,
+}
+
+impl StudioPanelState {
+    pub(crate) fn is_running(&self) -> bool {
+        self.active_job.is_some()
+    }
+
+    pub(crate) fn apply_preset(&mut self, preset: ProviderPreset) {
+        self.preset = preset;
+        self.base_url = preset.default_base_url().into();
+        self.model = preset.default_model().into();
+        self.api_key_env = preset.default_api_key_env().into();
+    }
+
+    pub(crate) fn set_repo_path(&mut self, path: &Path) {
+        self.repo_path = path.display().to_string();
+        let summary = detect_repo_summary(path);
+        if self.test_cmd.trim().is_empty() && !summary.suggested_test_cmd.is_empty() {
+            self.test_cmd = summary.suggested_test_cmd.clone();
+        }
+        let (state_p, mem_p) = default_artifact_paths_for_repo(path);
+        self.state_path = state_p.display().to_string();
+        self.memory_path = mem_p.display().to_string();
+        self.last_status = if summary.is_git_repo {
+            format!(
+                "Repo ready: {} ({}, {} dirty)",
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("repo"),
+                summary.branch,
+                summary.dirty_count
+            )
+        } else {
+            "Selected folder is not a Git repository (missing .git).".into()
+        };
+        self.repo_summary = Some(summary);
+        self.last_error = None;
+    }
+
+    pub(crate) fn refresh_repo_summary(&mut self) {
+        let trimmed = self.repo_path.trim();
+        if trimmed.is_empty() {
+            self.repo_summary = None;
+            return;
+        }
+        let path = PathBuf::from(trimmed);
+        let summary = detect_repo_summary(&path);
+        if self.test_cmd.trim().is_empty() && !summary.suggested_test_cmd.is_empty() {
+            self.test_cmd = summary.suggested_test_cmd.clone();
+        }
+        self.repo_summary = Some(summary);
+    }
+
+    pub(crate) fn api_key_env_ready(&self) -> Option<(String, bool)> {
+        let env_name = self.api_key_env.trim();
+        if env_name.is_empty() {
+            return None;
+        }
+        let ready = std::env::var(env_name)
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        Some((env_name.to_string(), ready))
+    }
+
+    pub(crate) fn build_goal_request(&self) -> Result<(PathBuf, PathBuf, GoalFixOptions), String> {
+        let repo_trimmed = self.repo_path.trim();
+        if repo_trimmed.is_empty() {
+            return Err("Select a target Git repository first.".into());
+        }
+        let repo_root = PathBuf::from(repo_trimmed);
+        if !repo_root.join(".git").exists() {
+            return Err(format!(
+                "'{}' is not a Git repository (missing .git).",
+                repo_root.display()
+            ));
+        }
+        let objective = self.objective.trim();
+        if objective.is_empty() {
+            return Err("Enter a bug-fix goal before starting.".into());
+        }
+        let test_command: Vec<String> = self
+            .test_cmd
+            .split_whitespace()
+            .map(ToString::to_string)
+            .collect();
+        if test_command.is_empty() {
+            return Err(
+                "Enter an allowlisted test command (e.g. `cargo test` or `pytest`).".into(),
+            );
+        }
+        let model_trimmed = self.model.trim();
+        if model_trimmed.is_empty() {
+            return Err("Model name must not be empty.".into());
+        }
+
+        let base_url_opt = {
+            let trimmed = self.base_url.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        };
+        let verifier_opt = {
+            let trimmed = self.verifier_model.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        };
+        let env_opt = {
+            let trimmed = self.api_key_env.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        };
+
+        let llm = resolve_cli_llm_options(
+            self.preset.provider_arg(),
+            base_url_opt,
+            Some(model_trimmed),
+            verifier_opt,
+            env_opt,
+            self.timeout_secs.max(5),
+            0,
+            0,
+            self.allow_insecure_http,
+        )
+        .map_err(|e| format!("{e}"))?;
+
+        let state_trimmed = self.state_path.trim();
+        let state_path = if state_trimmed.is_empty() {
+            default_artifact_paths_for_repo(&repo_root).0
+        } else {
+            PathBuf::from(state_trimmed)
+        };
+        let memory_path = if self.use_memory && !self.memory_path.trim().is_empty() {
+            Some(PathBuf::from(self.memory_path.trim()))
+        } else {
+            None
+        };
+        let target_files: Vec<String> = self
+            .target_files_csv
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .collect();
+
+        Ok((
+            repo_root,
+            state_path,
+            GoalFixOptions {
+                objective: objective.to_string(),
+                test_command,
+                target_files,
+                max_replans: self.max_replans,
+                include_destructive_push: self.include_git_push,
+                base: RepoFixOptions {
+                    level: self.autonomy_level,
+                    memory_path,
+                    llm,
+                    skip_verifier: self.skip_verifier,
+                },
+            },
+        ))
+    }
+
+    pub(crate) fn start_background_run(&mut self) -> Result<(), String> {
+        if self.active_job.is_some() {
+            return Err("A repository fix job is already running.".into());
+        }
+        let (repo_root, state_path, opts) = self.build_goal_request()?;
+        let (tx, rx) = mpsc::channel();
+        let started_at = Instant::now();
+        let goal_preview = opts.objective.clone();
+
+        thread::spawn(move || {
+            let run_start = Instant::now();
+            let result =
+                run_repo_fix_goal(&repo_root, &state_path, &opts).map_err(|e| format!("{e}"));
+            let _ = tx.send(StudioRunFinished {
+                repo_root,
+                state_path,
+                elapsed: run_start.elapsed(),
+                result,
+            });
+        });
+
+        self.last_error = None;
+        self.last_status = "Running autonomous repo-fix in background…".into();
+        self.active_job = Some(StudioJob {
+            started_at,
+            goal_preview,
+            rx,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn poll_job(&mut self) -> Option<(PathBuf, PathBuf, PlanRunReport)> {
+        let finished = {
+            let job = self.active_job.as_ref()?;
+            match job.rx.try_recv() {
+                Ok(done) => Some(done),
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => {
+                    self.active_job = None;
+                    self.last_error = Some("Background worker thread exited unexpectedly.".into());
+                    self.last_status = "Run failed (worker disconnected).".into();
+                    return None;
+                }
+            }
+        };
+
+        self.active_job = None;
+        let done = finished?;
+        self.last_elapsed = Some(done.elapsed);
+        self.refresh_repo_summary();
+
+        match done.result {
+            Ok(report) => {
+                self.last_error = None;
+                self.last_status = format!(
+                    "Finished in {:.1}s — {} (steps={}, rollbacks={}, replans={}, tokens={})",
+                    done.elapsed.as_secs_f64(),
+                    short_outcome(&report.outcome),
+                    report.steps_executed,
+                    report.rollbacks_performed,
+                    report.replans_applied,
+                    report.reasoning_ledger.total_tokens,
+                );
+                self.last_report = Some(report.clone());
+                Some((done.repo_root, done.state_path, report))
+            }
+            Err(err) => {
+                self.last_error = Some(err);
+                self.last_status = format!("Run failed after {:.1}s.", done.elapsed.as_secs_f64());
+                None
+            }
+        }
+    }
+
+    pub(crate) fn ui(&mut self, ui: &mut egui::Ui) -> StudioUiAction {
+        let completed_run = self.poll_job();
+        if self.active_job.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(120));
+        }
+
+        let mut open_plan_tab = false;
+
+        theme::section_header(
+            ui,
+            "Agent Studio — Bounded Autonomous Repo Fixer",
+            "Point at any local Git repo, pick a model, and run reversible edits with automatic checkpoint rollback and fail-closed HITL gates.",
+        );
+
+        egui::ScrollArea::vertical()
+            .id_salt("studio_main_scroll")
+            .show(ui, |ui| {
+                // Card 1: Target Repository & Test Verification.
+                theme::card_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("1. Target Repository & Verification")
+                            .strong()
+                            .size(14.0)
+                            .color(ACCENT_BLUE),
+                    );
+                    ui.add_space(4.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label("Git repo:");
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.repo_path)
+                                .desired_width(420.0)
+                                .hint_text("/path/to/your-git-repository"),
+                        );
+                        if resp.lost_focus() && !self.repo_path.trim().is_empty() {
+                            self.refresh_repo_summary();
+                        }
+                        if ui.button("Select folder…").clicked() {
+                            if let Some(dir) = rfd::FileDialog::new()
+                                .set_title("Select target Git repository")
+                                .pick_folder()
+                            {
+                                self.set_repo_path(&dir);
+                            }
+                        }
+                        if ui.button("Scan").clicked() {
+                            self.refresh_repo_summary();
+                        }
+                    });
+
+                    if let Some(ref summary) = self.repo_summary {
+                        ui.horizontal_wrapped(|ui| {
+                            if summary.is_git_repo {
+                                theme::pill_badge(
+                                    ui,
+                                    &format!("git: {}", summary.branch),
+                                    ACCENT_GREEN,
+                                    Color32::from_rgb(20, 48, 34),
+                                );
+                                theme::pill_badge(
+                                    ui,
+                                    summary.project_kind,
+                                    ACCENT_CYAN,
+                                    Color32::from_rgb(18, 44, 48),
+                                );
+                                if summary.dirty_count == 0 {
+                                    theme::pill_badge(
+                                        ui,
+                                        "working tree clean",
+                                        ACCENT_GREEN,
+                                        Color32::from_rgb(20, 48, 34),
+                                    );
+                                } else {
+                                    theme::pill_badge(
+                                        ui,
+                                        &format!("{} uncommitted file(s)", summary.dirty_count),
+                                        ACCENT_AMBER,
+                                        Color32::from_rgb(56, 42, 16),
+                                    );
+                                }
+                            } else {
+                                theme::pill_badge(
+                                    ui,
+                                    "Not a Git repository (.git missing)",
+                                    ACCENT_RED,
+                                    Color32::from_rgb(60, 22, 24),
+                                );
+                            }
+                        });
+                    }
+
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Test cmd:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.test_cmd)
+                                .desired_width(420.0)
+                                .hint_text("cargo test  |  pytest  |  python3 -B -m unittest  |  npm test  |  go test ./..."),
+                        );
+                    });
+
+                    ui.add_space(4.0);
+                    ui.label("Bug-fix objective (--goal):");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.objective)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Describe the bug or failing test clearly (e.g. Fix off-by-one tax calculation in billing.py so unit tests pass)."),
+                    );
+                });
+
+                ui.add_space(10.0);
+
+                // Card 2: LLM Provider & Safety Controls.
+                theme::card_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("2. Model Provider & Safety Guardrails")
+                            .strong()
+                            .size(14.0)
+                            .color(ACCENT_PURPLE),
+                    );
+                    ui.add_space(4.0);
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Provider:");
+                        for preset in ProviderPreset::ALL {
+                            if ui
+                                .selectable_label(self.preset == preset, preset.label())
+                                .clicked()
+                            {
+                                self.apply_preset(preset);
+                            }
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label("Model:    ");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.model)
+                                .desired_width(220.0)
+                                .hint_text("claude-sonnet-4-5 / gemini-2.5-pro / qwen2.5-coder:7b"),
+                        );
+                        ui.label("Base URL:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.base_url)
+                                .desired_width(280.0),
+                        );
+                    });
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Key env: ");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.api_key_env)
+                                .desired_width(180.0)
+                                .hint_text("(optional for local Ollama)"),
+                        );
+                        match self.api_key_env_ready() {
+                            Some((name, true)) => {
+                                theme::pill_badge(
+                                    ui,
+                                    &format!("✓ ${name} detected"),
+                                    ACCENT_GREEN,
+                                    Color32::from_rgb(20, 48, 34),
+                                );
+                            }
+                            Some((name, false)) if self.preset.requires_api_key() => {
+                                theme::pill_badge(
+                                    ui,
+                                    &format!("⚠ ${name} not set in environment"),
+                                    ACCENT_AMBER,
+                                    Color32::from_rgb(56, 42, 16),
+                                );
+                            }
+                            Some((name, false)) => {
+                                theme::pill_badge(
+                                    ui,
+                                    &format!("${name} unset (optional)"),
+                                    TEXT_MUTED,
+                                    Color32::from_rgb(29, 35, 49),
+                                );
+                            }
+                            None => {
+                                theme::pill_badge(
+                                    ui,
+                                    "Local / unauthenticated endpoint",
+                                    ACCENT_CYAN,
+                                    Color32::from_rgb(18, 44, 48),
+                                );
+                            }
+                        }
+                    });
+
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(
+                            &mut self.include_git_push,
+                            "Append `git_push` (forces fail-closed HITL pause before remote push)",
+                        );
+                        ui.checkbox(&mut self.use_memory, "Persist HybridMemoryStore lessons");
+                    });
+
+                    egui::CollapsingHeader::new("Advanced options (state paths, replans, target files, verifier)")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label("Max replans:");
+                                ui.add(egui::DragValue::new(&mut self.max_replans).range(0..=8));
+                                ui.label("Timeout (s):");
+                                ui.add(egui::DragValue::new(&mut self.timeout_secs).range(10..=600));
+                                ui.label("Autonomy:");
+                                egui::ComboBox::from_id_salt("studio_autonomy_combo")
+                                    .selected_text(self.autonomy_level.as_str())
+                                    .show_ui(ui, |ui| {
+                                        for lvl in [
+                                            AutonomyLevel::L1Suggest,
+                                            AutonomyLevel::L2BoundedReversible,
+                                            AutonomyLevel::L3ScopedAutonomous,
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut self.autonomy_level,
+                                                lvl,
+                                                lvl.as_str(),
+                                            );
+                                        }
+                                    });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Target files (comma-separated, optional):");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.target_files_csv)
+                                        .desired_width(320.0)
+                                        .hint_text("auto-explored when blank"),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Verifier model (optional):");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.verifier_model)
+                                        .desired_width(220.0)
+                                        .hint_text("defaults to primary model"),
+                                );
+                                ui.checkbox(&mut self.skip_verifier, "Skip Verifier");
+                                ui.checkbox(&mut self.allow_insecure_http, "Allow non-loopback HTTP");
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("State file:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.state_path)
+                                        .desired_width(420.0),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Memory file:");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.memory_path)
+                                        .desired_width(420.0),
+                                );
+                            });
+                        });
+                });
+
+                ui.add_space(10.0);
+
+                // Action Bar.
+                ui.horizontal(|ui| {
+                    let running = self.is_running();
+                    let run_btn = ui.add_enabled(
+                        !running,
+                        egui::Button::new(
+                            RichText::new(if running {
+                                "Running Autonomous Fix…"
+                            } else {
+                                "▶  Start Autonomous Fix"
+                            })
+                            .strong()
+                            .size(14.0)
+                            .color(if running { TEXT_MUTED } else { TEXT_PRIMARY }),
+                        )
+                        .fill(if running {
+                            Color32::from_rgb(35, 42, 56)
+                        } else {
+                            Color32::from_rgb(32, 92, 184)
+                        })
+                        .min_size(egui::vec2(210.0, 34.0)),
+                    );
+                    if run_btn.clicked() {
+                        if let Err(err) = self.start_background_run() {
+                            self.last_error = Some(err);
+                        }
+                    }
+
+                    if let Some(ref job) = self.active_job {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(format!(
+                                "Elapsed {:.1}s — {}",
+                                job.started_at.elapsed().as_secs_f64(),
+                                truncate_text(&job.goal_preview, 64)
+                            ))
+                            .color(ACCENT_CYAN),
+                        );
+                    } else if self.last_report.is_some()
+                        && ui.button("Open Plan & HITL View →").clicked()
+                    {
+                        open_plan_tab = true;
+                    }
+                });
+
+                if let Some(ref err) = self.last_error {
+                    ui.add_space(6.0);
+                    egui::Frame::NONE
+                        .fill(Color32::from_rgb(58, 22, 24))
+                        .stroke(egui::Stroke::new(1.0, ACCENT_RED))
+                        .corner_radius(egui::CornerRadius::same(8))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(format!("Run Error: {err}")).color(ACCENT_RED));
+                        });
+                }
+
+                // Last Run Summary Card.
+                if let Some(ref report) = self.last_report {
+                    ui.add_space(10.0);
+                    theme::card_frame().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Latest Run Result")
+                                    .strong()
+                                    .size(14.0)
+                                    .color(TEXT_PRIMARY),
+                            );
+                            let (badge_txt, badge_fg, badge_bg) = outcome_badge(&report.outcome);
+                            theme::pill_badge(ui, badge_txt, badge_fg, badge_bg);
+                            if let Some(elapsed) = self.last_elapsed {
+                                ui.label(
+                                    RichText::new(format!("{:.1}s", elapsed.as_secs_f64()))
+                                        .small()
+                                        .color(TEXT_MUTED),
+                                );
+                            }
+                            if ui.button("Inspect PlanGraph & Approve/Deny →").clicked() {
+                                open_plan_tab = true;
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            theme::metric_card(
+                                ui,
+                                "Steps",
+                                &report.steps_executed.to_string(),
+                                ACCENT_BLUE,
+                            );
+                            theme::metric_card(
+                                ui,
+                                "Rollbacks",
+                                &report.rollbacks_performed.to_string(),
+                                if report.rollbacks_performed > 0 {
+                                    ACCENT_AMBER
+                                } else {
+                                    ACCENT_GREEN
+                                },
+                            );
+                            theme::metric_card(
+                                ui,
+                                "Replans",
+                                &report.replans_applied.to_string(),
+                                ACCENT_PURPLE,
+                            );
+                            theme::metric_card(
+                                ui,
+                                "Tokens",
+                                &report.reasoning_ledger.total_tokens.to_string(),
+                                ACCENT_CYAN,
+                            );
+                        });
+                        if !report.trace.is_empty() {
+                            ui.add_space(6.0);
+                            egui::CollapsingHeader::new(format!(
+                                "Execution trace ({} events)",
+                                report.trace.len()
+                            ))
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                for entry in &report.trace {
+                                    ui.monospace(
+                                        RichText::new(format!(
+                                            "[{}] {} — {}",
+                                            entry.event,
+                                            entry.node_id,
+                                            truncate_text(&entry.detail, 120)
+                                        ))
+                                        .small(),
+                                    );
+                                }
+                            });
+                        }
+                    });
+                }
+            });
+
+        StudioUiAction {
+            completed_run,
+            open_plan_tab,
+            status_msg: Some(self.last_status.clone()),
+            error_msg: self.last_error.clone(),
+        }
+    }
+}
+
+pub(crate) fn detect_default_test_command(repo_root: &Path) -> (&'static str, String) {
+    if repo_root.join("Cargo.toml").exists() {
+        return ("Rust (Cargo)", "cargo test".into());
+    }
+    if repo_root.join("go.mod").exists() {
+        return ("Go", "go test ./...".into());
+    }
+    if repo_root.join("package.json").exists() {
+        return ("Node.js", "npm test".into());
+    }
+    if repo_root.join("pytest.ini").exists() || repo_root.join("pyproject.toml").exists() {
+        return ("Python", "pytest".into());
+    }
+    if let Ok(entries) = std::fs::read_dir(repo_root) {
+        let has_py_unittest = entries.flatten().any(|e| {
+            let name = e.file_name();
+            let s = name.to_string_lossy();
+            s.starts_with("test_") && s.ends_with(".py")
+        });
+        if has_py_unittest {
+            return ("Python (unittest)", "python3 -B -m unittest".into());
+        }
+    }
+    ("Generic Git", String::new())
+}
+
+pub(crate) fn detect_repo_summary(repo_root: &Path) -> RepoSummary {
+    let is_git_repo = repo_root.join(".git").exists();
+    let (project_kind, suggested_test_cmd) = detect_default_test_command(repo_root);
+    if !is_git_repo {
+        return RepoSummary {
+            is_git_repo: false,
+            branch: "-".into(),
+            dirty_count: 0,
+            project_kind,
+            suggested_test_cmd,
+        };
+    }
+
+    let branch = Command::new("git")
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(repo_root)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "HEAD".into());
+
+    let dirty_count = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(repo_root)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .count()
+        })
+        .unwrap_or(0);
+
+    RepoSummary {
+        is_git_repo: true,
+        branch,
+        dirty_count,
+        project_kind,
+        suggested_test_cmd,
+    }
+}
+
+/// Computes out-of-repo default `(plan_state.json, memory.json)` paths inside `temp_dir()/omega-studio/`
+/// so GUI runs never dirty the target repository's working tree.
+pub(crate) fn default_artifact_paths_for_repo(repo_root: &Path) -> (PathBuf, PathBuf) {
+    let raw_name = repo_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("repo");
+    let sanitized: String = raw_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let dir = std::env::temp_dir()
+        .join("omega-studio")
+        .join(if sanitized.is_empty() {
+            "repo".into()
+        } else {
+            sanitized
+        });
+    (dir.join("plan_state.json"), dir.join("memory.json"))
+}
+
+fn short_outcome(outcome: &PlanRunOutcome) -> &'static str {
+    match outcome {
+        PlanRunOutcome::Completed => "Completed",
+        PlanRunOutcome::PausedForHitl { .. } => "Paused for HITL Approval",
+        PlanRunOutcome::Halted { .. } => "Halted by Policy",
+        PlanRunOutcome::Failed { .. } => "Failed",
+    }
+}
+
+fn outcome_badge(outcome: &PlanRunOutcome) -> (&'static str, Color32, Color32) {
+    match outcome {
+        PlanRunOutcome::Completed => ("COMPLETED", ACCENT_GREEN, Color32::from_rgb(20, 48, 34)),
+        PlanRunOutcome::PausedForHitl { .. } => {
+            ("HITL APPROVAL", ACCENT_AMBER, Color32::from_rgb(56, 42, 16))
+        }
+        PlanRunOutcome::Halted { .. } => ("HALTED", ACCENT_RED, Color32::from_rgb(60, 22, 24)),
+        PlanRunOutcome::Failed { .. } => ("FAILED", ACCENT_RED, Color32::from_rgb(60, 22, 24)),
+    }
+}
+
+fn truncate_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars).collect();
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omega_cognitive_kernel::agent::LlmApiProtocol;
+    use std::fs;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(prefix: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "{prefix}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .expect("spawn git");
+        assert!(status.success(), "git {args:?} failed");
+    }
+
+    #[test]
+    fn detects_project_test_commands_and_places_state_outside_repo() {
+        let tmp = make_temp_dir("omega-studio-detect");
+        let rust_dir = tmp.join("my_rust_app");
+        let py_dir = tmp.join("my_py_app");
+        let node_dir = tmp.join("my_node_app");
+        let go_dir = tmp.join("my_go_app");
+        for d in [&rust_dir, &py_dir, &node_dir, &go_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(rust_dir.join("Cargo.toml"), "[package]\nname=\"x\"\n").unwrap();
+        fs::write(py_dir.join("test_math.py"), "import unittest\n").unwrap();
+        fs::write(node_dir.join("package.json"), "{}").unwrap();
+        fs::write(go_dir.join("go.mod"), "module x\n").unwrap();
+
+        assert_eq!(detect_default_test_command(&rust_dir).1, "cargo test");
+        assert_eq!(
+            detect_default_test_command(&py_dir).1,
+            "python3 -B -m unittest"
+        );
+        assert_eq!(detect_default_test_command(&node_dir).1, "npm test");
+        assert_eq!(detect_default_test_command(&go_dir).1, "go test ./...");
+
+        let (state_p, mem_p) = default_artifact_paths_for_repo(&rust_dir);
+        assert!(!state_p.starts_with(&rust_dir));
+        assert!(!mem_p.starts_with(&rust_dir));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn studio_presets_and_validation_enforce_protocols_fail_closed() {
+        let tmp = make_temp_dir("omega-studio-presets");
+        let repo = tmp.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git_ok(&repo, &["init", "-q"]);
+
+        let mut studio = StudioPanelState::default();
+        // Empty repo fails closed.
+        assert!(studio.build_goal_request().is_err());
+
+        studio.set_repo_path(&repo);
+        studio.objective = "Fix failing test".into();
+        studio.test_cmd = "cargo test".into();
+
+        studio.apply_preset(ProviderPreset::Anthropic);
+        let (_, _, ant_opts) = studio.build_goal_request().expect("anthropic request");
+        assert_eq!(
+            ant_opts.base.llm.as_ref().unwrap().protocol,
+            LlmApiProtocol::AnthropicMessages
+        );
+
+        studio.apply_preset(ProviderPreset::Gemini);
+        let (_, _, gem_opts) = studio.build_goal_request().expect("gemini request");
+        assert_eq!(
+            gem_opts.base.llm.as_ref().unwrap().protocol,
+            LlmApiProtocol::GoogleGemini
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn studio_background_worker_runs_goal_fix_and_returns_hitl_report() {
+        let tmp = make_temp_dir("omega-studio-bg");
+        let repo = tmp.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join(".gitignore"), "__pycache__/\n*.pyc\n").unwrap();
+        fs::write(repo.join("calc.py"), "def add_one(x):\n    return x + 2\n").unwrap();
+        fs::write(
+            repo.join("test_calc.py"),
+            "import unittest\nfrom calc import add_one\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add_one(3), 4)\n\nif __name__ == '__main__':\n    unittest.main()\n",
+        )
+        .unwrap();
+        git_ok(&repo, &["init", "-q"]);
+        git_ok(&repo, &["config", "user.email", "studio@example.com"]);
+        git_ok(&repo, &["config", "user.name", "Omega Studio"]);
+        git_ok(&repo, &["add", "."]);
+        git_ok(&repo, &["commit", "-q", "-m", "initial buggy repo"]);
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("addr");
+        let completion = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": serde_json::json!({
+                        "summary": "Fix add_one",
+                        "patches": [{
+                            "relative_path": "calc.py",
+                            "search": "return x + 2",
+                            "replace": "return x + 1"
+                        }]
+                    }).to_string()
+                }
+            }],
+            "usage": {"prompt_tokens": 80, "completion_tokens": 40, "total_tokens": 120}
+        })
+        .to_string();
+
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{completion}",
+                completion.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let mut studio = StudioPanelState::default();
+        studio.set_repo_path(&repo);
+        studio.objective = "Fix add_one off-by-one bug".into();
+        studio.test_cmd = "python3 -B -m unittest test_calc.py".into();
+        studio.base_url = format!("http://{addr}/v1");
+        studio.model = "mock-studio".into();
+        studio.include_git_push = true;
+        studio.use_memory = false;
+
+        studio
+            .start_background_run()
+            .expect("launch background job");
+        assert!(studio.is_running());
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let completed = loop {
+            if let Some(done) = studio.poll_job() {
+                break done;
+            }
+            assert!(Instant::now() < deadline, "background job timed out");
+            thread::sleep(Duration::from_millis(25));
+        };
+        server.join().expect("server");
+
+        assert!(!studio.is_running());
+        assert!(matches!(
+            completed.2.outcome,
+            PlanRunOutcome::PausedForHitl { ref node_id, .. } if node_id == "git_push"
+        ));
+        assert!(fs::read_to_string(repo.join("calc.py"))
+            .unwrap()
+            .contains("return x + 1"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
