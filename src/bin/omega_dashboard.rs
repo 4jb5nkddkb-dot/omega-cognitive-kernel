@@ -8,6 +8,8 @@
 
 #[path = "omega_dashboard/agent_panel.rs"]
 mod agent_panel;
+#[path = "omega_dashboard/diff_view.rs"]
+mod diff_view;
 #[path = "omega_dashboard/studio.rs"]
 mod studio;
 #[path = "omega_dashboard/theme.rs"]
@@ -348,7 +350,7 @@ impl DashboardApp {
 
 impl eframe::App for DashboardApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Keep polling active background Studio jobs even when viewing another section.
+        // Keep polling active background Studio & HITL jobs even when viewing another section.
         if self.section != NavSection::Studio {
             if let Some((repo_root, state_path, report)) = self.studio_panel.poll_job() {
                 self.handle_studio_completed(repo_root, state_path, &report);
@@ -358,8 +360,21 @@ impl eframe::App for DashboardApp {
                     .request_repaint_after(std::time::Duration::from_millis(120));
             }
         }
+        if self.section != NavSection::PlanHitl {
+            if self.agent_panel.poll_hitl_job() {
+                self.status_msg = self.agent_panel.last_status.clone();
+                if let Some(ref err) = self.agent_panel.last_error {
+                    self.error = Some(err.clone());
+                }
+            }
+            if self.agent_panel.is_hitl_running() {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(120));
+            }
+        }
 
         let waiting_hitl = self.agent_panel.waiting_hitl_count();
+        let hitl_running = self.agent_panel.is_hitl_running();
         let studio_running = self.studio_panel.is_running();
 
         egui::Panel::left("omega_nav_sidebar")
@@ -400,7 +415,9 @@ impl eframe::App for DashboardApp {
                 if nav_button(ui, self.section == NavSection::Studio, studio_label) {
                     self.section = NavSection::Studio;
                 }
-                let plan_label = if waiting_hitl > 0 {
+                let plan_label = if hitl_running {
+                    "◈  Plan & HITL  (resuming)".into()
+                } else if waiting_hitl > 0 {
                     format!("◈  Plan & HITL  [{waiting_hitl}]")
                 } else {
                     "◈  Plan & HITL".into()
@@ -409,7 +426,9 @@ impl eframe::App for DashboardApp {
                     ui,
                     self.section == NavSection::PlanHitl,
                     &plan_label,
-                    if waiting_hitl > 0 {
+                    if hitl_running {
+                        Some(theme::ACCENT_CYAN)
+                    } else if waiting_hitl > 0 {
                         Some(theme::ACCENT_AMBER)
                     } else {
                         None
