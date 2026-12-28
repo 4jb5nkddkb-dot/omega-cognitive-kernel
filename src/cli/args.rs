@@ -302,187 +302,13 @@ pub(crate) enum Commands {
         json: bool,
     },
     /// Run a native JSON-RPC 2.0 MCP stdio guardrail server backed by file or SQLite persistence.
-    McpServe {
-        /// Guard mode: keep, shadow (default), or active.
-        #[arg(long, default_value = "shadow")]
-        mode: String,
-        /// Built-in guardrail template (`api-gateway`, `agent-tools`, or `strict-safe`).
-        /// Automatically provides sensible baseline parameters and safety bounds; explicit
-        /// `--baseline-json` or `--bounds-json` overrides the template values.
-        #[arg(long)]
-        template: Option<String>,
-        /// Print all built-in `--template` presets and exit.
-        #[arg(long)]
-        list_templates: bool,
-        /// Baseline policy parameters as a JSON object (overrides `--template` baseline when provided).
-        #[arg(long)]
-        baseline_json: Option<String>,
-        /// Optional per-parameter safety bounds JSON object ({"param":{"min":...,"max":...,"max_step_delta":...}}).
-        #[arg(long)]
-        bounds_json: Option<String>,
-        /// Optional directory for multi-route ScopedAdaptiveGuard persistence (one `<scope>.json` or `<scope>.db` per scope).
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-        /// Persistence backend for `--state-dir`: `json` (default) or `sqlite` (requires `sqlite` / `sqlite-bundled` feature).
-        #[arg(long, default_value = "json")]
-        state_dir_backend: String,
-        /// Tenant team identifier for isolated `--state-dir` storage.
-        #[arg(long, default_value = "default")]
-        team: String,
-        /// Tenant project identifier for isolated `--state-dir` storage.
-        #[arg(long, default_value = "default")]
-        project: String,
-        /// Tenant environment identifier (e.g. `dev`, `staging`, `prod`).
-        #[arg(long, default_value = "dev")]
-        env: String,
-        /// Optional HA lease backend (`none`, `etcd`, or `consul`) for multi-instance failover.
-        #[arg(long, default_value = "none")]
-        lease_backend: String,
-        /// HA lease backend endpoint URL (required when `--lease-backend` is `etcd` or `consul`).
-        #[arg(long)]
-        lease_endpoint: Option<String>,
-        /// HA lease key name.
-        #[arg(long, default_value = "omega/mcp-guard/leader")]
-        lease_key: String,
-        /// Unique HA holder ID for this `mcp-serve` instance.
-        #[arg(long)]
-        lease_holder: Option<String>,
-        /// HA lease TTL in seconds (default: 15s; failover upper bound N = 30s).
-        #[arg(long, default_value_t = 15)]
-        lease_ttl_secs: u64,
-        /// Encrypt local `--state-dir` snapshot with XChaCha20-Poly1305 (`Vault`) using `--state-key` or `OMEGA_STATE_KEY`.
-        #[arg(long)]
-        encrypt_state: bool,
-        /// Secret key (>= 16 chars) for `--encrypt-state` (fallback: `OMEGA_STATE_KEY`).
-        #[arg(long)]
-        state_key: Option<String>,
-    },
+    McpServe(Box<McpServeArgs>),
     /// Run a transparent JSON-RPC 2.0 MCP guardrail proxy wrapping any existing stdio or HTTP MCP server.
-    McpProxy {
-        /// Upstream stdio MCP server command (e.g. "npx -y @modelcontextprotocol/server-filesystem /tmp").
-        #[arg(long)]
-        upstream: Option<String>,
-        /// Upstream Streamable HTTP / JSON-RPC MCP server URL (e.g. `<https://api.githubcopilot.com/mcp/>`).
-        #[arg(long)]
-        upstream_url: Option<String>,
-        /// Proxy guard mode: `shadow` (default: log violations without blocking) or `active` (enforce policies).
-        #[arg(long, default_value = "shadow")]
-        mode: String,
-        /// Optional JSON or TOML policy file defining tool allow/deny lists, path prefixes, scopes, and rate limits.
-        #[arg(long)]
-        policy: Option<PathBuf>,
-        /// Managed versioned policy name (resolved from `--policy-dir`) instead of `--policy`.
-        #[arg(long)]
-        policy_name: Option<String>,
-        /// Directory storing versioned MCP policies when `--policy-name` is used.
-        #[arg(long, default_value = ".omega/mcp-policies")]
-        policy_dir: PathBuf,
-        /// Optional Authorization header value forwarded to `--upstream-url` (fallback: `OMEGA_MCP_UPSTREAM_AUTH`).
-        #[arg(long)]
-        auth_header: Option<String>,
-        /// Optional JSONL audit log path recording every intercepted tool call and guardrail decision.
-        #[arg(long)]
-        audit_log: Option<PathBuf>,
-        /// Tenant team identifier for quota isolation, metrics labels, and audit attribution.
-        #[arg(long, default_value = "default")]
-        team: String,
-        /// Tenant project identifier for quota isolation, metrics labels, and audit attribution.
-        #[arg(long, default_value = "default")]
-        project: String,
-        /// Tenant environment identifier (e.g. `dev`, `staging`, `prod`).
-        #[arg(long, default_value = "dev")]
-        env: String,
-        /// Optional per-minute call quota override for this `(team, project, env)` tenant.
-        #[arg(long)]
-        tenant_max_calls_per_minute: Option<usize>,
-        /// Optional Prometheus textfile path updated with `omega_mcp_proxy_*` metrics.
-        #[arg(long)]
-        metrics_out: Option<PathBuf>,
-        /// Optional JSON/TOML authentication config file (API keys + OIDC JWT/userinfo).
-        #[arg(long)]
-        auth_config: Option<PathBuf>,
-        /// Optional inline API key required from callers (fallback: `OMEGA_MCP_API_KEY`).
-        #[arg(long)]
-        api_key: Option<String>,
-        /// Enforce caller authentication even if no `--auth-config` / `--api-key` is given.
-        #[arg(long)]
-        require_auth: bool,
-        /// Enable bounded adaptive rate-limit valve (tightens on upstream errors and recovers on clean calls).
-        #[arg(long)]
-        adaptive_valve: bool,
-        /// Encrypt `--audit-log` output as `<audit-log>.vault` using XChaCha20-Poly1305 (`Vault`).
-        #[arg(long)]
-        encrypt_state: bool,
-        /// Secret key (>= 16 chars) for `--encrypt-state` (fallback: `OMEGA_STATE_KEY`).
-        #[arg(long)]
-        state_key: Option<String>,
-    },
+    McpProxy(Box<McpProxyArgs>),
     /// Query and export MCP Guard JSONL audit logs by tenant, tool, decision, or time window.
-    McpAudit {
-        /// Path to JSONL audit log produced by `mcp-proxy`.
-        #[arg(long)]
-        file: PathBuf,
-        /// Filter by team.
-        #[arg(long)]
-        team: Option<String>,
-        /// Filter by project.
-        #[arg(long)]
-        project: Option<String>,
-        /// Filter by environment.
-        #[arg(long)]
-        env: Option<String>,
-        /// Filter by exact tool name.
-        #[arg(long)]
-        tool: Option<String>,
-        /// Filter by decision (`allow`, `blocked`, `shadow_would_block`, `quota_exceeded`).
-        #[arg(long)]
-        decision: Option<String>,
-        /// Include records with `ts_ms >= since_ms`.
-        #[arg(long)]
-        since_ms: Option<u64>,
-        /// Include records with `ts_ms <= until_ms`.
-        #[arg(long)]
-        until_ms: Option<u64>,
-        /// Maximum number of matching records to return.
-        #[arg(long)]
-        limit: Option<usize>,
-        /// Export format: `jsonl` (default), `json`, or `csv`.
-        #[arg(long, default_value = "jsonl")]
-        format: String,
-        /// Optional output file path (prints to stdout if omitted).
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
+    McpAudit(Box<McpAuditArgs>),
     /// Serve or export a read-only unified cross-server view (GET /api/v1/summary + HTML summary page).
-    McpView {
-        /// Audit JSONL file(s) to aggregate (can be specified multiple times).
-        #[arg(long)]
-        audit_log: Vec<PathBuf>,
-        /// Directory of `*.jsonl` audit logs across multiple wrapped MCP servers.
-        #[arg(long)]
-        audit_dir: Option<PathBuf>,
-        /// Optional managed policy directory to display active policy versions.
-        #[arg(long)]
-        policy_dir: Option<PathBuf>,
-        /// Optional `mcp-serve` `--state-dir` to include parameter guardrail scopes in the unified control plane.
-        #[arg(long)]
-        state_dir: Option<PathBuf>,
-        /// Optional runtime causal trace JSONL file (`AuditEvent::TraceSpan`) for autonomous task timelines.
-        #[arg(long)]
-        trace_log: Option<PathBuf>,
-        /// Maximum number of recent tool calls included in the unified view.
-        #[arg(long, default_value_t = 50)]
-        recent_limit: usize,
-        /// Listen address for the read-only HTTP server (e.g. `127.0.0.1:8787`).
-        #[arg(long, default_value = "127.0.0.1:8787")]
-        listen: String,
-        /// Print the aggregated JSON summary once and exit (without starting HTTP server).
-        #[arg(long)]
-        once_json: bool,
-        /// Optional static HTML summary output path (writes file and exits).
-        #[arg(long)]
-        html_out: Option<PathBuf>,
-    },
+    McpView(Box<McpViewArgs>),
     /// Manage versioned declarative MCP Guard policies (import, export, history, diff, rollback, audit).
     McpPolicy {
         #[command(subcommand)]
@@ -968,74 +794,7 @@ pub(crate) enum AgentAction {
     },
     /// Execute a PlanGraph JSON (`--plan`) OR a natural-language goal (`--goal` + `--test-cmd`)
     /// against a real Git repository under AutonomyPolicy (default L2).
-    FixRepo {
-        /// Path to the target Git repository root.
-        #[arg(long)]
-        repo: PathBuf,
-        /// Path to a serialized PlanGraph JSON file (mutually exclusive with --goal).
-        #[arg(long, conflicts_with = "goal")]
-        plan: Option<PathBuf>,
-        /// Natural-language bug-fixing objective (synthesizes an initial PlanGraph via --llm-*).
-        #[arg(long, conflicts_with = "plan")]
-        goal: Option<String>,
-        /// Verification test command argv for --goal mode (single quoted string or repeated flags).
-        #[arg(long = "test-cmd", num_args = 1..)]
-        test_cmd: Vec<String>,
-        /// Optional repository-relative target files for --goal mode (auto-scanned when omitted).
-        #[arg(long = "file")]
-        files: Vec<String>,
-        /// Maximum bounded local replans allowed in --goal mode.
-        #[arg(long, default_value_t = 2)]
-        max_replans: u32,
-        /// Create and switch to an isolated Git branch before edits (`auto` generates `omega/fix-<goal_id>`).
-        #[arg(long)]
-        branch: Option<String>,
-        /// Commit verified modified/created files locally after tests pass with this message.
-        #[arg(long)]
-        commit_message: Option<String>,
-        /// Append a Destructive `git_push` node in --goal mode so execution pauses for HITL before pushing.
-        #[arg(long)]
-        include_git_push: bool,
-        /// Durable plan state path for crash/HITL resume.
-        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
-        state: PathBuf,
-        /// Autonomy level (defaults to l2_bounded_reversible).
-        #[arg(long, default_value = "l2_bounded_reversible")]
-        level: String,
-        /// Optional HybridMemoryStore JSON path (loaded before execution, saved after).
-        #[arg(long)]
-        memory: Option<PathBuf>,
-        /// LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`). Defaults to `auto` (inferred from --llm-base-url).
-        #[arg(long, default_value = "auto")]
-        llm_provider: String,
-        /// Optional LLM base URL (required for local/custom endpoints; optional when --llm-provider anthropic|gemini|openai is explicit).
-        #[arg(long)]
-        llm_base_url: Option<String>,
-        /// Model identifier used for planning/replanning (e.g., `gpt-4o`, `claude-sonnet-4-5`, `gemini-2.5-pro`, `qwen2.5-coder`).
-        #[arg(long)]
-        llm_model: Option<String>,
-        /// Optional separate verifier model identifier (defaults to --llm-model).
-        #[arg(long)]
-        verifier_model: Option<String>,
-        /// Environment variable holding an optional API key (defaults to OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY by provider).
-        #[arg(long)]
-        llm_api_key_env: Option<String>,
-        /// Per-request HTTP timeout in seconds for LLM calls.
-        #[arg(long, default_value_t = 60)]
-        llm_timeout_secs: u64,
-        /// Estimated cost in micro-USD per 1,000 prompt tokens.
-        #[arg(long, default_value_t = 0)]
-        llm_input_cost_micros_per_1k: u64,
-        /// Estimated cost in micro-USD per 1,000 completion tokens.
-        #[arg(long, default_value_t = 0)]
-        llm_output_cost_micros_per_1k: u64,
-        /// Explicitly allow plaintext http:// to non-loopback hosts.
-        #[arg(long)]
-        allow_insecure_http: bool,
-        /// Disable independent Verifier cross-check on replan patches (offline benchmark harnesses only).
-        #[arg(long)]
-        skip_verifier: bool,
-    },
+    FixRepo(Box<FixRepoArgs>),
     /// Approve or deny a paused `WaitingApproval` HITL node in a persisted PlanGraph state file.
     Resume {
         /// Path to the target Git repository root (required for --approve-node).
@@ -1168,4 +927,284 @@ pub(crate) enum AgentAction {
         #[arg(long, default_value = "l2_bounded_reversible")]
         level: String,
     },
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct FixRepoArgs {
+    /// Path to the target Git repository root.
+    #[arg(long)]
+    pub(crate) repo: PathBuf,
+    /// Path to a serialized PlanGraph JSON file (mutually exclusive with --goal).
+    #[arg(long, conflicts_with = "goal")]
+    pub(crate) plan: Option<PathBuf>,
+    /// Natural-language bug-fixing objective (synthesizes an initial PlanGraph via --llm-*).
+    #[arg(long, conflicts_with = "plan")]
+    pub(crate) goal: Option<String>,
+    /// Verification test command argv for --goal mode (single quoted string or repeated flags).
+    #[arg(long = "test-cmd", num_args = 1..)]
+    pub(crate) test_cmd: Vec<String>,
+    /// Optional repository-relative target files for --goal mode (auto-scanned when omitted).
+    #[arg(long = "file")]
+    pub(crate) files: Vec<String>,
+    /// Maximum bounded local replans allowed in --goal mode.
+    #[arg(long, default_value_t = 2)]
+    pub(crate) max_replans: u32,
+    /// Create and switch to an isolated Git branch before edits (`auto` generates `omega/fix-<goal_id>`).
+    #[arg(long)]
+    pub(crate) branch: Option<String>,
+    /// Commit verified modified/created files locally after tests pass with this message.
+    #[arg(long)]
+    pub(crate) commit_message: Option<String>,
+    /// Append a Destructive `git_push` node in --goal mode so execution pauses for HITL before pushing.
+    #[arg(long)]
+    pub(crate) include_git_push: bool,
+    /// Durable plan state path for crash/HITL resume.
+    #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+    pub(crate) state: PathBuf,
+    /// Autonomy level (defaults to l2_bounded_reversible).
+    #[arg(long, default_value = "l2_bounded_reversible")]
+    pub(crate) level: String,
+    /// Optional HybridMemoryStore JSON path (loaded before execution, saved after).
+    #[arg(long)]
+    pub(crate) memory: Option<PathBuf>,
+    /// LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`). Defaults to `auto` (inferred from --llm-base-url).
+    #[arg(long, default_value = "auto")]
+    pub(crate) llm_provider: String,
+    /// Optional LLM base URL (required for local/custom endpoints; optional when --llm-provider anthropic|gemini|openai is explicit).
+    #[arg(long)]
+    pub(crate) llm_base_url: Option<String>,
+    /// Model identifier used for planning/replanning (e.g., `gpt-4o`, `claude-sonnet-4-5`, `gemini-2.5-pro`, `qwen2.5-coder`).
+    #[arg(long)]
+    pub(crate) llm_model: Option<String>,
+    /// Optional separate verifier model identifier (defaults to --llm-model).
+    #[arg(long)]
+    pub(crate) verifier_model: Option<String>,
+    /// Environment variable holding an optional API key (defaults to OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY by provider).
+    #[arg(long)]
+    pub(crate) llm_api_key_env: Option<String>,
+    /// Per-request HTTP timeout in seconds for LLM calls.
+    #[arg(long, default_value_t = 60)]
+    pub(crate) llm_timeout_secs: u64,
+    /// Estimated cost in micro-USD per 1,000 prompt tokens.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) llm_input_cost_micros_per_1k: u64,
+    /// Estimated cost in micro-USD per 1,000 completion tokens.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) llm_output_cost_micros_per_1k: u64,
+    /// Explicitly allow plaintext http:// to non-loopback hosts.
+    #[arg(long)]
+    pub(crate) allow_insecure_http: bool,
+    /// Disable independent Verifier cross-check on replan patches (offline benchmark harnesses only).
+    #[arg(long)]
+    pub(crate) skip_verifier: bool,
+    /// Optional logical MCP server namespace attached in --goal mode.
+    #[arg(long, default_value = "mcp-server")]
+    pub(crate) mcp_server: String,
+    /// Optional local `stdio` MCP server executable attached in --goal mode (mutually exclusive with --mcp-http-url).
+    #[arg(long, conflicts_with = "mcp_http_url")]
+    pub(crate) mcp_stdio_cmd: Option<String>,
+    /// Repeated arguments passed to --mcp-stdio-cmd.
+    #[arg(long = "mcp-stdio-arg")]
+    pub(crate) mcp_stdio_args: Vec<String>,
+    /// Optional Streamable HTTP / JSON-RPC MCP endpoint URL attached in --goal mode (mutually exclusive with --mcp-stdio-cmd).
+    #[arg(long, conflicts_with = "mcp_stdio_cmd")]
+    pub(crate) mcp_http_url: Option<String>,
+    /// Optional environment variable name holding a Bearer token for --mcp-http-url.
+    #[arg(long)]
+    pub(crate) mcp_bearer_env: Option<String>,
+    /// Explicit MCP tool names promoted to `Read` tier during --goal planning (all others stay `Destructive` / HITL-gated).
+    #[arg(long = "mcp-allow-read")]
+    pub(crate) mcp_allow_read: Vec<String>,
+    /// Explicit MCP tool names denied fail-closed during --goal planning.
+    #[arg(long = "mcp-deny-tool")]
+    pub(crate) mcp_deny_tool: Vec<String>,
+    /// Opt into trusting MCP `readOnlyHint: true` annotations (still fails closed on `destructiveHint: true`).
+    #[arg(long)]
+    pub(crate) mcp_trust_read_only_hint: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct McpServeArgs {
+    /// Guard mode: keep, shadow (default), or active.
+    #[arg(long, default_value = "shadow")]
+    pub(crate) mode: String,
+    /// Built-in guardrail template (`api-gateway`, `agent-tools`, or `strict-safe`).
+    /// Automatically provides sensible baseline parameters and safety bounds; explicit
+    /// `--baseline-json` or `--bounds-json` overrides the template values.
+    #[arg(long)]
+    pub(crate) template: Option<String>,
+    /// Print all built-in `--template` presets and exit.
+    #[arg(long)]
+    pub(crate) list_templates: bool,
+    /// Baseline policy parameters as a JSON object (overrides `--template` baseline when provided).
+    #[arg(long)]
+    pub(crate) baseline_json: Option<String>,
+    /// Optional per-parameter safety bounds JSON object ({"param":{"min":...,"max":...,"max_step_delta":...}}).
+    #[arg(long)]
+    pub(crate) bounds_json: Option<String>,
+    /// Optional directory for multi-route ScopedAdaptiveGuard persistence (one `<scope>.json` or `<scope>.db` per scope).
+    #[arg(long)]
+    pub(crate) state_dir: Option<PathBuf>,
+    /// Persistence backend for `--state-dir`: `json` (default) or `sqlite` (requires `sqlite` / `sqlite-bundled` feature).
+    #[arg(long, default_value = "json")]
+    pub(crate) state_dir_backend: String,
+    /// Tenant team identifier for isolated `--state-dir` storage.
+    #[arg(long, default_value = "default")]
+    pub(crate) team: String,
+    /// Tenant project identifier for isolated `--state-dir` storage.
+    #[arg(long, default_value = "default")]
+    pub(crate) project: String,
+    /// Tenant environment identifier (e.g. `dev`, `staging`, `prod`).
+    #[arg(long, default_value = "dev")]
+    pub(crate) env: String,
+    /// Optional HA lease backend (`none`, `etcd`, or `consul`) for multi-instance failover.
+    #[arg(long, default_value = "none")]
+    pub(crate) lease_backend: String,
+    /// HA lease backend endpoint URL (required when `--lease-backend` is `etcd` or `consul`).
+    #[arg(long)]
+    pub(crate) lease_endpoint: Option<String>,
+    /// HA lease key name.
+    #[arg(long, default_value = "omega/mcp-guard/leader")]
+    pub(crate) lease_key: String,
+    /// Unique HA holder ID for this `mcp-serve` instance.
+    #[arg(long)]
+    pub(crate) lease_holder: Option<String>,
+    /// HA lease TTL in seconds (default: 15s; failover upper bound N = 30s).
+    #[arg(long, default_value_t = 15)]
+    pub(crate) lease_ttl_secs: u64,
+    /// Encrypt local `--state-dir` snapshot with XChaCha20-Poly1305 (`Vault`) using `--state-key` or `OMEGA_STATE_KEY`.
+    #[arg(long)]
+    pub(crate) encrypt_state: bool,
+    /// Secret key (>= 16 chars) for `--encrypt-state` (fallback: `OMEGA_STATE_KEY`).
+    #[arg(long)]
+    pub(crate) state_key: Option<String>,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct McpProxyArgs {
+    /// Upstream stdio MCP server command (e.g. "npx -y @modelcontextprotocol/server-filesystem /tmp").
+    #[arg(long)]
+    pub(crate) upstream: Option<String>,
+    /// Upstream Streamable HTTP / JSON-RPC MCP server URL (e.g. `<https://api.githubcopilot.com/mcp/>`).
+    #[arg(long)]
+    pub(crate) upstream_url: Option<String>,
+    /// Proxy guard mode: `shadow` (default: log violations without blocking) or `active` (enforce policies).
+    #[arg(long, default_value = "shadow")]
+    pub(crate) mode: String,
+    /// Optional JSON or TOML policy file defining tool allow/deny lists, path prefixes, scopes, and rate limits.
+    #[arg(long)]
+    pub(crate) policy: Option<PathBuf>,
+    /// Managed versioned policy name (resolved from `--policy-dir`) instead of `--policy`.
+    #[arg(long)]
+    pub(crate) policy_name: Option<String>,
+    /// Directory storing versioned MCP policies when `--policy-name` is used.
+    #[arg(long, default_value = ".omega/mcp-policies")]
+    pub(crate) policy_dir: PathBuf,
+    /// Optional Authorization header value forwarded to `--upstream-url` (fallback: `OMEGA_MCP_UPSTREAM_AUTH`).
+    #[arg(long)]
+    pub(crate) auth_header: Option<String>,
+    /// Optional JSONL audit log path recording every intercepted tool call and guardrail decision.
+    #[arg(long)]
+    pub(crate) audit_log: Option<PathBuf>,
+    /// Tenant team identifier for quota isolation, metrics labels, and audit attribution.
+    #[arg(long, default_value = "default")]
+    pub(crate) team: String,
+    /// Tenant project identifier for quota isolation, metrics labels, and audit attribution.
+    #[arg(long, default_value = "default")]
+    pub(crate) project: String,
+    /// Tenant environment identifier (e.g. `dev`, `staging`, `prod`).
+    #[arg(long, default_value = "dev")]
+    pub(crate) env: String,
+    /// Optional per-minute call quota override for this `(team, project, env)` tenant.
+    #[arg(long)]
+    pub(crate) tenant_max_calls_per_minute: Option<usize>,
+    /// Optional Prometheus textfile path updated with `omega_mcp_proxy_*` metrics.
+    #[arg(long)]
+    pub(crate) metrics_out: Option<PathBuf>,
+    /// Optional JSON/TOML authentication config file (API keys + OIDC JWT/userinfo).
+    #[arg(long)]
+    pub(crate) auth_config: Option<PathBuf>,
+    /// Optional inline API key required from callers (fallback: `OMEGA_MCP_API_KEY`).
+    #[arg(long)]
+    pub(crate) api_key: Option<String>,
+    /// Enforce caller authentication even if no `--auth-config` / `--api-key` is given.
+    #[arg(long)]
+    pub(crate) require_auth: bool,
+    /// Enable bounded adaptive rate-limit valve (tightens on upstream errors and recovers on clean calls).
+    #[arg(long)]
+    pub(crate) adaptive_valve: bool,
+    /// Encrypt `--audit-log` output as `<audit-log>.vault` using XChaCha20-Poly1305 (`Vault`).
+    #[arg(long)]
+    pub(crate) encrypt_state: bool,
+    /// Secret key (>= 16 chars) for `--encrypt-state` (fallback: `OMEGA_STATE_KEY`).
+    #[arg(long)]
+    pub(crate) state_key: Option<String>,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct McpAuditArgs {
+    /// Path to JSONL audit log produced by `mcp-proxy`.
+    #[arg(long)]
+    pub(crate) file: PathBuf,
+    /// Filter by team.
+    #[arg(long)]
+    pub(crate) team: Option<String>,
+    /// Filter by project.
+    #[arg(long)]
+    pub(crate) project: Option<String>,
+    /// Filter by environment.
+    #[arg(long)]
+    pub(crate) env: Option<String>,
+    /// Filter by exact tool name.
+    #[arg(long)]
+    pub(crate) tool: Option<String>,
+    /// Filter by decision (`allow`, `blocked`, `shadow_would_block`, `quota_exceeded`).
+    #[arg(long)]
+    pub(crate) decision: Option<String>,
+    /// Include records with `ts_ms >= since_ms`.
+    #[arg(long)]
+    pub(crate) since_ms: Option<u64>,
+    /// Include records with `ts_ms <= until_ms`.
+    #[arg(long)]
+    pub(crate) until_ms: Option<u64>,
+    /// Maximum number of matching records to return.
+    #[arg(long)]
+    pub(crate) limit: Option<usize>,
+    /// Export format: `jsonl` (default), `json`, or `csv`.
+    #[arg(long, default_value = "jsonl")]
+    pub(crate) format: String,
+    /// Optional output file path (prints to stdout if omitted).
+    #[arg(long)]
+    pub(crate) out: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct McpViewArgs {
+    /// Audit JSONL file(s) to aggregate (can be specified multiple times).
+    #[arg(long)]
+    pub(crate) audit_log: Vec<PathBuf>,
+    /// Directory of `*.jsonl` audit logs across multiple wrapped MCP servers.
+    #[arg(long)]
+    pub(crate) audit_dir: Option<PathBuf>,
+    /// Optional managed policy directory to display active policy versions.
+    #[arg(long)]
+    pub(crate) policy_dir: Option<PathBuf>,
+    /// Optional `mcp-serve` `--state-dir` to include parameter guardrail scopes in the unified control plane.
+    #[arg(long)]
+    pub(crate) state_dir: Option<PathBuf>,
+    /// Optional runtime causal trace JSONL file (`AuditEvent::TraceSpan`) for autonomous task timelines.
+    #[arg(long)]
+    pub(crate) trace_log: Option<PathBuf>,
+    /// Maximum number of recent tool calls included in the unified view.
+    #[arg(long, default_value_t = 50)]
+    pub(crate) recent_limit: usize,
+    /// Listen address for the read-only HTTP server (e.g. `127.0.0.1:8787`).
+    #[arg(long, default_value = "127.0.0.1:8787")]
+    pub(crate) listen: String,
+    /// Print the aggregated JSON summary once and exit (without starting HTTP server).
+    #[arg(long)]
+    pub(crate) once_json: bool,
+    /// Optional static HTML summary output path (writes file and exits).
+    #[arg(long)]
+    pub(crate) html_out: Option<PathBuf>,
 }

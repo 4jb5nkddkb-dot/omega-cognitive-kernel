@@ -12,8 +12,97 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const MAX_RECENT_REPOS: usize = 8;
+const MAX_MCP_SERVERS: usize = 16;
 const MAX_PREFS_FILE_BYTES: u64 = 64 * 1024;
 static PREFS_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Non-secret persisted configuration for a single MCP server in `Agent Studio`.
+///
+/// Bearer token values are NEVER stored here — they live exclusively in OS Keyring
+/// or session memory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct McpServerPref {
+    #[serde(default)]
+    pub server_name: String,
+    #[serde(default)]
+    pub enabled: bool,
+    /// `"stdio"` or `"http"`.
+    #[serde(default = "default_mcp_transport")]
+    pub transport: String,
+    #[serde(default)]
+    pub stdio_command: String,
+    #[serde(default)]
+    pub stdio_args: String,
+    #[serde(default)]
+    pub http_url: String,
+    #[serde(default)]
+    pub bearer_env_name: String,
+    #[serde(default)]
+    pub allow_read_tools: Vec<String>,
+    #[serde(default)]
+    pub deny_tools: Vec<String>,
+    #[serde(default)]
+    pub trust_read_only_hint: bool,
+    #[serde(default)]
+    pub allow_insecure_http: bool,
+}
+
+fn default_mcp_transport() -> String {
+    "stdio".into()
+}
+
+impl Default for McpServerPref {
+    fn default() -> Self {
+        Self {
+            server_name: "docs".into(),
+            enabled: true,
+            transport: default_mcp_transport(),
+            stdio_command: String::new(),
+            stdio_args: String::new(),
+            http_url: String::new(),
+            bearer_env_name: String::new(),
+            allow_read_tools: Vec::new(),
+            deny_tools: Vec::new(),
+            trust_read_only_hint: false,
+            allow_insecure_http: false,
+        }
+    }
+}
+
+impl McpServerPref {
+    pub(crate) fn sanitized(&self) -> Self {
+        let transport = if self.transport.trim().eq_ignore_ascii_case("http") {
+            "http".to_string()
+        } else {
+            "stdio".to_string()
+        };
+        Self {
+            server_name: self.server_name.trim().chars().take(64).collect(),
+            enabled: self.enabled,
+            transport,
+            stdio_command: self.stdio_command.trim().to_string(),
+            stdio_args: self.stdio_args.trim().to_string(),
+            http_url: sanitize_base_url(&self.http_url),
+            bearer_env_name: sanitize_env_var_name(&self.bearer_env_name),
+            allow_read_tools: self
+                .allow_read_tools
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .take(128)
+                .collect(),
+            deny_tools: self
+                .deny_tools
+                .iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .take(128)
+                .collect(),
+            trust_read_only_hint: self.trust_read_only_hint,
+            allow_insecure_http: self.allow_insecure_http,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StudioPrefs {
@@ -41,6 +130,9 @@ pub(crate) struct StudioPrefs {
     /// Last HybridMemoryStore JSON path.
     #[serde(default)]
     pub last_memory_path: String,
+    /// Non-secret MCP server configurations attached to `Agent Studio`.
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerPref>,
 }
 
 impl StudioPrefs {
@@ -92,6 +184,13 @@ impl StudioPrefs {
         out.base_url = sanitize_base_url(&self.base_url);
         out.api_key_env_name = sanitize_env_var_name(&self.api_key_env_name);
         out.recent_repos.truncate(MAX_RECENT_REPOS);
+        out.mcp_servers = self
+            .mcp_servers
+            .iter()
+            .map(McpServerPref::sanitized)
+            .filter(|s| !s.server_name.is_empty())
+            .take(MAX_MCP_SERVERS)
+            .collect();
         out
     }
 

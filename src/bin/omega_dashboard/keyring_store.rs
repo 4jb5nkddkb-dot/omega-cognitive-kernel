@@ -64,6 +64,30 @@ pub(crate) fn keyring_account_for(preset_id: &str, env_var_name: &str) -> String
     format!("provider:{preset_part}:{slot}")
 }
 
+/// Computes an isolated OS Keyring account name for an HTTP MCP server's Bearer token
+/// (`mcp:<server>:<env_slot>`), strictly separated from LLM `provider:` slots.
+pub(crate) fn keyring_account_for_mcp(server_name: &str, env_var_name: &str) -> String {
+    let clean_server: String = server_name
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .map(|c| c.to_ascii_lowercase())
+        .take(48)
+        .collect();
+    let server_part = if clean_server.is_empty() {
+        "mcp-server"
+    } else {
+        clean_server.as_str()
+    };
+    let clean_env = sanitize_env_var_name(env_var_name);
+    let slot = if clean_env.is_empty() {
+        "bearer"
+    } else {
+        clean_env.as_str()
+    };
+    format!("mcp:{server_part}:{slot}")
+}
+
 /// Validates a candidate API key before storing it in the OS Keyring.
 pub(crate) fn validate_secret_value(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();

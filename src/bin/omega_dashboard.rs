@@ -12,6 +12,8 @@ mod agent_panel;
 mod diff_view;
 #[path = "omega_dashboard/keyring_store.rs"]
 mod keyring_store;
+#[path = "omega_dashboard/mcp_panel.rs"]
+mod mcp_panel;
 #[path = "omega_dashboard/memory_panel.rs"]
 mod memory_panel;
 #[path = "omega_dashboard/prefs.rs"]

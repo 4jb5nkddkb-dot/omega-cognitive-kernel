@@ -7,7 +7,7 @@ use omega_agent::runner::{
     inspect_repo_world_json, parse_autonomy_level, parse_risk_tier, render_top_view,
     render_v6_contract_json, resolve_cli_llm_options, resume_repo_fix_hitl, run_repo_fix_goal,
     run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GoalFixOptions,
-    McpDiscoverOptions, RepoFixOptions,
+    McpDiscoverOptions, McpServerAttachment, RepoFixOptions,
 };
 use std::time::Duration;
 
@@ -55,30 +55,39 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
             });
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
-        AgentAction::FixRepo {
-            repo,
-            plan,
-            goal,
-            test_cmd,
-            files,
-            max_replans,
-            branch,
-            commit_message,
-            include_git_push,
-            state,
-            level,
-            memory,
-            llm_provider,
-            llm_base_url,
-            llm_model,
-            verifier_model,
-            llm_api_key_env,
-            llm_timeout_secs,
-            llm_input_cost_micros_per_1k,
-            llm_output_cost_micros_per_1k,
-            allow_insecure_http,
-            skip_verifier,
-        } => {
+        AgentAction::FixRepo(args) => {
+            let crate::cli::args::FixRepoArgs {
+                repo,
+                plan,
+                goal,
+                test_cmd,
+                files,
+                max_replans,
+                branch,
+                commit_message,
+                include_git_push,
+                state,
+                level,
+                memory,
+                llm_provider,
+                llm_base_url,
+                llm_model,
+                verifier_model,
+                llm_api_key_env,
+                llm_timeout_secs,
+                llm_input_cost_micros_per_1k,
+                llm_output_cost_micros_per_1k,
+                allow_insecure_http,
+                skip_verifier,
+                mcp_server,
+                mcp_stdio_cmd,
+                mcp_stdio_args,
+                mcp_http_url,
+                mcp_bearer_env,
+                mcp_allow_read,
+                mcp_deny_tool,
+                mcp_trust_read_only_hint,
+            } = args.as_ref();
             let level = parse_autonomy_level(level).map_err(|e| anyhow::anyhow!("{e}"))?;
             let llm = resolve_cli_llm_options(
                 llm_provider,
@@ -98,6 +107,22 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 llm,
                 skip_verifier: *skip_verifier,
             };
+            let mut mcp_servers = Vec::new();
+            if mcp_stdio_cmd.is_some() || mcp_http_url.is_some() {
+                mcp_servers.push(McpServerAttachment {
+                    server_name: mcp_server.clone(),
+                    stdio_command: mcp_stdio_cmd.clone(),
+                    stdio_args: mcp_stdio_args.clone(),
+                    http_url: mcp_http_url.clone(),
+                    bearer_token: None,
+                    bearer_token_env: mcp_bearer_env.clone(),
+                    allow_insecure_http: *allow_insecure_http,
+                    timeout_secs: *llm_timeout_secs,
+                    allow_read_tools: mcp_allow_read.clone(),
+                    deny_tools: mcp_deny_tool.clone(),
+                    trust_read_only_hint: *mcp_trust_read_only_hint,
+                });
+            }
             let report = match (plan, goal) {
                 (Some(plan_path), None) => {
                     run_repo_fix_plan_with_options(repo, plan_path, state, &base)
@@ -119,6 +144,7 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                             include_destructive_push: *include_git_push,
                             create_branch: branch.clone(),
                             commit_message: commit_message.clone(),
+                            mcp_servers,
                             base,
                         },
                     )
@@ -253,6 +279,7 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 stdio_command: stdio_cmd.clone(),
                 stdio_args: stdio_args.clone(),
                 http_url: http_url.clone(),
+                bearer_token: None,
                 bearer_token_env: bearer_token_env.clone(),
                 allow_insecure_http: *allow_insecure_http,
                 timeout_secs: *timeout_secs,

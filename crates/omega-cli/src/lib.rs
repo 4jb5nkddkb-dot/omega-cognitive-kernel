@@ -15,7 +15,8 @@ use std::path::Path;
 pub use omega_agent::reasoning::LlmApiProtocol;
 pub use omega_agent::runner::{
     resolve_cli_llm_options, resolve_llm_protocol, GoalFixOptions, McpDiscoverOptions,
-    RepoFixLlmOptions, RepoFixOptions,
+    McpDiscoveredToolReport, McpDiscoveryReport, McpServerAttachment, RepoFixLlmOptions,
+    RepoFixOptions,
 };
 
 /// Discovers and classifies tools from an external MCP server (`stdio` or HTTP JSON-RPC) fail-closed.

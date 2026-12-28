@@ -7,7 +7,7 @@ use omega_cli::{
     inspect_repo_world_json, normalize_test_command, parse_autonomy_level, parse_risk_tier,
     render_top_view, render_v6_contract_json, resolve_cli_llm_options, resume_repo_fix_hitl,
     run_repo_fix_goal, run_repo_fix_plan_with_options, start_collab_server, validate_plan_file,
-    GoalFixOptions, McpDiscoverOptions, RepoFixOptions,
+    GoalFixOptions, McpDiscoverOptions, McpServerAttachment, RepoFixOptions,
 };
 use omega_core::AutonomyLevel;
 use std::path::PathBuf;
@@ -57,74 +57,7 @@ enum Command {
     },
     /// Execute a PlanGraph JSON (`--plan`) OR a natural-language bug-fix goal (`--goal` + `--test-cmd`)
     /// against a real Git repository under AutonomyPolicy (default L2).
-    FixRepo {
-        /// Path to the target Git repository root.
-        #[arg(long)]
-        repo: PathBuf,
-        /// Path to a serialized PlanGraph JSON file (mutually exclusive with --goal).
-        #[arg(long, conflicts_with = "goal")]
-        plan: Option<PathBuf>,
-        /// Natural-language bug-fixing objective (synthesizes an initial PlanGraph via --llm-*).
-        #[arg(long, conflicts_with = "plan")]
-        goal: Option<String>,
-        /// Verification test command argv for --goal mode (single quoted string or repeated flags).
-        #[arg(long = "test-cmd", num_args = 1..)]
-        test_cmd: Vec<String>,
-        /// Optional repository-relative target files for --goal mode (auto-scanned when omitted).
-        #[arg(long = "file")]
-        files: Vec<String>,
-        /// Maximum bounded local replans allowed in --goal mode.
-        #[arg(long, default_value_t = 2)]
-        max_replans: u32,
-        /// Create and switch to an isolated Git branch before edits (`auto` generates `omega/fix-<goal_id>`).
-        #[arg(long)]
-        branch: Option<String>,
-        /// Commit verified modified/created files locally after tests pass with this message.
-        #[arg(long)]
-        commit_message: Option<String>,
-        /// Append a Destructive `git_push` node in --goal mode so execution pauses for HITL before pushing.
-        #[arg(long)]
-        include_git_push: bool,
-        /// Durable plan state path for crash/HITL resume.
-        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
-        state: PathBuf,
-        /// Autonomy level (defaults to l2_bounded_reversible).
-        #[arg(long, default_value = "l2_bounded_reversible")]
-        level: String,
-        /// Optional HybridMemoryStore JSON path (loaded before execution, saved after).
-        #[arg(long)]
-        memory: Option<PathBuf>,
-        /// LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`). Defaults to `auto`.
-        #[arg(long, default_value = "auto")]
-        llm_provider: String,
-        /// Optional LLM base URL (required for local/custom endpoints; optional when --llm-provider anthropic|gemini|openai is explicit).
-        #[arg(long)]
-        llm_base_url: Option<String>,
-        /// Model identifier used for planning/replanning (e.g., `gpt-4o`, `claude-sonnet-4-5`, `gemini-2.5-pro`, `qwen2.5-coder`).
-        #[arg(long)]
-        llm_model: Option<String>,
-        /// Optional separate verifier model identifier (defaults to --llm-model).
-        #[arg(long)]
-        verifier_model: Option<String>,
-        /// Environment variable holding an optional API key (defaults to OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY by provider).
-        #[arg(long)]
-        llm_api_key_env: Option<String>,
-        /// Per-request HTTP timeout in seconds for LLM calls.
-        #[arg(long, default_value_t = 60)]
-        llm_timeout_secs: u64,
-        /// Estimated cost in micro-USD per 1,000 prompt tokens.
-        #[arg(long, default_value_t = 0)]
-        llm_input_cost_micros_per_1k: u64,
-        /// Estimated cost in micro-USD per 1,000 completion tokens.
-        #[arg(long, default_value_t = 0)]
-        llm_output_cost_micros_per_1k: u64,
-        /// Explicitly allow plaintext http:// to non-loopback hosts.
-        #[arg(long)]
-        allow_insecure_http: bool,
-        /// Disable independent Verifier cross-check on replan patches (offline benchmark harnesses only).
-        #[arg(long)]
-        skip_verifier: bool,
-    },
+    FixRepo(Box<FixRepoArgs>),
     /// Approve or deny a paused `WaitingApproval` HITL node in a persisted PlanGraph state file.
     Resume {
         /// Path to the target Git repository root (required for --approve-node).
@@ -259,6 +192,100 @@ enum Command {
     },
 }
 
+#[derive(Debug, clap::Args)]
+struct FixRepoArgs {
+    /// Path to the target Git repository root.
+    #[arg(long)]
+    repo: PathBuf,
+    /// Path to a serialized PlanGraph JSON file (mutually exclusive with --goal).
+    #[arg(long, conflicts_with = "goal")]
+    plan: Option<PathBuf>,
+    /// Natural-language bug-fixing objective (synthesizes an initial PlanGraph via --llm-*).
+    #[arg(long, conflicts_with = "plan")]
+    goal: Option<String>,
+    /// Verification test command argv for --goal mode (single quoted string or repeated flags).
+    #[arg(long = "test-cmd", num_args = 1..)]
+    test_cmd: Vec<String>,
+    /// Optional repository-relative target files for --goal mode (auto-scanned when omitted).
+    #[arg(long = "file")]
+    files: Vec<String>,
+    /// Maximum bounded local replans allowed in --goal mode.
+    #[arg(long, default_value_t = 2)]
+    max_replans: u32,
+    /// Create and switch to an isolated Git branch before edits (`auto` generates `omega/fix-<goal_id>`).
+    #[arg(long)]
+    branch: Option<String>,
+    /// Commit verified modified/created files locally after tests pass with this message.
+    #[arg(long)]
+    commit_message: Option<String>,
+    /// Append a Destructive `git_push` node in --goal mode so execution pauses for HITL before pushing.
+    #[arg(long)]
+    include_git_push: bool,
+    /// Durable plan state path for crash/HITL resume.
+    #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+    state: PathBuf,
+    /// Autonomy level (defaults to l2_bounded_reversible).
+    #[arg(long, default_value = "l2_bounded_reversible")]
+    level: String,
+    /// Optional HybridMemoryStore JSON path (loaded before execution, saved after).
+    #[arg(long)]
+    memory: Option<PathBuf>,
+    /// LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`). Defaults to `auto`.
+    #[arg(long, default_value = "auto")]
+    llm_provider: String,
+    /// Optional LLM base URL (required for local/custom endpoints; optional when --llm-provider anthropic|gemini|openai is explicit).
+    #[arg(long)]
+    llm_base_url: Option<String>,
+    /// Model identifier used for planning/replanning (e.g., `gpt-4o`, `claude-sonnet-4-5`, `gemini-2.5-pro`, `qwen2.5-coder`).
+    #[arg(long)]
+    llm_model: Option<String>,
+    /// Optional separate verifier model identifier (defaults to --llm-model).
+    #[arg(long)]
+    verifier_model: Option<String>,
+    /// Environment variable holding an optional API key (defaults to OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY by provider).
+    #[arg(long)]
+    llm_api_key_env: Option<String>,
+    /// Per-request HTTP timeout in seconds for LLM calls.
+    #[arg(long, default_value_t = 60)]
+    llm_timeout_secs: u64,
+    /// Estimated cost in micro-USD per 1,000 prompt tokens.
+    #[arg(long, default_value_t = 0)]
+    llm_input_cost_micros_per_1k: u64,
+    /// Estimated cost in micro-USD per 1,000 completion tokens.
+    #[arg(long, default_value_t = 0)]
+    llm_output_cost_micros_per_1k: u64,
+    /// Explicitly allow plaintext http:// to non-loopback hosts.
+    #[arg(long)]
+    allow_insecure_http: bool,
+    /// Disable independent Verifier cross-check on replan patches (offline benchmark harnesses only).
+    #[arg(long)]
+    skip_verifier: bool,
+    /// Optional logical MCP server namespace attached in --goal mode.
+    #[arg(long, default_value = "mcp-server")]
+    mcp_server: String,
+    /// Optional local `stdio` MCP server executable attached in --goal mode (mutually exclusive with --mcp-http-url).
+    #[arg(long, conflicts_with = "mcp_http_url")]
+    mcp_stdio_cmd: Option<String>,
+    /// Repeated arguments passed to --mcp-stdio-cmd.
+    #[arg(long = "mcp-stdio-arg")]
+    mcp_stdio_args: Vec<String>,
+    /// Optional Streamable HTTP / JSON-RPC MCP endpoint URL attached in --goal mode (mutually exclusive with --mcp-stdio-cmd).
+    #[arg(long, conflicts_with = "mcp_stdio_cmd")]
+    mcp_http_url: Option<String>,
+    /// Optional environment variable name holding a Bearer token for --mcp-http-url.
+    #[arg(long)]
+    mcp_bearer_env: Option<String>,
+    /// Explicit MCP tool names promoted to `Read` tier during --goal planning (all others stay `Destructive` / HITL-gated).
+    #[arg(long = "mcp-allow-read")]
+    mcp_allow_read: Vec<String>,
+    /// Explicit MCP tool names denied fail-closed during --goal planning.
+    #[arg(long = "mcp-deny-tool")]
+    mcp_deny_tool: Vec<String>,
+    /// Opt into trusting MCP `readOnlyHint: true` annotations (still fails closed on `destructiveHint: true`).
+    #[arg(long)]
+    mcp_trust_read_only_hint: bool,
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
@@ -287,30 +314,39 @@ fn main() -> Result<()> {
             });
             println!("{}", serde_json::to_string_pretty(&summary)?);
         }
-        Command::FixRepo {
-            repo,
-            plan,
-            goal,
-            test_cmd,
-            files,
-            max_replans,
-            branch,
-            commit_message,
-            include_git_push,
-            state,
-            level,
-            memory,
-            llm_provider,
-            llm_base_url,
-            llm_model,
-            verifier_model,
-            llm_api_key_env,
-            llm_timeout_secs,
-            llm_input_cost_micros_per_1k,
-            llm_output_cost_micros_per_1k,
-            allow_insecure_http,
-            skip_verifier,
-        } => {
+        Command::FixRepo(args) => {
+            let FixRepoArgs {
+                repo,
+                plan,
+                goal,
+                test_cmd,
+                files,
+                max_replans,
+                branch,
+                commit_message,
+                include_git_push,
+                state,
+                level,
+                memory,
+                llm_provider,
+                llm_base_url,
+                llm_model,
+                verifier_model,
+                llm_api_key_env,
+                llm_timeout_secs,
+                llm_input_cost_micros_per_1k,
+                llm_output_cost_micros_per_1k,
+                allow_insecure_http,
+                skip_verifier,
+                mcp_server,
+                mcp_stdio_cmd,
+                mcp_stdio_args,
+                mcp_http_url,
+                mcp_bearer_env,
+                mcp_allow_read,
+                mcp_deny_tool,
+                mcp_trust_read_only_hint,
+            } = *args;
             let level = parse_autonomy_level(&level)?;
             let llm = resolve_cli_llm_options(
                 &llm_provider,
@@ -330,6 +366,22 @@ fn main() -> Result<()> {
                 llm,
                 skip_verifier,
             };
+            let mut mcp_servers = Vec::new();
+            if mcp_stdio_cmd.is_some() || mcp_http_url.is_some() {
+                mcp_servers.push(McpServerAttachment {
+                    server_name: mcp_server,
+                    stdio_command: mcp_stdio_cmd,
+                    stdio_args: mcp_stdio_args,
+                    http_url: mcp_http_url,
+                    bearer_token: None,
+                    bearer_token_env: mcp_bearer_env,
+                    allow_insecure_http,
+                    timeout_secs: llm_timeout_secs,
+                    allow_read_tools: mcp_allow_read,
+                    deny_tools: mcp_deny_tool,
+                    trust_read_only_hint: mcp_trust_read_only_hint,
+                });
+            }
             let report = match (plan, goal) {
                 (Some(plan_path), None) => {
                     run_repo_fix_plan_with_options(&repo, &plan_path, &state, &base)?
@@ -350,6 +402,7 @@ fn main() -> Result<()> {
                             include_destructive_push: include_git_push,
                             create_branch: branch,
                             commit_message,
+                            mcp_servers,
                             base,
                         },
                     )?
@@ -471,6 +524,7 @@ fn main() -> Result<()> {
                 stdio_command: stdio_cmd,
                 stdio_args,
                 http_url,
+                bearer_token: None,
                 bearer_token_env,
                 allow_insecure_http,
                 timeout_secs,

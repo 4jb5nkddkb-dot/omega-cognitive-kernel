@@ -1,28 +1,31 @@
-use super::args::{Cli, Commands, McpPolicyAction};
+use super::args::{
+    Cli, Commands, McpAuditArgs, McpPolicyAction, McpProxyArgs, McpServeArgs, McpViewArgs,
+};
 use super::helpers::open_state_store;
 use super::{mcp, mcp_auth, mcp_policy, mcp_proxy, mcp_tenant, mcp_view};
 
 pub(crate) fn handle(cli: &Cli) -> anyhow::Result<()> {
     match &cli.command {
-        Commands::McpServe {
-            mode,
-            template,
-            list_templates,
-            baseline_json,
-            bounds_json,
-            state_dir,
-            state_dir_backend,
-            team,
-            project,
-            env,
-            lease_backend,
-            lease_endpoint,
-            lease_key,
-            lease_holder,
-            lease_ttl_secs,
-            encrypt_state,
-            state_key,
-        } => {
+        Commands::McpServe(args) => {
+            let McpServeArgs {
+                mode,
+                template,
+                list_templates,
+                baseline_json,
+                bounds_json,
+                state_dir,
+                state_dir_backend,
+                team,
+                project,
+                env,
+                lease_backend,
+                lease_endpoint,
+                lease_key,
+                lease_holder,
+                lease_ttl_secs,
+                encrypt_state,
+                state_key,
+            } = args.as_ref();
             let tenant = mcp_tenant::TenantContext::new(team, project, env)?;
             let state_vault = mcp_proxy::resolve_state_vault(*encrypt_state, state_key.as_deref())?;
             if *list_templates {
@@ -86,27 +89,28 @@ pub(crate) fn handle(cli: &Cli) -> anyhow::Result<()> {
                     })?;
             }
         }
-        Commands::McpProxy {
-            upstream,
-            upstream_url,
-            mode,
-            policy,
-            policy_name,
-            policy_dir,
-            auth_header,
-            audit_log,
-            team,
-            project,
-            env,
-            tenant_max_calls_per_minute,
-            metrics_out,
-            auth_config,
-            api_key,
-            require_auth,
-            adaptive_valve,
-            encrypt_state,
-            state_key,
-        } => {
+        Commands::McpProxy(args) => {
+            let McpProxyArgs {
+                upstream,
+                upstream_url,
+                mode,
+                policy,
+                policy_name,
+                policy_dir,
+                auth_header,
+                audit_log,
+                team,
+                project,
+                env,
+                tenant_max_calls_per_minute,
+                metrics_out,
+                auth_config,
+                api_key,
+                require_auth,
+                adaptive_valve,
+                encrypt_state,
+                state_key,
+            } = args.as_ref();
             let tenant = mcp_tenant::TenantContext::new(team, project, env)?;
             let loaded_policy = match (policy.as_deref(), policy_name.as_deref()) {
                 (Some(_), Some(_)) => {
@@ -162,19 +166,20 @@ pub(crate) fn handle(cli: &Cli) -> anyhow::Result<()> {
             let stdout = std::io::stdout();
             proxy.serve_stdio(stdin.lock(), stdout.lock())?;
         }
-        Commands::McpAudit {
-            file,
-            team,
-            project,
-            env,
-            tool,
-            decision,
-            since_ms,
-            until_ms,
-            limit,
-            format,
-            out,
-        } => {
+        Commands::McpAudit(args) => {
+            let McpAuditArgs {
+                file,
+                team,
+                project,
+                env,
+                tool,
+                decision,
+                since_ms,
+                until_ms,
+                limit,
+                format,
+                out,
+            } = args.as_ref();
             let query = mcp_tenant::AuditQuery {
                 team: team.clone(),
                 project: project.clone(),
@@ -204,17 +209,18 @@ pub(crate) fn handle(cli: &Cli) -> anyhow::Result<()> {
                 None => print!("{rendered}"),
             }
         }
-        Commands::McpView {
-            audit_log,
-            audit_dir,
-            policy_dir,
-            state_dir,
-            trace_log,
-            recent_limit,
-            listen,
-            once_json,
-            html_out,
-        } => {
+        Commands::McpView(args) => {
+            let McpViewArgs {
+                audit_log,
+                audit_dir,
+                policy_dir,
+                state_dir,
+                trace_log,
+                recent_limit,
+                listen,
+                once_json,
+                html_out,
+            } = args.as_ref();
             if *once_json {
                 let summary = mcp_view::build_unified_summary_with_traces(
                     audit_log,
