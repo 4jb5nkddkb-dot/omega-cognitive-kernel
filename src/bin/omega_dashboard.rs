@@ -6,7 +6,7 @@
 
 #![windows_subsystem = "windows"]
 
-#[path = "omega_dashboard/agent_panel.rs"]
+#[path = "omega_dashboard/agent_panel/mod.rs"]
 mod agent_panel;
 #[path = "omega_dashboard/diff_view.rs"]
 mod diff_view;
@@ -18,7 +18,7 @@ mod mcp_panel;
 mod memory_panel;
 #[path = "omega_dashboard/prefs.rs"]
 mod prefs;
-#[path = "omega_dashboard/studio.rs"]
+#[path = "omega_dashboard/studio/mod.rs"]
 mod studio;
 #[path = "omega_dashboard/theme.rs"]
 mod theme;

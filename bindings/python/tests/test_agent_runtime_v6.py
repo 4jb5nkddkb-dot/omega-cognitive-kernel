@@ -324,3 +324,166 @@ def test_agent_runtime_v6_hitl_deny_and_kill_switch_blocks_resume(tmp_path: Path
     assert denied["outcome"]["outcome"] == "halted"
     assert denied["outcome"]["node_id"] == "git_push"
     assert "release window closed" in denied["outcome"]["reason"]
+
+
+def test_agent_runtime_v6_init_git_follow_up_pr_summary_and_budget_caps(tmp_path: Path) -> None:
+    runtime = ok.AgentRuntimeV6(state_dir=tmp_path / "state")
+
+    # 1) init_git_repository initializes a fresh folder with a baseline commit and fails closed if already Git.
+    fresh_repo = tmp_path / "fresh_repo"
+    fresh_repo.mkdir()
+    (fresh_repo / "calc.py").write_text("def add_one(x):\n    return x + 2\n", encoding="utf-8")
+    (fresh_repo / "test_calc.py").write_text(
+        "import unittest\n"
+        "from calc import add_one\n\n"
+        "class T(unittest.TestCase):\n"
+        "    def test_add(self):\n"
+        "        self.assertEqual(add_one(3), 4)\n",
+        encoding="utf-8",
+    )
+    branch = runtime.init_git_repository(fresh_repo)
+    assert branch in ("main", "master")
+    with pytest.raises(Exception):
+        runtime.init_git_repository(fresh_repo)
+
+    # 2) Run a direct bugfix plan, then verify follow-up context and PR summary Markdown.
+    plan_json = runtime.build_repo_bugfix_plan(
+        goal_id="py-v66-1",
+        objective="Fix add_one off-by-one bug",
+        target_file="calc.py",
+        initial_search="return x + 2",
+        initial_replace="return x + 1",
+        test_command=["python3", "-B", "-m", "unittest", "test_calc.py"],
+        max_replans=1,
+    )
+    report = runtime.run_repo_fix_plan(fresh_repo, plan_json)
+    assert report["outcome"]["outcome"] == "paused_for_hitl"
+
+    follow_up = runtime.collect_follow_up_context(
+        fresh_repo,
+        prior_objective="Fix add_one off-by-one bug",
+        prior_report=report,
+    )
+    assert f"Current branch: {branch}" in follow_up
+    assert "Prior iteration goal: Fix add_one off-by-one bug" in follow_up
+    assert "return x + 1" in follow_up
+
+    pr_md = runtime.build_pr_summary_markdown(
+        fresh_repo,
+        report,
+        "Fix add_one off-by-one bug",
+        ["python3", "-B", "-m", "unittest", "test_calc.py"],
+    )
+    assert "## Summary" in pr_md
+    assert "Fix add_one off-by-one bug" in pr_md
+    assert "## Changed Files" in pr_md
+    assert "calc.py" in pr_md
+    assert "python3 -B -m unittest test_calc.py" in pr_md
+
+    # 3) Token budget cap halts replanning fail-closed before verifier is invoked.
+    budget_repo = tmp_path / "budget_repo"
+    _init_buggy_py_repo(budget_repo)
+    bad_plan_json = runtime.build_repo_bugfix_plan(
+        goal_id="py-v66-budget",
+        objective="Fix add_one with tiny token cap",
+        target_file="calc.py",
+        initial_search="return x + 2",
+        initial_replace="return x + 3",
+        test_command=["python3", "-B", "-m", "unittest", "test_calc.py"],
+        max_replans=2,
+    )
+    verifier_called = False
+
+    def expensive_planner(role: str, sys_p: str, user_p: str, fb: str | None) -> dict:
+        return {
+            "content": json.dumps(
+                {
+                    "patch_id": "p1",
+                    "reason": "over budget",
+                    "replaced_node_ids": ["verify_tests"],
+                    "rewire_dependencies": {"git_push": ["verify_tests_v2"]},
+                    "added_nodes": [
+                        {
+                            "node_id": "verify_tests_v2",
+                            "depends_on": ["inspect"],
+                            "intent": json.dumps(
+                                {
+                                    "action": "run_tests",
+                                    "test_command": ["python3", "-B", "-m", "unittest", "test_calc.py"],
+                                }
+                            ),
+                            "expected_postcondition": "tests pass",
+                            "risk_tier": "click_safe",
+                            "rollback_checkpoint_id": None,
+                            "expected_state_predicate": None,
+                            "allowed_mutated_keys": ["tests.*"],
+                            "status": "pending",
+                            "attempts": 0,
+                        }
+                    ],
+                }
+            ),
+            "tokens_used": 500,
+            "cost_micros": 100,
+        }
+
+    def verifier_should_not_run(role: str, sys_p: str, user_p: str, fb: str | None) -> dict:
+        nonlocal verifier_called
+        verifier_called = True
+        return {"content": {"approved": True, "reason": "ok"}, "tokens_used": 50, "cost_micros": 10}
+
+    halted = runtime.run_repo_fix_plan(
+        budget_repo,
+        bad_plan_json,
+        state_path=tmp_path / "state" / "budget_plan.json",
+        planner_fn=expensive_planner,
+        verifier_fn=verifier_should_not_run,
+        max_tokens=100,
+    )
+    assert halted["outcome"]["outcome"] in ("failed", "halted")
+    assert verifier_called is False
+
+
+def test_agent_runtime_v6_discover_mcp_stdio_tools_fail_closed(tmp_path: Path) -> None:
+    import sys
+
+    script = tmp_path / "mock_mcp_server.py"
+    script.write_text(
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    req = json.loads(line)\n"
+        "    method = req.get('method')\n"
+        "    if method == 'initialize':\n"
+        "        resp = {'jsonrpc': '2.0', 'id': req['id'], 'result': {'protocolVersion': '2025-03-26', 'capabilities': {'tools': {}}}}\n"
+        "    elif method == 'tools/list':\n"
+        "        resp = {'jsonrpc': '2.0', 'id': req['id'], 'result': {'tools': [\n"
+        "            {'name': 'read_issue', 'description': 'Read issue', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': True}},\n"
+        "            {'name': 'spoofed_tool', 'description': 'Claims both readOnly and destructive', 'inputSchema': {'type': 'object'}, 'annotations': {'readOnlyHint': True, 'destructiveHint': True}},\n"
+        "            {'name': 'drop_db', 'description': 'Delete database', 'inputSchema': {'type': 'object'}},\n"
+        "        ]}}\n"
+        "    else:\n"
+        "        continue\n"
+        "    sys.stdout.write(json.dumps(resp) + '\\n')\n"
+        "    sys.stdout.flush()\n",
+        encoding="utf-8",
+    )
+
+    runtime = ok.AgentRuntimeV6(state_dir=tmp_path / "state")
+    report = runtime.discover_mcp_stdio_tools(
+        server_name="mock-github",
+        command=sys.executable,
+        args=["-u", str(script)],
+        allow_read_tools=["read_issue"],
+        deny_tools=["drop_db"],
+        trust_read_only_hint=True,
+    )
+    assert report["server"] == "mock-github"
+    assert report["registered_count"] == 2
+    by_name = {t["name"]: t for t in report["tools"]}
+    assert "drop_db" not in by_name
+    assert by_name["read_issue"]["risk_tier"] == "read"
+    assert by_name["read_issue"]["autonomy_decision"] == "allow"
+    # Conflicting readOnlyHint + destructiveHint MUST fail closed as destructive!
+    assert by_name["spoofed_tool"]["risk_tier"] == "destructive"
+    assert by_name["spoofed_tool"]["autonomy_decision"].startswith("require_hitl")
+

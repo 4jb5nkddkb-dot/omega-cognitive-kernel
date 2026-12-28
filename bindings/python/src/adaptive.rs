@@ -23,7 +23,6 @@ fn map_session_err(err: AdaptiveSessionError) -> PyErr {
     }
 }
 
-
 fn parse_bounds_map(
     raw: BTreeMap<String, BTreeMap<String, f64>>,
 ) -> PyResult<BTreeMap<String, ParameterBound>> {
@@ -263,7 +262,6 @@ impl AdaptiveSession {
         false
     }
 }
-
 
 fn parse_witness_receipt(py: Python<'_>, receipt: &Bound<'_, PyAny>) -> PyResult<WitnessReceipt> {
     let json_mod = py.import("json")?;
@@ -787,7 +785,6 @@ impl ScopedAdaptiveGuard {
         false
     }
 }
-
 
 /// Thread-safe Rust-core error attribution classifier (`none`/`sensor`/`model`/`input`)
 /// and `shan`/`not_shan` hysteresis streak tracker.
