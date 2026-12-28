@@ -10,6 +10,8 @@
 mod agent_panel;
 #[path = "omega_dashboard/diff_view.rs"]
 mod diff_view;
+#[path = "omega_dashboard/keyring_store.rs"]
+mod keyring_store;
 #[path = "omega_dashboard/memory_panel.rs"]
 mod memory_panel;
 #[path = "omega_dashboard/prefs.rs"]
@@ -1124,6 +1126,81 @@ impl DashboardApp {
                                     self.prefs = prefs::StudioPrefs::default();
                                     self.error = None;
                                     self.status_msg = "Cleared saved Studio preferences.".into();
+                                }
+                                Err(err) => {
+                                    self.error = Some(err);
+                                }
+                            }
+                        }
+                    });
+                });
+
+                ui.add_space(10.0);
+
+                // Card 1b: OS Keyring Credential Vault.
+                theme::card_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("OS Keyring Credential Vault")
+                            .strong()
+                            .size(14.5)
+                            .color(theme::ACCENT_PURPLE),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Provider API keys can be stored in your OS encrypted vault or kept in session memory only. Keys are never written to prefs.json, plan_state.json, or child test environments.",
+                        )
+                        .small()
+                        .color(theme::TEXT_MUTED),
+                    );
+                    ui.add_space(6.0);
+                    ui.monospace(
+                        RichText::new(format!(
+                            "backend: {}  ·  service: {}",
+                            self.studio_panel.keyring_backend_label(),
+                            keyring_store::KEYRING_SERVICE,
+                        ))
+                        .size(11.5)
+                        .color(theme::TEXT_MUTED),
+                    );
+                    let active_slot = self.studio_panel.current_keyring_account();
+                    let slot_status = match &self.studio_panel.keyring_status {
+                        studio::KeyringSlotState::Saved => "Saved in OS Keyring",
+                        studio::KeyringSlotState::NotSaved => "Not saved (using session/env)",
+                        studio::KeyringSlotState::Unknown => "Not probed yet",
+                        studio::KeyringSlotState::Unavailable(err) => err.as_str(),
+                    };
+                    ui.label(
+                        RichText::new(format!(
+                            "Active provider slot: {active_slot}  ·  Status: {slot_status}"
+                        ))
+                        .size(12.0)
+                        .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Refresh Keyring Status").clicked() {
+                            self.studio_panel.sync_keyring_for_current_provider();
+                            self.status_msg = format!("Checked OS Keyring slot {active_slot}.");
+                        }
+                        if ui
+                            .button(
+                                RichText::new("Delete active provider key from Keyring")
+                                    .color(theme::ACCENT_RED),
+                            )
+                            .clicked()
+                        {
+                            match self.studio_panel.delete_current_keyring_entry() {
+                                Ok(true) => {
+                                    self.error = None;
+                                    self.status_msg = format!(
+                                        "Deleted OS Keyring entry for {active_slot}."
+                                    );
+                                }
+                                Ok(false) => {
+                                    self.error = None;
+                                    self.status_msg = format!(
+                                        "No OS Keyring entry existed for {active_slot}."
+                                    );
                                 }
                                 Err(err) => {
                                     self.error = Some(err);

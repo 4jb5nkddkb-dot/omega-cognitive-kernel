@@ -69,7 +69,17 @@ sqlite-bundled = ["sqlite", "rusqlite/bundled"]
 # Network deps remain separate from std so consumers can opt into transports.
 # ureq/reqwest pull in idna_adapter requiring Rust 2024 edition.
 ureq = ["dep:ureq", "dep:url", "dep:rustls", "omega-agent?/http-llm"]
-gui = ["dep:eframe", "dep:egui", "dep:rfd", "toml", "ureq"]
+gui = [
+    "dep:eframe",
+    "dep:egui",
+    "dep:rfd",
+    "dep:keyring-core",
+    "dep:zbus-secret-service-keyring-store",
+    "dep:apple-native-keyring-store",
+    "dep:windows-native-keyring-store",
+    "toml",
+    "ureq",
+]
 async = ["dep:tokio", "dep:futures", "dep:reqwest", "dep:url"]
 # Autonomous agent runtime (async EventBus + durable task queue).
 runtime = ["std", "dep:tokio"]
@@ -135,11 +145,22 @@ rusqlite = { version = "0.44", default-features = false, optional = true }
 tracing-subscriber = "0.3"
 [target.'cfg(any(unix, windows))'.dependencies]
 fs2 = { version = "0.4", optional = true }
-eframe = { version = "0.38", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"], optional = true }
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"], optional = true }
 egui = { version = "0.38", optional = true }
 # rfd 0.18's `xdg-portal` backend uses a pure-Rust portal client with `pollster`
 # (no libgtk-3-dev system libs and no `ashpd`/`zbus` transitive dependency chain).
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"], optional = true }
+keyring-core = { version = "1.1", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Pure-Rust Secret Service client over zbus 6.x (works with GNOME Keyring & KDE KWallet without libdbus-1-dev).
+zbus-secret-service-keyring-store = { version = "2.0", features = ["crypto-rust"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0", features = ["keychain"], optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { version = "1.1", default-features = false, optional = true }
 
 
 [[bin]]
