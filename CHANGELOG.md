@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [6.6.0] - 2026-12-28
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v6.6.0.md).
+
+### Desktop Clipboard & Pure-Rust OS Keyring Vault (`#567`)
+- **Native Clipboard & Secret Vault (`Cargo.toml`, `src/bin/omega_dashboard/keyring_store.rs`):** Enabled `eframe/clipboard` for native OS copy/paste across `omega-dashboard`, added masked in-memory Session API Key entry, and integrated cross-platform pure-Rust OS Keyring storage (`keyring-core` + Linux Secret Service `zbus-secret-service-keyring-store`, macOS `apple-native-keyring-store`, Windows `windows-native-keyring-store`) with zero plaintext secret persistence.
+
+### MCP Studio & `--goal` Context — Phase 1 (`#568`)
+- **Fail-Closed MCP Context in `--goal` (`crates/omega-agent/src/runner/goal.rs`, `crates/omega-agent/src/runner/mod.rs`):** Added `McpServerAttachment`, `McpDiscoveryReport`, `build_mcp_bridge`, `discover_mcp_tools`, and bounded read-only `collect_mcp_context` with untrusted-data prompt fencing, UTF-8 byte caps, and `mcp:tool_blocked` progress reporting.
+- **Converged CLI & `Agent Studio` MCP Panel (`crates/omega-cli/src/main.rs`, `src/cli/`, `src/bin/omega_dashboard/mcp_panel.rs`):** Added `--mcp-*` flags to `fix-repo` across `omega-agent` and `omega-kernel agent`, shipped a graphical MCP server panel with async discovery and OS Keyring HTTP Bearer tokens, and boxed large clap subcommand structs to prevent debug stack overflow.
+
+### Interactive Dev Loop & Cost Guardrails — Phase 2 (`#569`)
+- **Cumulative Token & Cost Budgets (`crates/omega-agent/src/reasoning.rs`, `crates/omega-agent/src/runner/`):** Added `ReasoningRouter::with_max_total_tokens`, `with_max_total_cost_micros`, and pre/post-call `check_budget` synced with `AutonomyPolicy::max_cost_micros`.
+- **Follow-Up Loop, PR Summary, One-Click `git init` & Monorepo Subdir (`crates/omega-agent/src/runner/`, `src/bin/omega_dashboard/studio/`):** Added `collect_follow_up_context` (`--follow-up` / GUI `↪ Run Follow-Up`), `build_pr_summary_markdown` (`--pr-summary-out` / GUI `📋 Copy PR Summary Markdown`), `init_git_repository` (`⚙ Init Git Repo`), and validated `repo_subdir` scoping (`--repo-subdir`).
+
+### Python SDK Parity, GUI Modularization & Adversarial Security Suite — Phase 3 (`#577`)
+- **Python SDK 4-Channel Parity (`bindings/python/`):** Exposed `init_git_repository`, `collect_follow_up_context`, `build_pr_summary_markdown`, `discover_mcp_stdio_tools` (pure `std`, Rust 1.89 MSRV), and `max_tokens`/`max_cost_micros` on `AgentRuntimeV6`, with updated PEP 561 `.pyi` stubs and pytest coverage.
+- **GUI Hotspot Modularization (`src/bin/omega_dashboard/`):** Split `studio.rs` and `agent_panel.rs` into focused submodules (`studio/{mod,ui,helpers,tests}.rs`, `agent_panel/{mod,ui,tests}.rs`) keeping every file under 900 lines.
+- **Adversarial Security Regressions (`crates/omega-agent/tests/v66_security_regression.rs`):** Added 5 end-to-end tests verifying MCP annotation conflict fail-closed handling, `--goal` prompt-injection & multi-byte CJK truncation, budget-cap enforcement without Verifier leaks, follow-up rollback preserving Round 1 edits, and `repo_subdir` traversal/symlink escape rejection.
+
 ## [6.5.0] - 2026-12-28
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v6.5.0.md).
