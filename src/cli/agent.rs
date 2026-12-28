@@ -3,11 +3,11 @@
 
 use anyhow::{bail, Result};
 use omega_agent::runner::{
-    consolidate_memory_file, deny_repo_fix_hitl, evaluate_autonomy, inspect_repo_world_json,
-    parse_autonomy_level, parse_risk_tier, render_top_view, render_v6_contract_json,
-    resolve_cli_llm_options, resume_repo_fix_hitl, run_repo_fix_goal,
+    consolidate_memory_file, deny_repo_fix_hitl, discover_mcp_tools_json, evaluate_autonomy,
+    inspect_repo_world_json, parse_autonomy_level, parse_risk_tier, render_top_view,
+    render_v6_contract_json, resolve_cli_llm_options, resume_repo_fix_hitl, run_repo_fix_goal,
     run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GoalFixOptions,
-    RepoFixOptions,
+    McpDiscoverOptions, RepoFixOptions,
 };
 use std::time::Duration;
 
@@ -233,6 +233,36 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                     std::thread::sleep(Duration::from_secs(3600));
                 }
             }
+        }
+        AgentAction::McpDiscover {
+            server,
+            stdio_cmd,
+            stdio_args,
+            http_url,
+            bearer_token_env,
+            allow_insecure_http,
+            timeout_secs,
+            allow_read_tools,
+            deny_tools,
+            trust_read_only_hint,
+            level,
+        } => {
+            let level = parse_autonomy_level(level).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let json_out = discover_mcp_tools_json(&McpDiscoverOptions {
+                server_name: server.clone(),
+                stdio_command: stdio_cmd.clone(),
+                stdio_args: stdio_args.clone(),
+                http_url: http_url.clone(),
+                bearer_token_env: bearer_token_env.clone(),
+                allow_insecure_http: *allow_insecure_http,
+                timeout_secs: *timeout_secs,
+                allow_read_tools: allow_read_tools.clone(),
+                deny_tools: deny_tools.clone(),
+                trust_read_only_hint: *trust_read_only_hint,
+                level,
+            })
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("{json_out}");
         }
     }
     Ok(())

@@ -750,3 +750,155 @@ pub(super) fn current_epoch_secs() -> u64 {
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
+
+/// Options for discovering and fail-closed classifying tools from an external MCP server.
+#[derive(Debug, Clone)]
+pub struct McpDiscoverOptions {
+    /// Logical MCP server namespace (e.g., `"github"` or `"ops-local"`).
+    pub server_name: String,
+    /// Optional local `stdio` MCP server command executable.
+    pub stdio_command: Option<String>,
+    /// Arguments passed to `stdio_command`.
+    pub stdio_args: Vec<String>,
+    /// Optional Streamable HTTP / JSON-RPC MCP endpoint URL (`https://...` or loopback `http://`).
+    pub http_url: Option<String>,
+    /// Optional environment variable name supplying a Bearer token for HTTP MCP requests.
+    pub bearer_token_env: Option<String>,
+    /// Allow plaintext `http://` to non-loopback hosts (default `false`).
+    pub allow_insecure_http: bool,
+    /// Per-RPC timeout in seconds.
+    pub timeout_secs: u64,
+    /// Explicit tool names promoted to `ActionRiskTier::Read`.
+    pub allow_read_tools: Vec<String>,
+    /// Explicit tool names denied fail-closed.
+    pub deny_tools: Vec<String>,
+    /// Opt into promoting tools carrying `readOnlyHint: true` (and not `destructiveHint: true`) to `Read`.
+    pub trust_read_only_hint: bool,
+    /// Autonomy level used to preview per-tool decisions (defaults to `L2BoundedReversible`).
+    pub level: AutonomyLevel,
+}
+
+impl Default for McpDiscoverOptions {
+    fn default() -> Self {
+        Self {
+            server_name: "mcp-server".into(),
+            stdio_command: None,
+            stdio_args: Vec::new(),
+            http_url: None,
+            bearer_token_env: None,
+            allow_insecure_http: false,
+            timeout_secs: crate::mcp::DEFAULT_MCP_TIMEOUT_SECS,
+            allow_read_tools: Vec::new(),
+            deny_tools: Vec::new(),
+            trust_read_only_hint: false,
+            level: AutonomyLevel::L2BoundedReversible,
+        }
+    }
+}
+
+/// Connects to an external MCP server (`stdio` or HTTP JSON-RPC), discovers its tools,
+/// registers them fail-closed into [`crate::ToolRegistry`], and returns a pretty JSON
+/// governance report showing each tool's effective risk tier and autonomy decision.
+pub fn discover_mcp_tools_json(opts: &McpDiscoverOptions) -> Result<String> {
+    let transport: Arc<dyn crate::mcp::McpTransport> = match (
+        opts.stdio_command.as_deref(),
+        opts.http_url.as_deref(),
+    ) {
+        (Some(cmd), None) => Arc::new(crate::mcp::StdioMcpTransport::new(
+            &opts.server_name,
+            cmd,
+            opts.stdio_args.clone(),
+        )?),
+        (None, Some(url)) => {
+            #[cfg(feature = "http-llm")]
+            {
+                let token = opts
+                    .bearer_token_env
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|env_name| std::env::var(env_name).ok())
+                    .filter(|v| !v.trim().is_empty());
+                Arc::new(crate::mcp::HttpMcpTransport::new(
+                    &opts.server_name,
+                    url,
+                    token,
+                    opts.timeout_secs,
+                    opts.allow_insecure_http,
+                )?)
+            }
+            #[cfg(not(feature = "http-llm"))]
+            {
+                let _ = url;
+                return Err(OmegaError::Config(
+                        "HTTP MCP discovery requires building with the `http-llm` (or `ureq`) feature enabled"
+                            .into(),
+                    ));
+            }
+        }
+        (Some(_), Some(_)) => {
+            return Err(OmegaError::Config(
+                "--stdio-cmd and --http-url are mutually exclusive".into(),
+            ));
+        }
+        (None, None) => {
+            return Err(OmegaError::Config(
+                "either --stdio-cmd or --http-url must be specified for MCP discovery".into(),
+            ));
+        }
+    };
+
+    let mut policy = crate::mcp::McpToolPolicy::fail_closed()
+        .with_trust_read_only_hint(opts.trust_read_only_hint);
+    for name in &opts.allow_read_tools {
+        policy = policy.with_tool_tier(name.clone(), ActionRiskTier::Read);
+    }
+    for name in &opts.deny_tools {
+        policy = policy.deny_tool(name.clone());
+    }
+
+    let bridge = crate::mcp::McpToolBridge::new(transport, policy);
+    let embedder =
+        crate::memory::HashedNgramEmbedder::with_dim(crate::memory::DEFAULT_EMBEDDING_DIM);
+    let mut registry = crate::orchestrator::ToolRegistry::new();
+    let tools = bridge.discover_and_register(&mut registry, &embedder)?;
+
+    let mut autonomy = AutonomyPolicy::with_level(opts.level);
+    let now = current_epoch_secs();
+    let report_tools: Vec<serde_json::Value> = tools
+        .iter()
+        .map(|t| {
+            let decision = autonomy.evaluate(
+                &AutonomyContext {
+                    scope: format!("mcp:{}/{}", t.server, t.name),
+                    risk_tier: t.risk_tier,
+                    has_rollback_checkpoint: false,
+                    in_hard_sandbox: false,
+                    now_epoch_secs: now,
+                },
+                None,
+            );
+            let decision_str = match decision {
+                AutonomyDecision::Allow => "allow".to_string(),
+                AutonomyDecision::RequireHitl { reason } => format!("require_hitl: {reason}"),
+                AutonomyDecision::Deny { reason } => format!("deny: {reason}"),
+            };
+            serde_json::json!({
+                "tool_id": t.tool_id,
+                "name": t.name,
+                "description": t.description,
+                "risk_tier": t.risk_tier.to_string(),
+                "autonomy_decision": decision_str,
+            })
+        })
+        .collect();
+
+    let payload = serde_json::json!({
+        "server": opts.server_name,
+        "autonomy_level": opts.level.as_str(),
+        "registered_count": tools.len(),
+        "tools": report_tools,
+    });
+    serde_json::to_string_pretty(&payload)
+        .map_err(|err| OmegaError::Persist(format!("serialize MCP discovery report: {err}")))
+}

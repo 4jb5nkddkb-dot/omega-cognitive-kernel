@@ -41,6 +41,8 @@ pub mod executor;
 /// Optional OpenAI-compatible HTTP reasoning backend (OpenAI / Ollama / vLLM / DeepSeek).
 #[cfg(feature = "http-llm")]
 pub mod http_llm;
+/// Fail-closed Model Context Protocol (MCP) tool ecosystem adapter (`stdio` & HTTP JSON-RPC).
+pub mod mcp;
 /// Hybrid BM25 + vector memory, Alaya v6 `ParameterizedSkill`, and `NegativeConstraint` store.
 pub mod memory;
 /// Active `ToolRegistry`, deterministic `ToolPipeline`, and verified `SkillSynthesizer`.
@@ -76,6 +78,13 @@ pub use http_llm::{
     HttpLlmBackend, HttpLlmConfig, OpenAiCompatibleBackend, OpenAiCompatibleConfig,
     DEFAULT_HTTP_LLM_MAX_RETRIES, DEFAULT_HTTP_LLM_TIMEOUT_SECS,
 };
+#[cfg(feature = "http-llm")]
+pub use mcp::HttpMcpTransport;
+pub use mcp::{
+    validate_mcp_server_name, McpDiscoveredTool, McpToolAnnotations, McpToolBridge, McpToolPolicy,
+    McpTransport, StdioMcpTransport, DEFAULT_MCP_TIMEOUT_SECS, MAX_MCP_RESPONSE_BYTES,
+    MAX_MCP_TOOLS_PER_SERVER, MCP_PROTOCOL_VERSION,
+};
 pub use memory::{
     ConsolidationSummary, Embedder, HashedNgramEmbedder, HybridMemoryHit, HybridMemoryStore,
     MemoryKind, MemoryRecord, NegativeConstraint, ParameterizedSkill, SkillStepTemplate,
@@ -104,12 +113,13 @@ pub use repo_fix::{
     MAX_CREATE_FILE_BYTES,
 };
 pub use runner::{
-    consolidate_memory_file, deny_repo_fix_hitl, evaluate_autonomy, inspect_repo_world_json,
-    parse_autonomy_level, parse_risk_tier, render_plan_dag_ascii, render_top_view,
-    render_v6_contract_json, resolve_cli_llm_options, resolve_llm_protocol, resume_repo_fix_hitl,
-    run_repo_fix_goal, run_repo_fix_goal_with_hooks, run_repo_fix_plan_with_options,
-    start_collab_server, validate_plan_file, GoalFixOptions, RepoFixLlmOptions, RepoFixOptions,
-    RepoFixRunHooks, DEFAULT_RUNNER_LLM_TIMEOUT_SECS,
+    consolidate_memory_file, deny_repo_fix_hitl, discover_mcp_tools_json, evaluate_autonomy,
+    inspect_repo_world_json, parse_autonomy_level, parse_risk_tier, render_plan_dag_ascii,
+    render_top_view, render_v6_contract_json, resolve_cli_llm_options, resolve_llm_protocol,
+    resume_repo_fix_hitl, run_repo_fix_goal, run_repo_fix_goal_with_hooks,
+    run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GoalFixOptions,
+    McpDiscoverOptions, RepoFixLlmOptions, RepoFixOptions, RepoFixRunHooks,
+    DEFAULT_RUNNER_LLM_TIMEOUT_SECS,
 };
 pub use world::{
     classify_world_drift, DriftCause, FactChange, Modality, PredicateVerdict, StateDelta,

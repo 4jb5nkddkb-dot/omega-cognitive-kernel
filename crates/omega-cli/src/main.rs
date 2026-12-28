@@ -3,11 +3,11 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use omega_cli::{
-    consolidate_memory_file, deny_repo_fix_hitl, evaluate_autonomy, inspect_repo_world_json,
-    normalize_test_command, parse_autonomy_level, parse_risk_tier, render_top_view,
-    render_v6_contract_json, resolve_cli_llm_options, resume_repo_fix_hitl, run_repo_fix_goal,
-    run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GoalFixOptions,
-    RepoFixOptions,
+    consolidate_memory_file, deny_repo_fix_hitl, discover_mcp_tools_json, evaluate_autonomy,
+    inspect_repo_world_json, normalize_test_command, parse_autonomy_level, parse_risk_tier,
+    render_top_view, render_v6_contract_json, resolve_cli_llm_options, resume_repo_fix_hitl,
+    run_repo_fix_goal, run_repo_fix_plan_with_options, start_collab_server, validate_plan_file,
+    GoalFixOptions, McpDiscoverOptions, RepoFixOptions,
 };
 use omega_core::AutonomyLevel;
 use std::path::PathBuf;
@@ -221,6 +221,42 @@ enum Command {
         #[arg(long)]
         max_uptime_secs: Option<u64>,
     },
+    /// Discover and fail-closed classify tools exposed by an external MCP server (`stdio` or HTTP JSON-RPC).
+    McpDiscover {
+        /// Logical MCP server namespace (`mcp::<server>::<tool>`).
+        #[arg(long, default_value = "mcp-server")]
+        server: String,
+        /// Local `stdio` MCP server executable (mutually exclusive with --http-url).
+        #[arg(long, conflicts_with = "http_url")]
+        stdio_cmd: Option<String>,
+        /// Repeated arguments forwarded to `--stdio-cmd`.
+        #[arg(long = "stdio-arg")]
+        stdio_args: Vec<String>,
+        /// Streamable HTTP / JSON-RPC MCP endpoint URL (mutually exclusive with --stdio-cmd).
+        #[arg(long, conflicts_with = "stdio_cmd")]
+        http_url: Option<String>,
+        /// Optional environment variable name supplying a Bearer token for HTTP MCP requests.
+        #[arg(long)]
+        bearer_token_env: Option<String>,
+        /// Explicitly allow plaintext http:// to non-loopback MCP hosts.
+        #[arg(long)]
+        allow_insecure_http: bool,
+        /// Per-RPC timeout in seconds.
+        #[arg(long, default_value_t = 15)]
+        timeout_secs: u64,
+        /// Explicit tool names promoted to `read` risk tier (defaults to `destructive` fail-closed).
+        #[arg(long = "allow-read-tool")]
+        allow_read_tools: Vec<String>,
+        /// Explicit tool names excluded and blocked fail-closed.
+        #[arg(long = "deny-tool")]
+        deny_tools: Vec<String>,
+        /// Opt into trusting server `readOnlyHint: true` annotations (still fails closed on `destructiveHint: true`).
+        #[arg(long)]
+        trust_read_only_hint: bool,
+        /// Autonomy level for previewing per-tool governance decisions.
+        #[arg(long, default_value = "l2_bounded_reversible")]
+        level: String,
+    },
 }
 
 fn main() -> Result<()> {
@@ -415,6 +451,35 @@ fn main() -> Result<()> {
                     std::thread::sleep(Duration::from_secs(3600));
                 }
             }
+        }
+        Command::McpDiscover {
+            server,
+            stdio_cmd,
+            stdio_args,
+            http_url,
+            bearer_token_env,
+            allow_insecure_http,
+            timeout_secs,
+            allow_read_tools,
+            deny_tools,
+            trust_read_only_hint,
+            level,
+        } => {
+            let level = parse_autonomy_level(&level)?;
+            let json_out = discover_mcp_tools_json(&McpDiscoverOptions {
+                server_name: server,
+                stdio_command: stdio_cmd,
+                stdio_args,
+                http_url,
+                bearer_token_env,
+                allow_insecure_http,
+                timeout_secs,
+                allow_read_tools,
+                deny_tools,
+                trust_read_only_hint,
+                level,
+            })?;
+            println!("{json_out}");
         }
     }
     Ok(())
