@@ -8,8 +8,8 @@
 //!   Stage 2 synthesizes validated multi-file `ApplySearchReplace` patches and/or `CreateFile` actions.
 
 use super::{
-    build_mcp_bridge, build_reasoning_router, current_epoch_secs, execute_plan_graph_with_hooks,
-    GoalFixOptions, McpServerAttachment, RepoFixRunHooks,
+    build_mcp_bridge, build_reasoning_router, current_epoch_secs,
+    execute_plan_graph_with_hooks_and_budget, GoalFixOptions, McpServerAttachment, RepoFixRunHooks,
 };
 use crate::autonomy::{ActionRiskTier, AutonomyPolicy};
 use crate::executor::PlanRunReport;
@@ -194,11 +194,34 @@ pub fn run_repo_fix_goal_with_hooks(
         ));
     }
 
-    let router = Arc::new(build_reasoning_router(Some(llm_opts))?);
+    let mut router_raw = build_reasoning_router(Some(llm_opts))?;
+    if let Some(cap) = goal_opts.max_tokens {
+        router_raw = router_raw.with_max_total_tokens(cap);
+    }
+    if let Some(cap) = goal_opts.max_cost_micros {
+        router_raw = router_raw.with_max_total_cost_micros(cap);
+    }
+    let router = Arc::new(router_raw);
+
+    let scoped_subdir = match goal_opts.repo_subdir.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(sub) => {
+            let resolved = handler.resolve_safe_path(sub)?;
+            if !resolved.is_dir() {
+                return Err(OmegaError::Config(format!(
+                    "repo_subdir '{sub}' is not a directory inside repository"
+                )));
+            }
+            Some(sub.to_string())
+        }
+    };
     hooks.emit(
         "goal",
         "scanning",
-        "scanning repository files & building planning context…",
+        match scoped_subdir.as_deref() {
+            Some(sub) => format!("scanning monorepo subdir '{sub}' & building planning context…"),
+            None => "scanning repository files & building planning context…".into(),
+        },
     );
 
     let GoalContext {
@@ -210,6 +233,7 @@ pub fn run_repo_fix_goal_with_hooks(
         &goal_opts.objective,
         &repro_output,
         &goal_opts.target_files,
+        scoped_subdir.as_deref(),
     )?;
     if scanned_files.is_empty() {
         return Err(OmegaError::Config(format!(
@@ -295,6 +319,18 @@ pub fn run_repo_fix_goal_with_hooks(
                 .join("\n")
         )
     };
+    let follow_up_block = match goal_opts
+        .follow_up_context
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(ctx) => format!(
+            "\n--- PRIOR ITERATION / FOLLOW-UP CONTEXT (CURRENT BRANCH) ---\n{}\n--- END FOLLOW-UP CONTEXT ---\n",
+            truncate_utf8_bytes(ctx, 8 * 1024)
+        ),
+        None => String::new(),
+    };
     let repro_status = if pre_passed {
         "Note: test command currently exits 0 before edits."
     } else {
@@ -315,7 +351,7 @@ pub fn run_repo_fix_goal_with_hooks(
         )
         .into(),
         user_prompt: format!(
-            "Objective: {}\nTest command: {}\n{repro_status}\nTest output:\n{repro_output}\n{constraints_block}{search_block}{mcp_block}\nRepository source files:\n{files_block}\n",
+            "Objective: {}\nTest command: {}\n{repro_status}\nTest output:\n{repro_output}\n{follow_up_block}{constraints_block}{search_block}{mcp_block}\nRepository source files:\n{files_block}\n",
             goal_opts.objective,
             goal_opts.test_command.join(" "),
         ),
@@ -332,6 +368,16 @@ pub fn run_repo_fix_goal_with_hooks(
         ),
     );
     let (parsed, _plan_cost) = router.complete_structured(&request, &schema)?;
+    let ledger_now = router.ledger();
+    hooks.emit(
+        "budget",
+        "usage",
+        format!(
+            "tokens={}, cost=${:.4}",
+            ledger_now.total_tokens,
+            ledger_now.total_cost_micros as f64 / 1_000_000.0
+        ),
+    );
     if hooks.is_cancelled() {
         hooks.emit("kill_switch", "cancelled", "cancelled after LLM planning");
         return Err(OmegaError::ExecutionBlocked(
@@ -411,7 +457,15 @@ pub fn run_repo_fix_goal_with_hooks(
         ),
     );
 
-    execute_plan_graph_with_hooks(repo_root, graph, state_path, &goal_opts.base, router, hooks)
+    execute_plan_graph_with_hooks_and_budget(
+        repo_root,
+        graph,
+        state_path,
+        &goal_opts.base,
+        router,
+        hooks,
+        goal_opts.max_cost_micros,
+    )
 }
 
 fn collect_goal_context(
@@ -420,6 +474,7 @@ fn collect_goal_context(
     objective: &str,
     repro_output: &str,
     explicit_files: &[String],
+    subdir: Option<&str>,
 ) -> Result<GoalContext> {
     if !explicit_files.is_empty() {
         let files = load_bounded_files(handler, explicit_files, true)?;
@@ -429,7 +484,7 @@ fn collect_goal_context(
         });
     }
 
-    let all_files = handler.list_files(None, DEFAULT_MAX_LIST_ENTRIES)?;
+    let all_files = handler.list_files(subdir, DEFAULT_MAX_LIST_ENTRIES)?;
     if all_files.is_empty() {
         return Ok(GoalContext {
             files: Vec::new(),
@@ -496,7 +551,7 @@ fn collect_goal_context(
         .take(MAX_EXPLORATION_QUERIES)
     {
         if let Ok(hits) =
-            handler.search_repo(&query, None, MAX_EXPLORATION_MATCHES_PER_QUERY, false)
+            handler.search_repo(&query, subdir, MAX_EXPLORATION_MATCHES_PER_QUERY, false)
         {
             for hit in hits {
                 if seen.insert(hit.relative_path.clone()) {

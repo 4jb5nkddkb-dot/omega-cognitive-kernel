@@ -14,6 +14,7 @@ use std::path::Path;
 
 pub use omega_agent::reasoning::LlmApiProtocol;
 pub use omega_agent::runner::{
+    build_pr_summary_markdown, collect_follow_up_context, init_git_repository,
     resolve_cli_llm_options, resolve_llm_protocol, GoalFixOptions, McpDiscoverOptions,
     McpDiscoveredToolReport, McpDiscoveryReport, McpServerAttachment, RepoFixLlmOptions,
     RepoFixOptions,

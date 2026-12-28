@@ -917,4 +917,184 @@ for line in sys.stdin:
 
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn phase2_init_git_repo_follow_up_pr_summary_subdir_and_token_budget_gate() {
+        let tmp = make_temp_dir("omega-p2-ergonomics");
+        let raw_dir = tmp.join("zip-download");
+        let sub_dir = raw_dir.join("packages").join("calc");
+        fs::create_dir_all(&sub_dir).unwrap();
+        fs::write(raw_dir.join(".gitignore"), "__pycache__/\n*.pyc\n").unwrap();
+        fs::write(
+            sub_dir.join("calc.py"),
+            "def add_one(x):\n    return x + 2\n",
+        )
+        .unwrap();
+        fs::write(
+            sub_dir.join("test_calc.py"),
+            "import unittest\nfrom calc import add_one\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add_one(3), 4)\n\nif __name__ == '__main__':\n    unittest.main()\n",
+        )
+        .unwrap();
+
+        // 1. init_git_repository initializes a non-Git folder and fails closed on second call.
+        let branch = init_git_repository(&raw_dir).expect("init git repo");
+        assert!(!branch.is_empty());
+        assert!(raw_dir.join(".git").exists());
+        assert!(init_git_repository(&raw_dir).is_err());
+
+        // 2. Monorepo subdir scoping rejects traversal fail-closed.
+        let (bad_url, _bad_rec, bad_srv) = spawn_sequence_server(vec![]);
+        let escape_opts = GoalFixOptions {
+            objective: "Escape test".into(),
+            test_command: vec![
+                "python3".into(),
+                "-B".into(),
+                "-m".into(),
+                "unittest".into(),
+                "discover".into(),
+                "-s".into(),
+                "packages/calc".into(),
+            ],
+            repo_subdir: Some("../outside".into()),
+            base: RepoFixOptions {
+                level: AutonomyLevel::L2BoundedReversible,
+                memory_path: None,
+                llm: Some(RepoFixLlmOptions::new(bad_url, "mock-coder")),
+                skip_verifier: true,
+            },
+            ..Default::default()
+        };
+        assert!(run_repo_fix_goal(&raw_dir, &tmp.join("escape.json"), &escape_opts).is_err());
+        drop(bad_srv);
+
+        // 3. Round 1 with repo_subdir="packages/calc" fixes the bug; Round 2 follow-up uses
+        //    collect_follow_up_context and injects prior changes into Stage 2 prompt.
+        let round1_plan = serde_json::json!({
+            "summary": "Fix add_one in packages/calc/calc.py",
+            "patches": [{
+                "relative_path": "packages/calc/calc.py",
+                "search": "return x + 2",
+                "replace": "return x + 1"
+            }]
+        })
+        .to_string();
+        let round2_plan = serde_json::json!({
+            "summary": "Add docstring per follow-up",
+            "patches": [{
+                "relative_path": "packages/calc/calc.py",
+                "search": "def add_one(x):",
+                "replace": "def add_one(x):\n    \"\"\"Increment x by 1.\"\"\""
+            }]
+        })
+        .to_string();
+        let (base_url, recorded, server) = spawn_sequence_server(vec![
+            wrap_completion(round1_plan, 120),
+            wrap_completion(round2_plan, 90),
+        ]);
+
+        let test_cmd = vec![
+            "python3".into(),
+            "-B".into(),
+            "-m".into(),
+            "unittest".into(),
+            "discover".into(),
+            "-s".into(),
+            "packages/calc".into(),
+        ];
+        let r1 = run_repo_fix_goal(
+            &raw_dir,
+            &tmp.join("r1.json"),
+            &GoalFixOptions {
+                objective: "Fix add_one".into(),
+                test_command: test_cmd.clone(),
+                repo_subdir: Some("packages/calc".into()),
+                create_branch: Some("auto".into()),
+                base: RepoFixOptions {
+                    level: AutonomyLevel::L2BoundedReversible,
+                    memory_path: None,
+                    llm: Some(RepoFixLlmOptions::new(base_url.clone(), "mock-coder")),
+                    skip_verifier: true,
+                },
+                ..Default::default()
+            },
+        )
+        .expect("round 1 passes");
+        assert!(matches!(r1.outcome, PlanRunOutcome::Completed));
+
+        // Build PR summary Markdown and verify sections.
+        let pr_md = build_pr_summary_markdown(&raw_dir, &r1, "Fix add_one", &test_cmd);
+        assert!(pr_md.contains("## Summary"));
+        assert!(pr_md.contains("packages/calc/calc.py"));
+        assert!(pr_md.contains("120 tokens"));
+
+        // Round 2 follow-up stays on the same branch and injects prior diff context.
+        let follow_ctx =
+            collect_follow_up_context(&raw_dir, Some("Fix add_one"), Some(&r1)).expect("ctx");
+        assert!(follow_ctx.contains("return x + 1"));
+        let r2 = run_repo_fix_goal(
+            &raw_dir,
+            &tmp.join("r2.json"),
+            &GoalFixOptions {
+                objective: "Add docstring to add_one".into(),
+                test_command: test_cmd.clone(),
+                repo_subdir: Some("packages/calc".into()),
+                follow_up_context: Some(follow_ctx),
+                base: RepoFixOptions {
+                    level: AutonomyLevel::L2BoundedReversible,
+                    memory_path: None,
+                    llm: Some(RepoFixLlmOptions::new(base_url, "mock-coder")),
+                    skip_verifier: true,
+                },
+                ..Default::default()
+            },
+        )
+        .expect("round 2 follow-up passes");
+        server.join().expect("server");
+        assert!(matches!(r2.outcome, PlanRunOutcome::Completed));
+        assert!(fs::read_to_string(sub_dir.join("calc.py"))
+            .unwrap()
+            .contains("Increment x by 1."));
+        let reqs = recorded.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[1].contains("PRIOR ITERATION / FOLLOW-UP CONTEXT"));
+
+        // 4. Token budget cap halts fail-closed on a second LLM call (e.g., replanning after cap reached).
+        let failing_plan = serde_json::json!({
+            "summary": "Still broken patch",
+            "patches": [{
+                "relative_path": "packages/calc/calc.py",
+                "search": "return x + 1",
+                "replace": "return x + 99"
+            }]
+        })
+        .to_string();
+        let (budget_url, _budget_rec, budget_srv) =
+            spawn_sequence_server(vec![wrap_completion(failing_plan, 500)]);
+        let budget_report = run_repo_fix_goal(
+            &raw_dir,
+            &tmp.join("budget.json"),
+            &GoalFixOptions {
+                objective: "Trigger replan past token cap".into(),
+                test_command: test_cmd,
+                target_files: vec!["packages/calc/calc.py".into()],
+                max_replans: 1,
+                max_tokens: Some(400),
+                base: RepoFixOptions {
+                    level: AutonomyLevel::L2BoundedReversible,
+                    memory_path: None,
+                    llm: Some(RepoFixLlmOptions::new(budget_url, "mock-coder")),
+                    skip_verifier: true,
+                },
+                ..Default::default()
+            },
+        )
+        .expect("budget halt returns report");
+        budget_srv.join().expect("budget srv");
+        assert!(
+            !matches!(budget_report.outcome, PlanRunOutcome::Completed),
+            "run must not complete when token budget is exhausted before replan"
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

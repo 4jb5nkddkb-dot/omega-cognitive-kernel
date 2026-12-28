@@ -3,9 +3,10 @@
 
 use anyhow::{bail, Result};
 use omega_agent::runner::{
-    consolidate_memory_file, deny_repo_fix_hitl, discover_mcp_tools_json, evaluate_autonomy,
-    inspect_repo_world_json, parse_autonomy_level, parse_risk_tier, render_top_view,
-    render_v6_contract_json, resolve_cli_llm_options, resume_repo_fix_hitl, run_repo_fix_goal,
+    build_pr_summary_markdown, collect_follow_up_context, consolidate_memory_file,
+    deny_repo_fix_hitl, discover_mcp_tools_json, evaluate_autonomy, inspect_repo_world_json,
+    parse_autonomy_level, parse_risk_tier, render_top_view, render_v6_contract_json,
+    resolve_cli_llm_options, resume_repo_fix_hitl, run_repo_fix_goal,
     run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GoalFixOptions,
     McpDiscoverOptions, McpServerAttachment, RepoFixOptions,
 };
@@ -87,6 +88,11 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 mcp_allow_read,
                 mcp_deny_tool,
                 mcp_trust_read_only_hint,
+                repo_subdir,
+                follow_up,
+                max_tokens,
+                max_cost_micros,
+                pr_summary_out,
             } = args.as_ref();
             let level = parse_autonomy_level(level).map_err(|e| anyhow::anyhow!("{e}"))?;
             let llm = resolve_cli_llm_options(
@@ -133,22 +139,39 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                     if test_command.is_empty() {
                         bail!("--test-cmd is required when using --goal mode");
                     }
-                    run_repo_fix_goal(
+                    let follow_up_context = if *follow_up {
+                        Some(
+                            collect_follow_up_context(repo, None, None)
+                                .map_err(|e| anyhow::anyhow!("{e}"))?,
+                        )
+                    } else {
+                        None
+                    };
+                    let report = run_repo_fix_goal(
                         repo,
                         state,
                         &GoalFixOptions {
                             objective: objective.clone(),
-                            test_command,
+                            test_command: test_command.clone(),
                             target_files: files.clone(),
                             max_replans: *max_replans,
                             include_destructive_push: *include_git_push,
-                            create_branch: branch.clone(),
+                            create_branch: if *follow_up { None } else { branch.clone() },
                             commit_message: commit_message.clone(),
                             mcp_servers,
+                            follow_up_context,
+                            repo_subdir: repo_subdir.clone(),
+                            max_tokens: *max_tokens,
+                            max_cost_micros: *max_cost_micros,
                             base,
                         },
                     )
-                    .map_err(|e| anyhow::anyhow!("{e}"))?
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    if let Some(out_path) = pr_summary_out {
+                        let md = build_pr_summary_markdown(repo, &report, objective, &test_command);
+                        std::fs::write(out_path, md)?;
+                    }
+                    report
                 }
                 (None, None) => bail!("either --plan <FILE> or --goal <TEXT> must be provided"),
                 (Some(_), Some(_)) => bail!("--plan and --goal are mutually exclusive"),

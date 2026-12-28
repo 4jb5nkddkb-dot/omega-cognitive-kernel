@@ -13,6 +13,7 @@ use crate::theme::{
 };
 use eframe::egui::{self, Color32, RichText};
 use omega_cognitive_kernel::agent::{
+    build_pr_summary_markdown, collect_follow_up_context, init_git_repository,
     resolve_cli_llm_options, run_repo_fix_goal_with_hooks, AutonomyLevel, GoalFixOptions,
     PlanExecutionTraceEntry, PlanRunOutcome, PlanRunReport, RepoFixOptions, RepoFixRunHooks,
 };
@@ -169,6 +170,9 @@ pub(crate) struct StudioPanelState {
     secret_vault: Arc<dyn SecretVault>,
     pub max_replans: u32,
     pub timeout_secs: u64,
+    pub repo_subdir: String,
+    pub max_tokens_budget: u64,
+    pub max_cost_cents: u32,
     pub create_isolated_branch: bool,
     pub branch_name_override: String,
     pub auto_commit_verified: bool,
@@ -181,6 +185,8 @@ pub(crate) struct StudioPanelState {
     pub memory_path: String,
     pub autonomy_level: AutonomyLevel,
     pub mcp_panel: crate::mcp_panel::McpPanelState,
+    pub follow_up_input: String,
+    pub pr_summary_markdown: Option<String>,
     pub active_job: Option<StudioJob>,
     pub live_log: Vec<PlanExecutionTraceEntry>,
     pub last_report: Option<PlanRunReport>,
@@ -218,6 +224,9 @@ impl Default for StudioPanelState {
             secret_vault: keyring_store::default_vault(),
             max_replans: 2,
             timeout_secs: 90,
+            repo_subdir: String::new(),
+            max_tokens_budget: 0,
+            max_cost_cents: 0,
             create_isolated_branch: true,
             branch_name_override: String::new(),
             auto_commit_verified: false,
@@ -230,6 +239,8 @@ impl Default for StudioPanelState {
             memory_path: default_dir.join("memory.json").display().to_string(),
             autonomy_level: AutonomyLevel::L2BoundedReversible,
             mcp_panel: crate::mcp_panel::McpPanelState::default(),
+            follow_up_input: String::new(),
+            pr_summary_markdown: None,
             active_job: None,
             live_log: Vec::new(),
             last_report: None,
@@ -571,6 +582,13 @@ impl StudioPanelState {
         let mcp_servers = self
             .mcp_panel
             .build_enabled_attachments(self.timeout_secs.max(5))?;
+        let repo_subdir = {
+            let trimmed = self.repo_subdir.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        };
+        let max_tokens = (self.max_tokens_budget > 0).then_some(self.max_tokens_budget);
+        let max_cost_micros =
+            (self.max_cost_cents > 0).then_some(u64::from(self.max_cost_cents) * 10_000);
 
         Ok((
             repo_root,
@@ -584,6 +602,10 @@ impl StudioPanelState {
                 create_branch,
                 commit_message,
                 mcp_servers,
+                follow_up_context: None,
+                repo_subdir,
+                max_tokens,
+                max_cost_micros,
                 base: RepoFixOptions {
                     level: self.autonomy_level,
                     memory_path,
@@ -594,6 +616,57 @@ impl StudioPanelState {
         ))
     }
 
+    /// Initializes the currently selected non-Git directory with `git init` and a baseline
+    /// commit so checkpoint rollback works immediately from the GUI.
+    pub(crate) fn init_git_repo_from_studio(&mut self) -> Result<String, String> {
+        let trimmed = self.repo_path.trim();
+        if trimmed.is_empty() {
+            return Err("Select a target directory first.".into());
+        }
+        let dir = PathBuf::from(trimmed);
+        let branch = init_git_repository(&dir).map_err(|e| format!("{e}"))?;
+        self.set_repo_path(&dir);
+        self.last_status =
+            format!("Initialized Git repo on branch '{branch}' with baseline commit.");
+        Ok(branch)
+    }
+
+    /// Builds a follow-up refinement [`GoalFixOptions`] staying on the current working branch
+    /// and attaching the recent diff/status + prior run summary as `follow_up_context`.
+    pub(crate) fn build_follow_up_request(
+        &self,
+    ) -> Result<(PathBuf, PathBuf, GoalFixOptions), String> {
+        let follow_up = self.follow_up_input.trim();
+        if follow_up.is_empty() {
+            return Err("Enter a follow-up refinement instruction first.".into());
+        }
+        let (repo_root, state_path, mut opts) = self.build_goal_request()?;
+        let ctx = collect_follow_up_context(
+            &repo_root,
+            Some(self.objective.trim()),
+            self.last_report.as_ref(),
+        )
+        .map_err(|e| format!("{e}"))?;
+        opts.objective = follow_up.to_string();
+        opts.create_branch = None; // Stay on current branch for iterative refinements.
+        opts.follow_up_context = Some(ctx);
+        Ok((repo_root, state_path, opts))
+    }
+
+    /// Builds and caches a ready-to-paste Markdown Pull Request summary for `last_report`.
+    pub(crate) fn refresh_pr_summary(&mut self) -> Option<String> {
+        let report = self.last_report.as_ref()?;
+        let repo_root = PathBuf::from(self.repo_path.trim());
+        let test_cmd: Vec<String> = self
+            .test_cmd
+            .split_whitespace()
+            .map(ToString::to_string)
+            .collect();
+        let md = build_pr_summary_markdown(&repo_root, report, &self.objective, &test_cmd);
+        self.pr_summary_markdown = Some(md.clone());
+        Some(md)
+    }
+
     fn push_live_entry(&mut self, entry: PlanExecutionTraceEntry) {
         self.live_log.push(entry);
         if self.live_log.len() > 200 {
@@ -602,11 +675,13 @@ impl StudioPanelState {
         }
     }
 
-    pub(crate) fn start_background_run(&mut self) -> Result<(), String> {
-        if self.active_job.is_some() {
-            return Err("A repository fix job is already running.".into());
-        }
-        let (repo_root, state_path, opts) = self.build_goal_request()?;
+    fn launch_worker_job(
+        &mut self,
+        repo_root: PathBuf,
+        state_path: PathBuf,
+        opts: GoalFixOptions,
+        label: &str,
+    ) {
         let (tx, rx) = mpsc::channel();
         let (prog_tx, progress_rx) = mpsc::channel();
         let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -618,7 +693,7 @@ impl StudioPanelState {
         self.push_live_entry(PlanExecutionTraceEntry {
             node_id: "studio".into(),
             event: "started".into(),
-            detail: format!("launching bounded repo-fix on {}", repo_root.display()),
+            detail: format!("launching {label} on {}", repo_root.display()),
         });
 
         thread::spawn(move || {
@@ -640,7 +715,7 @@ impl StudioPanelState {
         });
 
         self.last_error = None;
-        self.last_status = "Running autonomous repo-fix in background…".into();
+        self.last_status = format!("Running {label} in background…");
         self.active_job = Some(StudioJob {
             started_at,
             goal_preview,
@@ -649,6 +724,25 @@ impl StudioPanelState {
             progress_rx,
             rx,
         });
+    }
+
+    pub(crate) fn start_background_run(&mut self) -> Result<(), String> {
+        if self.active_job.is_some() {
+            return Err("A repository fix job is already running.".into());
+        }
+        let (repo_root, state_path, opts) = self.build_goal_request()?;
+        self.launch_worker_job(repo_root, state_path, opts, "bounded repo-fix");
+        Ok(())
+    }
+
+    pub(crate) fn start_follow_up_run(&mut self) -> Result<(), String> {
+        if self.active_job.is_some() {
+            return Err("A repository fix job is already running.".into());
+        }
+        let (repo_root, state_path, opts) = self.build_follow_up_request()?;
+        self.objective = opts.objective.clone();
+        self.follow_up_input.clear();
+        self.launch_worker_job(repo_root, state_path, opts, "follow-up refinement");
         Ok(())
     }
 
@@ -721,6 +815,7 @@ impl StudioPanelState {
                     report.reasoning_ledger.total_tokens,
                 );
                 self.last_report = Some(report.clone());
+                let _ = self.refresh_pr_summary();
                 Some((done.repo_root, done.state_path, report))
             }
             Err(err) => {
@@ -806,6 +901,7 @@ impl StudioPanelState {
                         });
                     }
 
+                    let mut init_git_clicked = false;
                     if let Some(ref summary) = self.repo_summary {
                         ui.horizontal_wrapped(|ui| {
                             if summary.is_git_repo {
@@ -843,8 +939,24 @@ impl StudioPanelState {
                                     ACCENT_RED,
                                     Color32::from_rgb(60, 22, 24),
                                 );
+                                if ui
+                                    .button("⚙ Init Git Repo")
+                                    .on_hover_text(
+                                        "Runs `git init`, stages files, and creates a baseline commit so checkpoint rollback works.",
+                                    )
+                                    .clicked()
+                                {
+                                    init_git_clicked = true;
+                                }
                             }
                         });
+                    }
+                    if init_git_clicked {
+                        if let Err(err) = self.init_git_repo_from_studio() {
+                            self.last_error = Some(err);
+                        } else {
+                            prefs_dirty = true;
+                        }
                     }
 
                     ui.add_space(4.0);
@@ -1105,6 +1217,38 @@ impl StudioPanelState {
                                     });
                             });
                             ui.horizontal(|ui| {
+                                ui.label("Monorepo subdir (optional):");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.repo_subdir)
+                                        .desired_width(220.0)
+                                        .hint_text("e.g. packages/api (blank = whole repo)"),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Token cap (0=off):");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.max_tokens_budget)
+                                        .speed(500)
+                                        .range(0..=5_000_000),
+                                );
+                                ui.label("Cost cap ¢ (0=off):");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.max_cost_cents)
+                                        .speed(5)
+                                        .range(0..=100_000),
+                                );
+                                if self.max_cost_cents > 0 {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "(${:.2} fail-closed limit)",
+                                            f64::from(self.max_cost_cents) / 100.0
+                                        ))
+                                        .small()
+                                        .color(ACCENT_AMBER),
+                                    );
+                                }
+                            });
+                            ui.horizontal(|ui| {
                                 ui.label("Target files (comma-separated, optional):");
                                 ui.add(
                                     egui::TextEdit::singleline(&mut self.target_files_csv)
@@ -1297,7 +1441,11 @@ impl StudioPanelState {
                 }
 
                 // Last Run Summary Card.
+                let mut trigger_follow_up = false;
+                let mut copy_pr_md: Option<String> = None;
+                let mut refresh_pr_clicked = false;
                 if let Some(ref report) = self.last_report {
+                    let is_running = self.active_job.is_some();
                     ui.add_space(10.0);
                     theme::card_frame().show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -1351,6 +1499,81 @@ impl StudioPanelState {
                                 ACCENT_CYAN,
                             );
                         });
+                        if self.max_tokens_budget > 0 || self.max_cost_cents > 0 {
+                            ui.add_space(6.0);
+                            if self.max_tokens_budget > 0 {
+                                let frac = (report.reasoning_ledger.total_tokens as f32
+                                    / self.max_tokens_budget as f32)
+                                    .clamp(0.0, 1.0);
+                                ui.add(
+                                    egui::ProgressBar::new(frac).text(format!(
+                                        "Token budget: {} / {}",
+                                        report.reasoning_ledger.total_tokens,
+                                        self.max_tokens_budget
+                                    )),
+                                );
+                            }
+                            if self.max_cost_cents > 0 {
+                                let cap_micros = u64::from(self.max_cost_cents) * 10_000;
+                                let frac = (report.reasoning_ledger.total_cost_micros as f32
+                                    / cap_micros as f32)
+                                    .clamp(0.0, 1.0);
+                                ui.add(
+                                    egui::ProgressBar::new(frac).text(format!(
+                                        "Cost budget: ${:.4} / ${:.2}",
+                                        report.reasoning_ledger.total_cost_micros as f64
+                                            / 1_000_000.0,
+                                        f64::from(self.max_cost_cents) / 100.0
+                                    )),
+                                );
+                            }
+                        }
+
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.label(
+                            RichText::new("Iterative Follow-Up (Same Branch)")
+                                .strong()
+                                .size(12.5)
+                                .color(ACCENT_BLUE),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.follow_up_input)
+                                    .desired_width(380.0)
+                                    .hint_text(
+                                        "Refine on current branch (e.g. add edge-case unit test or simplify helper)…",
+                                    ),
+                            );
+                            if ui
+                                .add_enabled(
+                                    !is_running && !self.follow_up_input.trim().is_empty(),
+                                    egui::Button::new("↪ Run Follow-Up"),
+                                )
+                                .clicked()
+                            {
+                                trigger_follow_up = true;
+                            }
+                        });
+
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if let Some(ref md) = self.pr_summary_markdown {
+                                if ui.button("📋 Copy PR Summary Markdown").clicked() {
+                                    copy_pr_md = Some(md.clone());
+                                }
+                            }
+                            if ui.small_button("Refresh PR Summary").clicked() {
+                                refresh_pr_clicked = true;
+                            }
+                        });
+                        if let Some(ref md) = self.pr_summary_markdown {
+                            egui::CollapsingHeader::new("Pull Request Summary (Markdown preview)")
+                                .default_open(false)
+                                .show(ui, |ui| {
+                                    ui.monospace(RichText::new(md).small().color(TEXT_PRIMARY));
+                                });
+                        }
                         if !report.trace.is_empty() {
                             ui.add_space(6.0);
                             egui::CollapsingHeader::new(format!(
@@ -1373,6 +1596,18 @@ impl StudioPanelState {
                             });
                         }
                     });
+                }
+                if let Some(md) = copy_pr_md {
+                    ui.ctx().copy_text(md);
+                    self.last_status = "Copied PR Summary Markdown to clipboard.".into();
+                }
+                if refresh_pr_clicked {
+                    let _ = self.refresh_pr_summary();
+                }
+                if trigger_follow_up {
+                    if let Err(err) = self.start_follow_up_run() {
+                        self.last_error = Some(err);
+                    }
                 }
             });
 
@@ -1900,6 +2135,54 @@ mod tests {
                 .and_then(|l| l.api_key.as_deref()),
             Some("sk-ant-memory-only")
         );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn studio_phase2_init_git_follow_up_budget_and_pr_summary() {
+        let tmp = make_temp_dir("omega-studio-p2");
+        let raw_dir = tmp.join("raw-project");
+        fs::create_dir_all(raw_dir.join("svc")).unwrap();
+        fs::write(
+            raw_dir.join("svc").join("app.py"),
+            "def ok():\n    return 1\n",
+        )
+        .unwrap();
+
+        let mut studio = StudioPanelState::default();
+        studio.set_repo_path(&raw_dir);
+        assert!(studio.repo_summary.as_ref().is_some_and(|s| !s.is_git_repo));
+
+        // 1. One-click Init Git Repo converts raw directory into a Git repo ready for rollback.
+        let branch = studio
+            .init_git_repo_from_studio()
+            .expect("init git repo from studio");
+        assert!(!branch.is_empty());
+        assert!(studio.repo_summary.as_ref().is_some_and(|s| s.is_git_repo));
+
+        // 2. Budget & monorepo subdir flow into GoalFixOptions and follow-up stays on current branch.
+        studio.objective = "Initial fix".into();
+        studio.test_cmd = "pytest".into();
+        studio.repo_subdir = "svc".into();
+        studio.max_tokens_budget = 25_000;
+        studio.max_cost_cents = 150;
+        studio.create_isolated_branch = true;
+        studio.follow_up_input = "Add negative input edge-case test".into();
+
+        let (_, _, follow_opts) = studio
+            .build_follow_up_request()
+            .expect("build follow-up request");
+        assert_eq!(follow_opts.objective, "Add negative input edge-case test");
+        assert_eq!(follow_opts.create_branch, None);
+        assert_eq!(follow_opts.repo_subdir.as_deref(), Some("svc"));
+        assert_eq!(follow_opts.max_tokens, Some(25_000));
+        assert_eq!(follow_opts.max_cost_micros, Some(1_500_000));
+        assert!(follow_opts
+            .follow_up_context
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Current branch:"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

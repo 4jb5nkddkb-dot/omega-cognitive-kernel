@@ -1021,6 +1021,21 @@ pub(crate) struct FixRepoArgs {
     /// Opt into trusting MCP `readOnlyHint: true` annotations (still fails closed on `destructiveHint: true`).
     #[arg(long)]
     pub(crate) mcp_trust_read_only_hint: bool,
+    /// Optional repository-relative subdirectory scope (for monorepo scanning and search).
+    #[arg(long)]
+    pub(crate) repo_subdir: Option<String>,
+    /// Collect current branch diff/status as follow-up context for an iterative refinement pass (skips --branch creation).
+    #[arg(long)]
+    pub(crate) follow_up: bool,
+    /// Optional fail-closed cumulative LLM token budget ceiling for --goal mode.
+    #[arg(long)]
+    pub(crate) max_tokens: Option<u64>,
+    /// Optional fail-closed cumulative LLM cost ceiling in micro-USD (1000000 = $1.00) for --goal mode.
+    #[arg(long)]
+    pub(crate) max_cost_micros: Option<u64>,
+    /// Optional path to write a generated Markdown PR summary after --goal completes.
+    #[arg(long)]
+    pub(crate) pr_summary_out: Option<PathBuf>,
 }
 
 #[derive(Debug, clap::Args)]
