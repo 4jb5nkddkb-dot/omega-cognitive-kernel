@@ -5,6 +5,8 @@
 //! and run `omega-agent`'s bounded `--goal` loop on a background worker thread
 //! without freezing the GUI.
 
+use crate::keyring_store::{self, SecretVault};
+use crate::prefs::sanitize_env_var_name;
 use crate::theme::{
     self, ACCENT_AMBER, ACCENT_BLUE, ACCENT_CYAN, ACCENT_GREEN, ACCENT_PURPLE, ACCENT_RED,
     TEXT_MUTED, TEXT_PRIMARY,
@@ -139,6 +141,14 @@ pub(crate) struct StudioJob {
     rx: Receiver<StudioRunFinished>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KeyringSlotState {
+    Unknown,
+    Saved,
+    NotSaved,
+    Unavailable(String),
+}
+
 pub(crate) struct StudioPanelState {
     pub repo_path: String,
     pub repo_summary: Option<RepoSummary>,
@@ -150,6 +160,13 @@ pub(crate) struct StudioPanelState {
     pub model: String,
     pub verifier_model: String,
     pub api_key_env: String,
+    /// In-memory session API key override (NEVER written to prefs.json, plan_state.json, logs, or child env).
+    pub session_api_key: String,
+    pub show_api_key: bool,
+    pub keyring_status: KeyringSlotState,
+    pub keyring_account_cached: String,
+    pub keyring_notice: Option<String>,
+    secret_vault: Arc<dyn SecretVault>,
     pub max_replans: u32,
     pub timeout_secs: u64,
     pub create_isolated_branch: bool,
@@ -171,6 +188,12 @@ pub(crate) struct StudioPanelState {
     pub last_status: String,
 }
 
+impl Drop for StudioPanelState {
+    fn drop(&mut self) {
+        self.session_api_key.clear();
+    }
+}
+
 impl Default for StudioPanelState {
     fn default() -> Self {
         let preset = ProviderPreset::OllamaLocal;
@@ -186,6 +209,12 @@ impl Default for StudioPanelState {
             model: preset.default_model().into(),
             verifier_model: String::new(),
             api_key_env: preset.default_api_key_env().into(),
+            session_api_key: String::new(),
+            show_api_key: false,
+            keyring_status: KeyringSlotState::Unknown,
+            keyring_account_cached: String::new(),
+            keyring_notice: None,
+            secret_vault: keyring_store::default_vault(),
             max_replans: 2,
             timeout_secs: 90,
             create_isolated_branch: true,
@@ -222,11 +251,114 @@ impl StudioPanelState {
         self.active_job.is_some()
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_secret_vault(mut self, vault: Arc<dyn SecretVault>) -> Self {
+        self.secret_vault = vault;
+        self
+    }
+
+    pub(crate) fn keyring_backend_label(&self) -> &'static str {
+        self.secret_vault.backend_label()
+    }
+
+    pub(crate) fn current_keyring_account(&self) -> String {
+        keyring_store::keyring_account_for(self.preset.id(), &self.api_key_env)
+    }
+
     pub(crate) fn apply_preset(&mut self, preset: ProviderPreset) {
         self.preset = preset;
         self.base_url = preset.default_base_url().into();
         self.model = preset.default_model().into();
         self.api_key_env = preset.default_api_key_env().into();
+        self.session_api_key.clear();
+        self.show_api_key = false;
+        self.keyring_notice = None;
+        self.keyring_status = KeyringSlotState::Unknown;
+        self.keyring_account_cached.clear();
+        self.sync_keyring_for_current_provider();
+    }
+
+    /// Probes the OS Keyring once for the currently selected provider + env slot and
+    /// caches its presence without exposing the plaintext secret into the UI buffer.
+    pub(crate) fn sync_keyring_for_current_provider(&mut self) {
+        let account = self.current_keyring_account();
+        self.keyring_account_cached = account.clone();
+        if !self.preset.requires_api_key() {
+            self.keyring_status = KeyringSlotState::NotSaved;
+            return;
+        }
+        match self.secret_vault.get_secret(&account) {
+            Ok(Some(_)) => {
+                self.keyring_status = KeyringSlotState::Saved;
+            }
+            Ok(None) => {
+                self.keyring_status = KeyringSlotState::NotSaved;
+            }
+            Err(err) => {
+                self.keyring_status = KeyringSlotState::Unavailable(err);
+            }
+        }
+    }
+
+    /// Saves the current in-memory `session_api_key` into the OS Keyring, then clears the
+    /// plaintext UI buffer so the secret no longer sits in widget memory.
+    pub(crate) fn save_session_key_to_keyring(&mut self) -> Result<String, String> {
+        let account = self.current_keyring_account();
+        self.secret_vault
+            .set_secret(&account, &self.session_api_key)?;
+        self.session_api_key.clear();
+        self.show_api_key = false;
+        self.keyring_account_cached = account.clone();
+        self.keyring_status = KeyringSlotState::Saved;
+        let msg = format!(
+            "Saved API key to {} (slot `{account}`; never written to prefs.json).",
+            self.secret_vault.backend_label()
+        );
+        self.keyring_notice = Some(msg.clone());
+        Ok(msg)
+    }
+
+    /// Deletes the saved credential for the current provider from the OS Keyring and
+    /// wipes any in-memory session key override.
+    pub(crate) fn delete_current_keyring_entry(&mut self) -> Result<bool, String> {
+        let account = self.current_keyring_account();
+        self.session_api_key.clear();
+        self.show_api_key = false;
+        let deleted = self.secret_vault.delete_secret(&account)?;
+        self.keyring_account_cached = account.clone();
+        self.keyring_status = KeyringSlotState::NotSaved;
+        let msg = if deleted {
+            format!(
+                "Deleted API key from {} (slot `{account}`).",
+                self.secret_vault.backend_label()
+            )
+        } else {
+            format!("No saved keyring entry found for slot `{account}`.")
+        };
+        self.keyring_notice = Some(msg);
+        Ok(deleted)
+    }
+
+    pub(crate) fn clear_session_api_key(&mut self) {
+        self.session_api_key.clear();
+        self.show_api_key = false;
+    }
+
+    /// Resolves the highest-priority direct API key (`Session memory` > `OS Keyring`),
+    /// returning `Ok(None)` when neither is set so callers fall back to `$KEY_ENV`.
+    pub(crate) fn resolve_direct_api_key(&self) -> Result<Option<String>, String> {
+        if !self.session_api_key.trim().is_empty() {
+            let clean = keyring_store::validate_secret_value(&self.session_api_key)?;
+            return Ok(Some(clean));
+        }
+        if !self.preset.requires_api_key() {
+            return Ok(None);
+        }
+        let account = self.current_keyring_account();
+        match self.secret_vault.get_secret(&account) {
+            Ok(Some(secret)) => Ok(Some(secret)),
+            Ok(None) | Err(_) => Ok(None),
+        }
     }
 
     pub(crate) fn apply_prefs(&mut self, prefs: &crate::prefs::StudioPrefs) {
@@ -259,6 +391,7 @@ impl StudioPanelState {
         if !prefs.last_memory_path.trim().is_empty() {
             self.memory_path = prefs.last_memory_path.clone();
         }
+        self.sync_keyring_for_current_provider();
     }
 
     pub(crate) fn export_prefs(
@@ -371,7 +504,7 @@ impl StudioPanelState {
             (!trimmed.is_empty()).then_some(trimmed)
         };
 
-        let llm = resolve_cli_llm_options(
+        let mut llm = resolve_cli_llm_options(
             self.preset.provider_arg(),
             base_url_opt,
             Some(model_trimmed),
@@ -383,6 +516,12 @@ impl StudioPanelState {
             self.allow_insecure_http,
         )
         .map_err(|e| format!("{e}"))?;
+
+        if let Some(ref mut llm_opts) = llm {
+            if let Some(direct_key) = self.resolve_direct_api_key()? {
+                llm_opts.api_key = Some(direct_key);
+            }
+        }
 
         let state_trimmed = self.state_path.trim();
         let state_path = if state_trimmed.is_empty() {
@@ -756,48 +895,138 @@ impl StudioPanelState {
                         );
                     });
 
+                    if self.preset.requires_api_key() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("API Key: ");
+                            let hint = if matches!(self.keyring_status, KeyringSlotState::Saved) {
+                                "Saved in OS Keyring (leave blank to use, or paste override)"
+                            } else {
+                                "Paste API key (memory only or save to OS Keyring)"
+                            };
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.session_api_key)
+                                    .password(!self.show_api_key)
+                                    .desired_width(260.0)
+                                    .hint_text(hint),
+                            );
+                            if ui
+                                .button(if self.show_api_key { "Hide" } else { "Show" })
+                                .clicked()
+                            {
+                                self.show_api_key = !self.show_api_key;
+                            }
+                            let has_input = !self.session_api_key.trim().is_empty();
+                            if ui
+                                .add_enabled(has_input, egui::Button::new("Save to Keyring"))
+                                .on_hover_text(format!(
+                                    "Encrypt & store in {} (never saved to prefs.json)",
+                                    self.keyring_backend_label()
+                                ))
+                                .clicked()
+                            {
+                                if let Err(err) = self.save_session_key_to_keyring() {
+                                    self.keyring_notice = Some(format!("Keyring save error: {err}"));
+                                    self.keyring_status = KeyringSlotState::Unavailable(err);
+                                }
+                            }
+                            if matches!(self.keyring_status, KeyringSlotState::Saved)
+                                && ui
+                                    .button(RichText::new("Delete Keyring").color(ACCENT_RED))
+                                    .clicked()
+                            {
+                                if let Err(err) = self.delete_current_keyring_entry() {
+                                    self.keyring_notice =
+                                        Some(format!("Keyring delete error: {err}"));
+                                }
+                            }
+                            if has_input && ui.button("Clear").clicked() {
+                                self.clear_session_api_key();
+                            }
+                        });
+                    }
+
                     ui.horizontal_wrapped(|ui| {
                         ui.label("Key env: ");
-                        ui.add(
+                        let env_resp = ui.add(
                             egui::TextEdit::singleline(&mut self.api_key_env)
-                                .desired_width(180.0)
+                                .desired_width(170.0)
                                 .hint_text("(optional for local Ollama)"),
                         );
-                        match self.api_key_env_ready() {
-                            Some((name, true)) => {
-                                theme::pill_badge(
-                                    ui,
-                                    &format!("✓ ${name} detected"),
-                                    ACCENT_GREEN,
-                                    Color32::from_rgb(20, 48, 34),
-                                );
-                            }
-                            Some((name, false)) if self.preset.requires_api_key() => {
-                                theme::pill_badge(
-                                    ui,
-                                    &format!("⚠ ${name} not set in environment"),
-                                    ACCENT_AMBER,
-                                    Color32::from_rgb(56, 42, 16),
-                                );
-                            }
-                            Some((name, false)) => {
-                                theme::pill_badge(
-                                    ui,
-                                    &format!("${name} unset (optional)"),
-                                    TEXT_MUTED,
-                                    Color32::from_rgb(29, 35, 49),
-                                );
-                            }
-                            None => {
-                                theme::pill_badge(
-                                    ui,
-                                    "Local / unauthenticated endpoint",
-                                    ACCENT_CYAN,
-                                    Color32::from_rgb(18, 44, 48),
-                                );
+                        if env_resp.lost_focus() {
+                            self.sync_keyring_for_current_provider();
+                        }
+                        if !self.api_key_env.trim().is_empty()
+                            && sanitize_env_var_name(&self.api_key_env).is_empty()
+                        {
+                            theme::pill_badge(
+                                ui,
+                                "⚠ Paste raw keys in API Key above, not Key env",
+                                ACCENT_AMBER,
+                                Color32::from_rgb(56, 42, 16),
+                            );
+                        } else if !self.session_api_key.trim().is_empty() {
+                            theme::pill_badge(
+                                ui,
+                                "✓ Active: Session memory only (not on disk)",
+                                ACCENT_GREEN,
+                                Color32::from_rgb(20, 48, 34),
+                            );
+                        } else if matches!(self.keyring_status, KeyringSlotState::Saved) {
+                            theme::pill_badge(
+                                ui,
+                                "✓ Active: OS Keyring",
+                                ACCENT_GREEN,
+                                Color32::from_rgb(20, 48, 34),
+                            );
+                        } else {
+                            match self.api_key_env_ready() {
+                                Some((name, true)) => {
+                                    theme::pill_badge(
+                                        ui,
+                                        &format!("✓ Active: ${name} (env)"),
+                                        ACCENT_GREEN,
+                                        Color32::from_rgb(20, 48, 34),
+                                    );
+                                }
+                                Some((name, false)) if self.preset.requires_api_key() => {
+                                    theme::pill_badge(
+                                        ui,
+                                        &format!("⚠ Paste key above, save to Keyring, or set ${name}"),
+                                        ACCENT_AMBER,
+                                        Color32::from_rgb(56, 42, 16),
+                                    );
+                                }
+                                Some((name, false)) => {
+                                    theme::pill_badge(
+                                        ui,
+                                        &format!("${name} unset (optional)"),
+                                        TEXT_MUTED,
+                                        Color32::from_rgb(29, 35, 49),
+                                    );
+                                }
+                                None => {
+                                    theme::pill_badge(
+                                        ui,
+                                        "Local / unauthenticated endpoint",
+                                        ACCENT_CYAN,
+                                        Color32::from_rgb(18, 44, 48),
+                                    );
+                                }
                             }
                         }
                     });
+
+                    if let Some(ref notice) = self.keyring_notice {
+                        ui.label(RichText::new(notice).small().color(TEXT_MUTED));
+                    } else if let KeyringSlotState::Unavailable(ref reason) = self.keyring_status {
+                        ui.label(
+                            RichText::new(format!(
+                                "OS Keyring unavailable ({reason}) — session memory & env var still work."
+                            ))
+                            .small()
+                            .color(ACCENT_AMBER),
+                        );
+                    }
 
                     ui.separator();
                     ui.label(
@@ -1552,6 +1781,105 @@ mod tests {
         assert!(fs::read_to_string(repo.join("calc.py"))
             .unwrap()
             .contains("return x + 2"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn studio_session_key_and_keyring_enforce_precedence_isolation_and_no_disk_leaks() {
+        use crate::keyring_store::test_support::MockSecretVault;
+
+        let tmp = make_temp_dir("omega-studio-keyring");
+        let repo = tmp.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git_ok(&repo, &["init", "-q"]);
+
+        let vault = MockSecretVault::new();
+        let mut studio = StudioPanelState::default().with_secret_vault(vault.clone());
+        studio.set_repo_path(&repo);
+        studio.objective = "Fix bug".into();
+        studio.test_cmd = "cargo test".into();
+
+        // 1. Custom provider: save key to OS Keyring -> plaintext session buffer cleared,
+        //    status becomes Saved, and build_goal_request injects the keyring secret.
+        studio.apply_preset(ProviderPreset::CustomOpenAi);
+        studio.api_key_env = "OMEGA_TEST_NONEXISTENT_KEY_ENV".into();
+        studio.session_api_key = "sk-keyring-custom-123".into();
+        studio
+            .save_session_key_to_keyring()
+            .expect("save to mock keyring");
+        assert!(
+            studio.session_api_key.is_empty(),
+            "plaintext UI buffer must be wiped after saving to OS keyring"
+        );
+        assert_eq!(studio.keyring_status, KeyringSlotState::Saved);
+
+        let (_, _, custom_opts) = studio.build_goal_request().expect("custom goal request");
+        assert_eq!(
+            custom_opts
+                .base
+                .llm
+                .as_ref()
+                .and_then(|l| l.api_key.as_deref()),
+            Some("sk-keyring-custom-123")
+        );
+
+        // 2. Session memory key overrides OS Keyring without modifying vault.
+        studio.session_api_key = "sk-session-override-456".into();
+        let (_, _, override_opts) = studio.build_goal_request().expect("override goal request");
+        assert_eq!(
+            override_opts
+                .base
+                .llm
+                .as_ref()
+                .and_then(|l| l.api_key.as_deref()),
+            Some("sk-session-override-456")
+        );
+
+        // 3. Exported preferences MUST NEVER contain the session or keyring secret.
+        let exported = studio.export_prefs(&crate::prefs::StudioPrefs::default());
+        let json = serde_json::to_string(&exported).expect("serialize prefs");
+        assert!(!json.contains("sk-keyring-custom-123"));
+        assert!(!json.contains("sk-session-override-456"));
+
+        // 4. Provider isolation: switching to OpenAI does NOT inherit Custom's keyring slot.
+        studio.apply_preset(ProviderPreset::OpenAi);
+        assert!(studio.session_api_key.is_empty());
+        assert_eq!(studio.keyring_status, KeyringSlotState::NotSaved);
+        assert_eq!(studio.resolve_direct_api_key().unwrap(), None);
+
+        // 5. Switch back to Custom with same env slot -> Saved detected automatically, then delete.
+        studio.apply_preset(ProviderPreset::CustomOpenAi);
+        studio.api_key_env = "OMEGA_TEST_NONEXISTENT_KEY_ENV".into();
+        studio.sync_keyring_for_current_provider();
+        assert_eq!(studio.keyring_status, KeyringSlotState::Saved);
+        assert!(studio.delete_current_keyring_entry().unwrap());
+        assert_eq!(studio.keyring_status, KeyringSlotState::NotSaved);
+        assert_eq!(studio.resolve_direct_api_key().unwrap(), None);
+
+        // 6. Unavailable OS keyring degrades gracefully while session memory still works.
+        let broken_vault = MockSecretVault::unavailable("no dbus session");
+        let mut fallback_studio = StudioPanelState::default().with_secret_vault(broken_vault);
+        fallback_studio.set_repo_path(&repo);
+        fallback_studio.objective = "Fix bug".into();
+        fallback_studio.test_cmd = "cargo test".into();
+        fallback_studio.apply_preset(ProviderPreset::Anthropic);
+        assert!(matches!(
+            fallback_studio.keyring_status,
+            KeyringSlotState::Unavailable(_)
+        ));
+        fallback_studio.session_api_key = "sk-ant-memory-only".into();
+        let (_, _, ant_opts) = fallback_studio
+            .build_goal_request()
+            .expect("session key works without keyring");
+        assert_eq!(
+            ant_opts
+                .base
+                .llm
+                .as_ref()
+                .and_then(|l| l.api_key.as_deref()),
+            Some("sk-ant-memory-only")
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }
