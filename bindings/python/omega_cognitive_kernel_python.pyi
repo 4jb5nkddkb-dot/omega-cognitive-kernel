@@ -786,6 +786,8 @@ class AgentRuntimeV6:
         planner_fn: Callable[[str, str, str, str | None], Any] | None = None,
         verifier_fn: Callable[[str, str, str, str | None], Any] | None = None,
         skip_verifier: bool = False,
+        max_tokens: int | None = None,
+        max_cost_micros: int | None = None,
     ) -> dict[str, Any]: ...
     def resume_hitl(
         self,
@@ -795,6 +797,8 @@ class AgentRuntimeV6:
         planner_fn: Callable[[str, str, str, str | None], Any] | None = None,
         verifier_fn: Callable[[str, str, str, str | None], Any] | None = None,
         skip_verifier: bool = False,
+        max_tokens: int | None = None,
+        max_cost_micros: int | None = None,
     ) -> dict[str, Any]: ...
     def deny_hitl(
         self,
@@ -831,6 +835,30 @@ class AgentRuntimeV6:
         top_k: int = 5,
     ) -> list[dict[str, Any]]: ...
     def audit_synthesized_source(self, source_code: str) -> dict[str, Any]: ...
+    def init_git_repository(self, dir: str | PathLike[str]) -> str: ...
+    def collect_follow_up_context(
+        self,
+        repo_root: str | PathLike[str],
+        prior_objective: str | None = None,
+        prior_report: dict[str, Any] | str | None = None,
+    ) -> str: ...
+    def build_pr_summary_markdown(
+        self,
+        repo_root: str | PathLike[str],
+        report: dict[str, Any] | str,
+        objective: str,
+        test_command: list[str] | None = None,
+    ) -> str: ...
+    def discover_mcp_stdio_tools(
+        self,
+        server_name: str,
+        command: str,
+        args: list[str] | None = None,
+        allow_read_tools: list[str] | None = None,
+        deny_tools: list[str] | None = None,
+        trust_read_only_hint: bool = False,
+        autonomy_level: str | None = None,
+    ) -> dict[str, Any]: ...
 
 def v5_contract_manifest() -> dict[str, Any]: ...
 def v6_contract_manifest() -> dict[str, Any]: ...

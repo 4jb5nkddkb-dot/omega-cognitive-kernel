@@ -26,7 +26,10 @@ fn v5_contract_manifest(py: Python<'_>) -> PyResult<Py<pyo3::types::PyDict>> {
     let dict = pyo3::types::PyDict::new(py);
     dict.set_item("series", manifest.series)?;
     dict.set_item("policy_version", manifest.policy_version)?;
-    dict.set_item("mcp_sandbox_gateway_version", manifest.mcp_sandbox_gateway_version)?;
+    dict.set_item(
+        "mcp_sandbox_gateway_version",
+        manifest.mcp_sandbox_gateway_version,
+    )?;
     dict.set_item("akashic_ledger_version", manifest.akashic_ledger_version)?;
     dict.set_item("alaya_macro_version", manifest.alaya_macro_version)?;
     dict.set_item("core_surface_version", manifest.core_surface_version)?;

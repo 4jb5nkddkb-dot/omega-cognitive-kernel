@@ -102,7 +102,6 @@ fn expand_user_home(path: PathBuf) -> PathBuf {
     path
 }
 
-
 /// Python control plane for the autonomous Omega Agent Runtime.
 ///
 /// Operates on the runtime `state_dir` (default `.omega-runtime`) to inject
@@ -162,8 +161,9 @@ impl RuntimeController {
         );
 
         ensure_private_dir(&self.state_dir).map_err(PythonBindingError::Io)?;
-        let inbox_path = omega_cognitive_kernel::runtime::append_inbox_event(&self.state_dir, &event)
-            .map_err(PythonBindingError::from)?;
+        let inbox_path =
+            omega_cognitive_kernel::runtime::append_inbox_event(&self.state_dir, &event)
+                .map_err(PythonBindingError::from)?;
 
         let out = json!({
             "event_id": event.event_id.to_string(),
@@ -219,12 +219,13 @@ impl RuntimeController {
             }
         }
 
-        let inbox_events = omega_cognitive_kernel::runtime::count_pending_inbox_events(&self.state_dir);
-        let self_model_val = match SelfModelStore::new(self.state_dir.join("self_model.json")).load()
-        {
-            Ok(Some(sm)) => serde_json::to_value(sm).unwrap_or(Value::Null),
-            _ => Value::Null,
-        };
+        let inbox_events =
+            omega_cognitive_kernel::runtime::count_pending_inbox_events(&self.state_dir);
+        let self_model_val =
+            match SelfModelStore::new(self.state_dir.join("self_model.json")).load() {
+                Ok(Some(sm)) => serde_json::to_value(sm).unwrap_or(Value::Null),
+                _ => Value::Null,
+            };
 
         let snapshot = json!({
             "state_dir": self.state_dir.display().to_string(),

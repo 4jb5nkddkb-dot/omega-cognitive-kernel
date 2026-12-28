@@ -1,11 +1,13 @@
 use crate::error::{PyResult, PythonBindingError};
 use omega_cognitive_kernel::agent::{
-    audit_synthesized_source, build_repo_bugfix_plan, deny_repo_fix_hitl, render_top_view,
-    ActionRiskTier, AutonomyContext, AutonomyLease, AutonomyPolicy, CompositePerception,
-    GitRepoHandler, HashedNgramEmbedder, HybridMemoryStore, NegativeConstraint, PlanExecutor,
-    PlanFileStore, PlanGraph, PlanRunReport, PlanStore, ReasoningBackend, ReasoningRequest,
-    ReasoningResponse, ReasoningRole, ReasoningRouter, RegisteredTool, RepoFixAction,
-    RepoPerceptionAdapter, ToolRegistry, WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
+    audit_synthesized_source, build_pr_summary_markdown, build_repo_bugfix_plan,
+    collect_follow_up_context, deny_repo_fix_hitl, discover_mcp_tools, init_git_repository,
+    render_top_view, ActionRiskTier, AutonomyContext, AutonomyLease, AutonomyPolicy,
+    CompositePerception, GitRepoHandler, HashedNgramEmbedder, HybridMemoryStore,
+    McpDiscoverOptions, NegativeConstraint, PlanExecutor, PlanFileStore, PlanGraph, PlanRunReport,
+    PlanStore, ReasoningBackend, ReasoningRequest, ReasoningResponse, ReasoningRole,
+    ReasoningRouter, RegisteredTool, RepoFixAction, RepoPerceptionAdapter, ToolRegistry,
+    WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
 };
 use omega_cognitive_kernel::contracts::AutonomyLevel;
 use omega_cognitive_kernel::error::OmegaError;
@@ -183,9 +185,29 @@ impl ReasoningBackend for PyCallbackReasoningBackend {
     }
 }
 
+fn py_obj_to_plan_run_report(py: Python<'_>, obj: &Bound<'_, PyAny>) -> PyResult<PlanRunReport> {
+    if let Ok(raw_json) = obj.extract::<String>() {
+        return serde_json::from_str(&raw_json).map_err(PythonBindingError::Serde);
+    }
+    let json_mod = py
+        .import("json")
+        .map_err(|e| PythonBindingError::InvalidArgument(format!("import json: {e}")))?;
+    let serialized = json_mod
+        .call_method1("dumps", (obj,))
+        .and_then(|v| v.extract::<String>())
+        .map_err(|e| {
+            PythonBindingError::InvalidArgument(format!(
+                "report must be a PlanRunReport dict or JSON string: {e}"
+            ))
+        })?;
+    serde_json::from_str(&serialized).map_err(PythonBindingError::Serde)
+}
+
 fn build_python_router(
     planner_fn: Option<Py<PyAny>>,
     verifier_fn: Option<Py<PyAny>>,
+    max_tokens: Option<u64>,
+    max_cost_micros: Option<u64>,
 ) -> ReasoningRouter {
     let mut router = ReasoningRouter::new();
     if let Some(planner) = planner_fn {
@@ -196,6 +218,12 @@ fn build_python_router(
     if let Some(verifier) = verifier_fn {
         let backend = Arc::new(PyCallbackReasoningBackend::new("py-verifier", verifier));
         router.register_backend(ReasoningRole::Verifier, backend);
+    }
+    if let Some(cap) = max_tokens {
+        router = router.with_max_total_tokens(cap);
+    }
+    if let Some(cap) = max_cost_micros {
+        router = router.with_max_total_cost_micros(cap);
     }
     router
 }
@@ -373,9 +401,9 @@ impl AgentRuntimeV6 {
 
     /// Executes a serialized `PlanGraph` JSON against a real Git repository under
     /// the active `AutonomyPolicy`, with checkpoint rollback, `WorldState` drift
-    /// detection, persisted `HybridMemoryStore`, and optional Python planner/verifier
-    /// callbacks for bounded local replanning.
-    #[pyo3(signature = (repo_root, plan_json, state_path = None, autonomy_level = None, planner_fn = None, verifier_fn = None, skip_verifier = false))]
+    /// detection, persisted `HybridMemoryStore`, fail-closed cumulative token/cost
+    /// budgets, and optional Python planner/verifier callbacks for bounded local replanning.
+    #[pyo3(signature = (repo_root, plan_json, state_path = None, autonomy_level = None, planner_fn = None, verifier_fn = None, skip_verifier = false, max_tokens = None, max_cost_micros = None))]
     #[allow(clippy::too_many_arguments)]
     pub fn run_repo_fix_plan(
         &self,
@@ -387,6 +415,8 @@ impl AgentRuntimeV6 {
         planner_fn: Option<Py<PyAny>>,
         verifier_fn: Option<Py<PyAny>>,
         skip_verifier: bool,
+        max_tokens: Option<u64>,
+        max_cost_micros: Option<u64>,
     ) -> PyResult<Py<PyAny>> {
         let graph: PlanGraph = serde_json::from_str(plan_json)?;
         let override_level = autonomy_level.map(parse_autonomy_level).transpose()?;
@@ -399,6 +429,9 @@ impl AgentRuntimeV6 {
                     pol.level = lvl;
                 }
             }
+            if let Some(cap) = max_cost_micros {
+                pol.max_cost_micros = cap.max(1);
+            }
             (
                 state_path.unwrap_or_else(|| inner.state_dir.join("plan_state.json")),
                 inner.memory_store_path.clone(),
@@ -408,7 +441,12 @@ impl AgentRuntimeV6 {
             )
         };
 
-        let router = Arc::new(build_python_router(planner_fn, verifier_fn));
+        let router = Arc::new(build_python_router(
+            planner_fn,
+            verifier_fn,
+            max_tokens,
+            max_cost_micros,
+        ));
         let mem_arc = Arc::new(Mutex::new(memory_snapshot));
         let mem_arc_for_run = Arc::clone(&mem_arc);
 
@@ -452,7 +490,7 @@ impl AgentRuntimeV6 {
 
     /// Approves a paused `WaitingApproval` HITL node in the persisted `PlanGraph`
     /// state file, executes it, and resumes the remaining DAG.
-    #[pyo3(signature = (repo_root, approve_node_id, state_path = None, planner_fn = None, verifier_fn = None, skip_verifier = false))]
+    #[pyo3(signature = (repo_root, approve_node_id, state_path = None, planner_fn = None, verifier_fn = None, skip_verifier = false, max_tokens = None, max_cost_micros = None))]
     #[allow(clippy::too_many_arguments)]
     pub fn resume_hitl(
         &self,
@@ -463,20 +501,31 @@ impl AgentRuntimeV6 {
         planner_fn: Option<Py<PyAny>>,
         verifier_fn: Option<Py<PyAny>>,
         skip_verifier: bool,
+        max_tokens: Option<u64>,
+        max_cost_micros: Option<u64>,
     ) -> PyResult<Py<PyAny>> {
         let node_id = approve_node_id.to_string();
         let (resolved_state, memory_path, policy, signing_secret, memory_snapshot) = {
             let inner = self.lock_inner()?;
+            let mut pol = inner.policy.clone();
+            if let Some(cap) = max_cost_micros {
+                pol.max_cost_micros = cap.max(1);
+            }
             (
                 state_path.unwrap_or_else(|| inner.state_dir.join("plan_state.json")),
                 inner.memory_store_path.clone(),
-                inner.policy.clone(),
+                pol,
                 inner.signing_secret.clone(),
                 inner.memory.clone(),
             )
         };
 
-        let router = Arc::new(build_python_router(planner_fn, verifier_fn));
+        let router = Arc::new(build_python_router(
+            planner_fn,
+            verifier_fn,
+            max_tokens,
+            max_cost_micros,
+        ));
         let mem_arc = Arc::new(Mutex::new(memory_snapshot));
         let mem_arc_for_run = Arc::clone(&mem_arc);
 
@@ -664,5 +713,93 @@ impl AgentRuntimeV6 {
             Err(err) => json!({ "safe": false, "reason": err.to_string() }),
         };
         json_value_to_py(py, &payload)
+    }
+
+    /// Safely initializes a non-Git local folder as a Git repository with an initial
+    /// baseline commit so checkpoint rollback works immediately, returning the branch name.
+    pub fn init_git_repository(&self, py: Python<'_>, dir: PathBuf) -> PyResult<String> {
+        py.detach(move || init_git_repository(&dir).map_err(PythonBindingError::from))
+    }
+
+    /// Collects a bounded follow-up context block (current branch, `git status`, recent
+    /// diff, and optional prior run outcome) for multi-turn refinements on the same branch.
+    #[pyo3(signature = (repo_root, prior_objective = None, prior_report = None))]
+    pub fn collect_follow_up_context(
+        &self,
+        py: Python<'_>,
+        repo_root: PathBuf,
+        prior_objective: Option<String>,
+        prior_report: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<String> {
+        let parsed_report = match prior_report {
+            Some(obj) => Some(py_obj_to_plan_run_report(py, obj)?),
+            None => None,
+        };
+        py.detach(move || {
+            collect_follow_up_context(
+                &repo_root,
+                prior_objective.as_deref(),
+                parsed_report.as_ref(),
+            )
+            .map_err(PythonBindingError::from)
+        })
+    }
+
+    /// Builds a ready-to-paste Markdown Pull Request description summarizing a completed
+    /// repository fix run (`report` may be the `dict` returned by `run_repo_fix_plan` or a JSON string).
+    #[pyo3(signature = (repo_root, report, objective, test_command = None))]
+    pub fn build_pr_summary_markdown(
+        &self,
+        py: Python<'_>,
+        repo_root: PathBuf,
+        report: &Bound<'_, PyAny>,
+        objective: &str,
+        test_command: Option<Vec<String>>,
+    ) -> PyResult<String> {
+        let parsed_report = py_obj_to_plan_run_report(py, report)?;
+        let objective_owned = objective.to_string();
+        let cmd = test_command.unwrap_or_default();
+        Ok(py.detach(move || {
+            build_pr_summary_markdown(&repo_root, &parsed_report, &objective_owned, &cmd)
+        }))
+    }
+
+    /// Connects to a local stdio MCP server, discovers its tools fail-closed, and returns
+    /// a governance report dict (`server`, `autonomy_level`, `registered_count`, `tools`).
+    #[pyo3(signature = (server_name, command, args = None, allow_read_tools = None, deny_tools = None, trust_read_only_hint = false, autonomy_level = None))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn discover_mcp_stdio_tools(
+        &self,
+        py: Python<'_>,
+        server_name: &str,
+        command: &str,
+        args: Option<Vec<String>>,
+        allow_read_tools: Option<Vec<String>>,
+        deny_tools: Option<Vec<String>>,
+        trust_read_only_hint: bool,
+        autonomy_level: Option<&str>,
+    ) -> PyResult<Py<PyAny>> {
+        let level = match autonomy_level {
+            Some(raw) => parse_autonomy_level(raw)?,
+            None => self.lock_inner()?.policy.level,
+        };
+        let opts = McpDiscoverOptions {
+            server_name: server_name.to_string(),
+            stdio_command: Some(command.to_string()),
+            stdio_args: args.unwrap_or_default(),
+            http_url: None,
+            bearer_token: None,
+            bearer_token_env: None,
+            allow_insecure_http: false,
+            timeout_secs: omega_cognitive_kernel::agent::DEFAULT_MCP_TIMEOUT_SECS,
+            allow_read_tools: allow_read_tools.unwrap_or_default(),
+            deny_tools: deny_tools.unwrap_or_default(),
+            trust_read_only_hint,
+            level,
+        };
+        let report =
+            py.detach(move || discover_mcp_tools(&opts).map_err(PythonBindingError::from))?;
+        let value = serde_json::to_value(&report)?;
+        json_value_to_py(py, &value)
     }
 }
