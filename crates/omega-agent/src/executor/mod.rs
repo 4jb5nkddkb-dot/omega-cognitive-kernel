@@ -9,6 +9,7 @@ mod types;
 pub use replan::encode_json_intent;
 pub use types::{
     NodeActionHandler, NodeExecutionResult, PlanExecutionTraceEntry, PlanRunOutcome, PlanRunReport,
+    ProgressCallback,
 };
 
 use crate::autonomy::{ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy};
@@ -23,6 +24,7 @@ use crate::world::{
 use omega_core::{EntropyWatchdog, OmegaError, Result};
 use replan::{current_epoch_secs, find_upstream_reversible_checkpoints};
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
@@ -40,6 +42,8 @@ pub struct PlanExecutor<S, H> {
     world_state: WorldState,
     min_sensor_confidence: f64,
     memory_store: Option<Arc<Mutex<HybridMemoryStore>>>,
+    cancel_flag: Option<Arc<AtomicBool>>,
+    progress_sink: Option<ProgressCallback>,
 }
 
 impl<S, H> PlanExecutor<S, H>
@@ -67,7 +71,38 @@ where
             world_state: WorldState::new(),
             min_sensor_confidence: DEFAULT_MIN_SENSOR_CONFIDENCE,
             memory_store: None,
+            cancel_flag: None,
+            progress_sink: None,
         }
+    }
+
+    /// Attaches a shared operator cancellation / KillSwitch flag checked fail-closed between steps.
+    pub fn with_cancel_flag(mut self, cancel_flag: Arc<AtomicBool>) -> Self {
+        self.cancel_flag = Some(cancel_flag);
+        self
+    }
+
+    /// Attaches a live progress callback notified immediately whenever execution events occur.
+    pub fn with_progress_callback(mut self, callback: ProgressCallback) -> Self {
+        self.progress_sink = Some(callback);
+        self
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancel_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+    }
+
+    fn emit_live(&self, entry: &PlanExecutionTraceEntry) {
+        if let Some(ref sink) = self.progress_sink {
+            sink(entry);
+        }
+    }
+
+    fn push_trace(&self, trace: &mut Vec<PlanExecutionTraceEntry>, entry: PlanExecutionTraceEntry) {
+        self.emit_live(&entry);
+        trace.push(entry);
     }
 
     /// Attaches a [`HybridMemoryStore`] so node failures record [`crate::memory::NegativeConstraint`]
@@ -159,6 +194,30 @@ where
 
         let max_iterations = graph.goal.max_steps.max(1);
         for _ in 0..max_iterations {
+            if self.is_cancelled() {
+                self.policy.trip_kill_switch("cancelled by operator");
+                self.push_trace(
+                    &mut trace,
+                    PlanExecutionTraceEntry {
+                        node_id: "kill_switch".into(),
+                        event: "cancelled".into(),
+                        detail: "execution halted fail-closed by operator KillSwitch".into(),
+                    },
+                );
+                self.store.save(&graph)?;
+                return Ok(self.finish_report(
+                    PlanRunOutcome::Halted {
+                        node_id: "kill_switch".into(),
+                        reason: "cancelled by operator KillSwitch".into(),
+                    },
+                    graph,
+                    steps_executed,
+                    rollbacks_performed,
+                    replans_applied,
+                    world_drift_events,
+                    trace,
+                ));
+            }
             if graph.is_complete() {
                 self.store.save(&graph)?;
                 return Ok(self.finish_report(
@@ -229,11 +288,14 @@ where
                     DriftCause::Healthy => {}
                     DriftCause::SensorDegraded => {
                         world_drift_events = world_drift_events.saturating_add(1);
-                        trace.push(PlanExecutionTraceEntry {
-                            node_id: node_id.clone(),
-                            event: "sensor_degraded".into(),
-                            detail: pre_drift.summary.clone(),
-                        });
+                        self.push_trace(
+                            &mut trace,
+                            PlanExecutionTraceEntry {
+                                node_id: node_id.clone(),
+                                event: "sensor_degraded".into(),
+                                detail: pre_drift.summary.clone(),
+                            },
+                        );
                         self.store.save(&graph)?;
                         return Ok(self.finish_report(
                             PlanRunOutcome::Failed {
@@ -254,11 +316,14 @@ where
                         let frozen = graph.mark_failed(&node_id)?;
                         self.policy.record_drift(&drift_summary);
                         self.store.save(&graph)?;
-                        trace.push(PlanExecutionTraceEntry {
-                            node_id: node_id.clone(),
-                            event: "world_drift".into(),
-                            detail: format!("{drift_summary} (frozen downstream: {frozen:?})"),
-                        });
+                        self.push_trace(
+                            &mut trace,
+                            PlanExecutionTraceEntry {
+                                node_id: node_id.clone(),
+                                event: "world_drift".into(),
+                                detail: format!("{drift_summary} (frozen downstream: {frozen:?})"),
+                            },
+                        );
 
                         if graph.replans_used >= graph.goal.max_replans
                             || !self.policy.level.allows_reversible_writes()
@@ -292,13 +357,16 @@ where
                                 self.policy.record_cost_and_step(replan_cost);
                                 replans_applied = replans_applied.saturating_add(1);
                                 self.store.save(&graph)?;
-                                trace.push(PlanExecutionTraceEntry {
-                                    node_id,
-                                    event: "replanned".into(),
-                                    detail: format!(
-                                        "world-drift PlanPatch '{patch_id}': {patch_reason}"
-                                    ),
-                                });
+                                self.push_trace(
+                                    &mut trace,
+                                    PlanExecutionTraceEntry {
+                                        node_id,
+                                        event: "replanned".into(),
+                                        detail: format!(
+                                            "world-drift PlanPatch '{patch_id}': {patch_reason}"
+                                        ),
+                                    },
+                                );
                                 continue;
                             }
                             Err(replan_err) => {
@@ -337,11 +405,14 @@ where
                     let reason = err.to_string();
                     graph.mark_failed(&node_id)?;
                     self.store.save(&graph)?;
-                    trace.push(PlanExecutionTraceEntry {
-                        node_id: node_id.clone(),
-                        event: "halted".into(),
-                        detail: reason.clone(),
-                    });
+                    self.push_trace(
+                        &mut trace,
+                        PlanExecutionTraceEntry {
+                            node_id: node_id.clone(),
+                            event: "halted".into(),
+                            detail: reason.clone(),
+                        },
+                    );
                     return Ok(self.finish_report(
                         PlanRunOutcome::Halted { node_id, reason },
                         graph,
@@ -375,11 +446,14 @@ where
                 AutonomyDecision::RequireHitl { reason } => {
                     graph.mark_waiting_approval(&node_id)?;
                     self.store.save(&graph)?;
-                    trace.push(PlanExecutionTraceEntry {
-                        node_id: node_id.clone(),
-                        event: "paused_hitl".into(),
-                        detail: reason.clone(),
-                    });
+                    self.push_trace(
+                        &mut trace,
+                        PlanExecutionTraceEntry {
+                            node_id: node_id.clone(),
+                            event: "paused_hitl".into(),
+                            detail: reason.clone(),
+                        },
+                    );
                     return Ok(self.finish_report(
                         PlanRunOutcome::PausedForHitl { node_id, reason },
                         graph,
@@ -392,11 +466,14 @@ where
                 }
                 AutonomyDecision::Deny { reason } => {
                     self.store.save(&graph)?;
-                    trace.push(PlanExecutionTraceEntry {
-                        node_id: node_id.clone(),
-                        event: "halted".into(),
-                        detail: reason.clone(),
-                    });
+                    self.push_trace(
+                        &mut trace,
+                        PlanExecutionTraceEntry {
+                            node_id: node_id.clone(),
+                            event: "halted".into(),
+                            detail: reason.clone(),
+                        },
+                    );
                     return Ok(self.finish_report(
                         PlanRunOutcome::Halted { node_id, reason },
                         graph,
@@ -436,11 +513,14 @@ where
                 AutonomyDecision::RequireHitl { reason } => {
                     graph.mark_waiting_approval(&node_id)?;
                     self.store.save(&graph)?;
-                    trace.push(PlanExecutionTraceEntry {
-                        node_id: node_id.clone(),
-                        event: "paused_hitl".into(),
-                        detail: reason.clone(),
-                    });
+                    self.push_trace(
+                        &mut trace,
+                        PlanExecutionTraceEntry {
+                            node_id: node_id.clone(),
+                            event: "paused_hitl".into(),
+                            detail: reason.clone(),
+                        },
+                    );
                     return Ok(self.finish_report(
                         PlanRunOutcome::PausedForHitl { node_id, reason },
                         graph,
@@ -453,11 +533,14 @@ where
                 }
                 AutonomyDecision::Deny { reason } => {
                     self.store.save(&graph)?;
-                    trace.push(PlanExecutionTraceEntry {
-                        node_id: node_id.clone(),
-                        event: "halted".into(),
-                        detail: reason.clone(),
-                    });
+                    self.push_trace(
+                        &mut trace,
+                        PlanExecutionTraceEntry {
+                            node_id: node_id.clone(),
+                            event: "halted".into(),
+                            detail: reason.clone(),
+                        },
+                    );
                     return Ok(self.finish_report(
                         PlanRunOutcome::Halted { node_id, reason },
                         graph,
@@ -473,6 +556,14 @@ where
             graph.mark_running(&node_id)?;
             self.store.save(&graph)?;
             steps_executed = steps_executed.saturating_add(1);
+            self.emit_live(&PlanExecutionTraceEntry {
+                node_id: node_id.clone(),
+                event: "node_started".into(),
+                detail: format!(
+                    "executing [{}] ({effective_tier})",
+                    node_snapshot.expected_postcondition
+                ),
+            });
 
             let action_sig = format!("{effective_tier}:{}", node_snapshot.intent);
             if self.recent_action_window.len() >= 6 {
@@ -526,11 +617,14 @@ where
                     if exec_result.cost_micros > 0 {
                         self.policy.record_cost_only(exec_result.cost_micros);
                     }
-                    trace.push(PlanExecutionTraceEntry {
-                        node_id: node_id.clone(),
-                        event: "sensor_degraded".into(),
-                        detail: drift.summary.clone(),
-                    });
+                    self.push_trace(
+                        &mut trace,
+                        PlanExecutionTraceEntry {
+                            node_id: node_id.clone(),
+                            event: "sensor_degraded".into(),
+                            detail: drift.summary.clone(),
+                        },
+                    );
                     self.store.save(&graph)?;
                     return Ok(self.finish_report(
                         PlanRunOutcome::Failed {
@@ -562,11 +656,14 @@ where
                     self.policy.record_step(exec_result.cost_micros);
                 }
                 self.store.save(&graph)?;
-                trace.push(PlanExecutionTraceEntry {
-                    node_id,
-                    event: "verified".into(),
-                    detail: exec_result.summary,
-                });
+                self.push_trace(
+                    &mut trace,
+                    PlanExecutionTraceEntry {
+                        node_id,
+                        event: "verified".into(),
+                        detail: exec_result.summary,
+                    },
+                );
                 continue;
             }
 
@@ -614,11 +711,14 @@ where
                     } else if let Some(cur_node) = graph.nodes.get_mut(&node_id) {
                         cur_node.rollback_checkpoint_id = None;
                     }
-                    trace.push(PlanExecutionTraceEntry {
-                        node_id: up_node_id.unwrap_or_else(|| node_id.clone()),
-                        event: "rolled_back".into(),
-                        detail: format!("restored rollback checkpoint {cp_id}"),
-                    });
+                    self.push_trace(
+                        &mut trace,
+                        PlanExecutionTraceEntry {
+                            node_id: up_node_id.unwrap_or_else(|| node_id.clone()),
+                            event: "rolled_back".into(),
+                            detail: format!("restored rollback checkpoint {cp_id}"),
+                        },
+                    );
                 }
                 if let Some(perception) = &self.perception {
                     let _ = perception
@@ -629,11 +729,14 @@ where
             let frozen = graph.mark_failed(&node_id)?;
             self.policy.record_drift(&failure_reason);
             self.store.save(&graph)?;
-            trace.push(PlanExecutionTraceEntry {
-                node_id: node_id.clone(),
-                event: "failed".into(),
-                detail: format!("{failure_reason} (frozen downstream: {frozen:?})"),
-            });
+            self.push_trace(
+                &mut trace,
+                PlanExecutionTraceEntry {
+                    node_id: node_id.clone(),
+                    event: "failed".into(),
+                    detail: format!("{failure_reason} (frozen downstream: {frozen:?})"),
+                },
+            );
 
             if graph.replans_used >= graph.goal.max_replans
                 || !self.policy.level.allows_reversible_writes()
@@ -667,11 +770,16 @@ where
                     self.policy.record_cost_and_step(replan_cost);
                     replans_applied = replans_applied.saturating_add(1);
                     self.store.save(&graph)?;
-                    trace.push(PlanExecutionTraceEntry {
-                        node_id,
-                        event: "replanned".into(),
-                        detail: format!("applied verified PlanPatch '{patch_id}': {patch_reason}"),
-                    });
+                    self.push_trace(
+                        &mut trace,
+                        PlanExecutionTraceEntry {
+                            node_id,
+                            event: "replanned".into(),
+                            detail: format!(
+                                "applied verified PlanPatch '{patch_id}': {patch_reason}"
+                            ),
+                        },
+                    );
                 }
                 Err(replan_err) => {
                     let spent = self

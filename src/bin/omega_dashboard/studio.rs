@@ -11,12 +11,14 @@ use crate::theme::{
 };
 use eframe::egui::{self, Color32, RichText};
 use omega_cognitive_kernel::agent::{
-    resolve_cli_llm_options, run_repo_fix_goal, AutonomyLevel, GoalFixOptions, PlanRunOutcome,
-    PlanRunReport, RepoFixOptions,
+    resolve_cli_llm_options, run_repo_fix_goal_with_hooks, AutonomyLevel, GoalFixOptions,
+    PlanExecutionTraceEntry, PlanRunOutcome, PlanRunReport, RepoFixOptions, RepoFixRunHooks,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -131,6 +133,9 @@ pub(crate) struct StudioRunFinished {
 pub(crate) struct StudioJob {
     pub started_at: Instant,
     pub goal_preview: String,
+    pub cancel_requested: bool,
+    cancel_flag: Arc<AtomicBool>,
+    progress_rx: Receiver<PlanExecutionTraceEntry>,
     rx: Receiver<StudioRunFinished>,
 }
 
@@ -147,6 +152,10 @@ pub(crate) struct StudioPanelState {
     pub api_key_env: String,
     pub max_replans: u32,
     pub timeout_secs: u64,
+    pub create_isolated_branch: bool,
+    pub branch_name_override: String,
+    pub auto_commit_verified: bool,
+    pub commit_message_override: String,
     pub include_git_push: bool,
     pub allow_insecure_http: bool,
     pub skip_verifier: bool,
@@ -155,6 +164,7 @@ pub(crate) struct StudioPanelState {
     pub memory_path: String,
     pub autonomy_level: AutonomyLevel,
     pub active_job: Option<StudioJob>,
+    pub live_log: Vec<PlanExecutionTraceEntry>,
     pub last_report: Option<PlanRunReport>,
     pub last_elapsed: Option<Duration>,
     pub last_error: Option<String>,
@@ -178,6 +188,10 @@ impl Default for StudioPanelState {
             api_key_env: preset.default_api_key_env().into(),
             max_replans: 2,
             timeout_secs: 90,
+            create_isolated_branch: true,
+            branch_name_override: String::new(),
+            auto_commit_verified: false,
+            commit_message_override: String::new(),
             include_git_push: false,
             allow_insecure_http: false,
             skip_verifier: false,
@@ -186,6 +200,7 @@ impl Default for StudioPanelState {
             memory_path: default_dir.join("memory.json").display().to_string(),
             autonomy_level: AutonomyLevel::L2BoundedReversible,
             active_job: None,
+            live_log: Vec::new(),
             last_report: None,
             last_elapsed: None,
             last_error: None,
@@ -388,6 +403,27 @@ impl StudioPanelState {
             .map(ToString::to_string)
             .collect();
 
+        let create_branch = if self.create_isolated_branch {
+            let trimmed = self.branch_name_override.trim();
+            if trimmed.is_empty() {
+                Some("auto".to_string())
+            } else {
+                Some(trimmed.to_string())
+            }
+        } else {
+            None
+        };
+        let commit_message = if self.auto_commit_verified {
+            let trimmed = self.commit_message_override.trim();
+            if trimmed.is_empty() {
+                Some(format!("fix: {}", truncate_text(objective, 72)))
+            } else {
+                Some(trimmed.to_string())
+            }
+        } else {
+            None
+        };
+
         Ok((
             repo_root,
             state_path,
@@ -397,8 +433,8 @@ impl StudioPanelState {
                 target_files,
                 max_replans: self.max_replans,
                 include_destructive_push: self.include_git_push,
-                create_branch: None,
-                commit_message: None,
+                create_branch,
+                commit_message,
                 base: RepoFixOptions {
                     level: self.autonomy_level,
                     memory_path,
@@ -409,19 +445,43 @@ impl StudioPanelState {
         ))
     }
 
+    fn push_live_entry(&mut self, entry: PlanExecutionTraceEntry) {
+        self.live_log.push(entry);
+        if self.live_log.len() > 200 {
+            let drop_n = self.live_log.len() - 200;
+            self.live_log.drain(0..drop_n);
+        }
+    }
+
     pub(crate) fn start_background_run(&mut self) -> Result<(), String> {
         if self.active_job.is_some() {
             return Err("A repository fix job is already running.".into());
         }
         let (repo_root, state_path, opts) = self.build_goal_request()?;
         let (tx, rx) = mpsc::channel();
+        let (prog_tx, progress_rx) = mpsc::channel();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let worker_cancel = Arc::clone(&cancel_flag);
         let started_at = Instant::now();
         let goal_preview = opts.objective.clone();
 
+        self.live_log.clear();
+        self.push_live_entry(PlanExecutionTraceEntry {
+            node_id: "studio".into(),
+            event: "started".into(),
+            detail: format!("launching bounded repo-fix on {}", repo_root.display()),
+        });
+
         thread::spawn(move || {
             let run_start = Instant::now();
-            let result =
-                run_repo_fix_goal(&repo_root, &state_path, &opts).map_err(|e| format!("{e}"));
+            let hooks = RepoFixRunHooks {
+                cancel_flag: Some(worker_cancel),
+                on_progress: Some(Arc::new(move |entry| {
+                    let _ = prog_tx.send(entry.clone());
+                })),
+            };
+            let result = run_repo_fix_goal_with_hooks(&repo_root, &state_path, &opts, &hooks)
+                .map_err(|e| format!("{e}"));
             let _ = tx.send(StudioRunFinished {
                 repo_root,
                 state_path,
@@ -435,12 +495,46 @@ impl StudioPanelState {
         self.active_job = Some(StudioJob {
             started_at,
             goal_preview,
+            cancel_requested: false,
+            cancel_flag,
+            progress_rx,
             rx,
         });
         Ok(())
     }
 
+    /// Trips the active background run's fail-closed KillSwitch cancellation flag.
+    pub(crate) fn cancel_active_run(&mut self) -> bool {
+        let Some(ref mut job) = self.active_job else {
+            return false;
+        };
+        if job.cancel_requested {
+            return false;
+        }
+        job.cancel_requested = true;
+        job.cancel_flag.store(true, Ordering::SeqCst);
+        self.last_status = "KillSwitch triggered — halting at next safe boundary…".into();
+        self.push_live_entry(PlanExecutionTraceEntry {
+            node_id: "kill_switch".into(),
+            event: "cancel_requested".into(),
+            detail: "operator requested fail-closed abort; awaiting safe step boundary".into(),
+        });
+        true
+    }
+
     pub(crate) fn poll_job(&mut self) -> Option<(PathBuf, PathBuf, PlanRunReport)> {
+        // Drain any newly streamed progress events first so the live console updates immediately.
+        let mut drained = Vec::new();
+        if let Some(ref job) = self.active_job {
+            while let Ok(ev) = job.progress_rx.try_recv() {
+                drained.push(ev);
+            }
+        }
+        for ev in drained {
+            self.last_status = format!("[{}] {} — {}", ev.event, ev.node_id, ev.detail);
+            self.push_live_entry(ev);
+        }
+
         let finished = {
             let job = self.active_job.as_ref()?;
             match job.rx.try_recv() {
@@ -455,7 +549,12 @@ impl StudioPanelState {
             }
         };
 
-        self.active_job = None;
+        // Drain any final progress entries emitted just before completion.
+        if let Some(job) = self.active_job.take() {
+            while let Ok(ev) = job.progress_rx.try_recv() {
+                self.push_live_entry(ev);
+            }
+        }
         let done = finished?;
         self.last_elapsed = Some(done.elapsed);
         self.refresh_repo_summary();
@@ -700,6 +799,39 @@ impl StudioPanelState {
                         }
                     });
 
+                    ui.separator();
+                    ui.label(
+                        RichText::new("Git Workflow & Safety Gates")
+                            .strong()
+                            .size(12.5)
+                            .color(ACCENT_CYAN),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(
+                            &mut self.create_isolated_branch,
+                            "Isolate on new branch (`omega/fix-*`)",
+                        );
+                        if self.create_isolated_branch {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.branch_name_override)
+                                    .desired_width(210.0)
+                                    .hint_text("auto (omega/fix-<goal>)"),
+                            );
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(
+                            &mut self.auto_commit_verified,
+                            "Auto-commit verified modified files locally",
+                        );
+                        if self.auto_commit_verified {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.commit_message_override)
+                                    .desired_width(260.0)
+                                    .hint_text("fix: <objective>"),
+                            );
+                        }
+                    });
                     ui.horizontal_wrapped(|ui| {
                         ui.checkbox(
                             &mut self.include_git_push,
@@ -771,7 +903,8 @@ impl StudioPanelState {
                 ui.add_space(10.0);
 
                 // Action Bar.
-                ui.horizontal(|ui| {
+                let mut cancel_clicked = false;
+                ui.horizontal_wrapped(|ui| {
                     let running = self.is_running();
                     let run_btn = ui.add_enabled(
                         !running,
@@ -800,12 +933,38 @@ impl StudioPanelState {
                     }
 
                     if let Some(ref job) = self.active_job {
+                        let cancel_btn = ui.add_enabled(
+                            !job.cancel_requested,
+                            egui::Button::new(
+                                RichText::new(if job.cancel_requested {
+                                    "⏹  Cancelling…"
+                                } else {
+                                    "⏹  Cancel / KillSwitch"
+                                })
+                                .strong()
+                                .size(13.0)
+                                .color(if job.cancel_requested {
+                                    TEXT_MUTED
+                                } else {
+                                    Color32::from_rgb(255, 235, 235)
+                                }),
+                            )
+                            .fill(if job.cancel_requested {
+                                Color32::from_rgb(56, 30, 32)
+                            } else {
+                                Color32::from_rgb(168, 38, 44)
+                            })
+                            .min_size(egui::vec2(170.0, 34.0)),
+                        );
+                        if cancel_btn.clicked() {
+                            cancel_clicked = true;
+                        }
                         ui.spinner();
                         ui.label(
                             RichText::new(format!(
                                 "Elapsed {:.1}s — {}",
                                 job.started_at.elapsed().as_secs_f64(),
-                                truncate_text(&job.goal_preview, 64)
+                                truncate_text(&job.goal_preview, 54)
                             ))
                             .color(ACCENT_CYAN),
                         );
@@ -815,6 +974,66 @@ impl StudioPanelState {
                         open_plan_tab = true;
                     }
                 });
+                if cancel_clicked {
+                    self.cancel_active_run();
+                }
+
+                // Live Streaming Console Card.
+                if self.is_running() || !self.live_log.is_empty() {
+                    ui.add_space(8.0);
+                    theme::card_frame().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Live Execution Stream ({} events)",
+                                    self.live_log.len()
+                                ))
+                                .strong()
+                                .size(13.5)
+                                .color(ACCENT_CYAN),
+                            );
+                            if !self.is_running() && ui.small_button("Clear log").clicked() {
+                                self.live_log.clear();
+                            }
+                        });
+                        ui.add_space(4.0);
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgb(12, 15, 22))
+                            .stroke(egui::Stroke::new(1.0, theme::BORDER_SUBTLE))
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .inner_margin(egui::Margin::same(8))
+                            .show(ui, |ui| {
+                                ui.set_min_width(ui.available_width());
+                                egui::ScrollArea::vertical()
+                                    .id_salt("studio_live_stream_scroll")
+                                    .max_height(150.0)
+                                    .stick_to_bottom(true)
+                                    .show(ui, |ui| {
+                                        for entry in &self.live_log {
+                                            let ev_color = live_event_color(&entry.event);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.monospace(
+                                                    RichText::new(format!("[{}]", entry.event))
+                                                        .small()
+                                                        .strong()
+                                                        .color(ev_color),
+                                                );
+                                                ui.monospace(
+                                                    RichText::new(&entry.node_id)
+                                                        .small()
+                                                        .color(ACCENT_BLUE),
+                                                );
+                                                ui.monospace(
+                                                    RichText::new(truncate_text(&entry.detail, 130))
+                                                        .small()
+                                                        .color(TEXT_PRIMARY),
+                                                );
+                                            });
+                                        }
+                                    });
+                            });
+                    });
+                }
 
                 if let Some(ref err) = self.last_error {
                     ui.add_space(6.0);
@@ -987,6 +1206,16 @@ pub(crate) fn detect_repo_summary(repo_root: &Path) -> RepoSummary {
         dirty_count,
         project_kind,
         suggested_test_cmd,
+    }
+}
+
+fn live_event_color(event: &str) -> Color32 {
+    match event {
+        "verified" | "plan_ready" => ACCENT_GREEN,
+        "paused_hitl" => ACCENT_AMBER,
+        "failed" | "halted" | "cancelled" | "cancel_requested" | "sensor_degraded" => ACCENT_RED,
+        "replanned" | "rolled_back" | "world_drift" => ACCENT_PURPLE,
+        _ => ACCENT_CYAN,
     }
 }
 
@@ -1197,6 +1426,7 @@ mod tests {
         studio.base_url = format!("http://{addr}/v1");
         studio.model = "mock-studio".into();
         studio.include_git_push = true;
+        studio.auto_commit_verified = true;
         studio.use_memory = false;
 
         studio
@@ -1222,6 +1452,106 @@ mod tests {
         assert!(fs::read_to_string(repo.join("calc.py"))
             .unwrap()
             .contains("return x + 1"));
+        // Verify Studio streamed live progress events and isolated onto an `omega/fix-*` branch.
+        assert!(studio.live_log.iter().any(|e| e.event == "planning"));
+        assert!(studio.live_log.iter().any(|e| e.event == "plan_ready"));
+        assert!(studio.live_log.iter().any(|e| e.event == "node_started"));
+        assert!(studio.live_log.iter().any(|e| e.event == "paused_hitl"));
+        assert!(studio
+            .repo_summary
+            .as_ref()
+            .is_some_and(|s| s.branch.starts_with("omega/fix-")));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn studio_cancel_kill_switch_halts_background_run_fail_closed() {
+        let tmp = make_temp_dir("omega-studio-cancel");
+        let repo = tmp.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join(".gitignore"), "__pycache__/\n*.pyc\n").unwrap();
+        fs::write(repo.join("calc.py"), "def add_one(x):\n    return x + 2\n").unwrap();
+        fs::write(
+            repo.join("test_calc.py"),
+            "import unittest\nfrom calc import add_one\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add_one(3), 4)\n\nif __name__ == '__main__':\n    unittest.main()\n",
+        )
+        .unwrap();
+        git_ok(&repo, &["init", "-q"]);
+        git_ok(&repo, &["config", "user.email", "studio@example.com"]);
+        git_ok(&repo, &["config", "user.name", "Omega Studio"]);
+        git_ok(&repo, &["add", "."]);
+        git_ok(&repo, &["commit", "-q", "-m", "initial buggy repo"]);
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("addr");
+        let completion = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": serde_json::json!({
+                        "summary": "Fix add_one",
+                        "patches": [{
+                            "relative_path": "calc.py",
+                            "search": "return x + 2",
+                            "replace": "return x + 1"
+                        }]
+                    }).to_string()
+                }
+            }],
+            "usage": {"prompt_tokens": 20, "completion_tokens": 20, "total_tokens": 40}
+        })
+        .to_string();
+
+        // Delay response slightly so Studio can trigger Cancel / KillSwitch while worker is in-flight.
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            thread::sleep(Duration::from_millis(250));
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{completion}",
+                completion.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let mut studio = StudioPanelState::default();
+        studio.set_repo_path(&repo);
+        studio.objective = "Fix add_one".into();
+        studio.test_cmd = "python3 -B -m unittest test_calc.py".into();
+        studio.base_url = format!("http://{addr}/v1");
+        studio.model = "mock-slow".into();
+        studio.use_memory = false;
+
+        studio.start_background_run().expect("start slow job");
+        // Wait until the worker reaches the planning stage, then trip KillSwitch.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut cancelled = false;
+        while studio.is_running() && Instant::now() < deadline {
+            let _ = studio.poll_job();
+            if !cancelled && studio.live_log.iter().any(|e| e.event == "planning") {
+                assert!(studio.cancel_active_run());
+                assert!(!studio.cancel_active_run(), "second cancel must be no-op");
+                cancelled = true;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        server.join().expect("server");
+
+        assert!(cancelled, "expected to trip KillSwitch during planning");
+        assert!(!studio.is_running());
+        assert!(studio
+            .last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("cancelled by operator KillSwitch"));
+        // Original buggy file must remain untouched!
+        assert!(fs::read_to_string(repo.join("calc.py"))
+            .unwrap()
+            .contains("return x + 2"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

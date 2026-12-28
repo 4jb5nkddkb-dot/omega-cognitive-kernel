@@ -7,7 +7,10 @@
 //!   exact `inspect_files` and `search_queries` (executed safely via [`GitRepoHandler::search_repo`]);
 //!   Stage 2 synthesizes validated multi-file `ApplySearchReplace` patches and/or `CreateFile` actions.
 
-use super::{build_reasoning_router, current_epoch_secs, execute_plan_graph, GoalFixOptions};
+use super::{
+    build_reasoning_router, current_epoch_secs, execute_plan_graph_with_hooks, GoalFixOptions,
+    RepoFixRunHooks,
+};
 use crate::autonomy::ActionRiskTier;
 use crate::executor::PlanRunReport;
 use crate::memory::HybridMemoryStore;
@@ -80,6 +83,22 @@ pub fn run_repo_fix_goal(
     state_path: &Path,
     goal_opts: &GoalFixOptions,
 ) -> Result<PlanRunReport> {
+    run_repo_fix_goal_with_hooks(
+        repo_root,
+        state_path,
+        goal_opts,
+        &RepoFixRunHooks::default(),
+    )
+}
+
+/// Executes the `--goal` repository bug-fixing flow with live progress streaming and
+/// fail-closed operator KillSwitch cancellation hooks.
+pub fn run_repo_fix_goal_with_hooks(
+    repo_root: &Path,
+    state_path: &Path,
+    goal_opts: &GoalFixOptions,
+    hooks: &RepoFixRunHooks,
+) -> Result<PlanRunReport> {
     if goal_opts.objective.trim().is_empty() {
         return Err(OmegaError::Config(
             "goal objective must not be empty".into(),
@@ -95,6 +114,13 @@ pub fn run_repo_fix_goal(
             "goal mode requires --llm-base-url and --llm-model".into(),
         ));
     };
+
+    if hooks.is_cancelled() {
+        hooks.emit("kill_switch", "cancelled", "cancelled before starting run");
+        return Err(OmegaError::ExecutionBlocked(
+            "cancelled by operator KillSwitch".into(),
+        ));
+    }
 
     let goal_id = format!("goal-{}", current_epoch_secs());
     let resolved_branch = match goal_opts.create_branch.as_deref().map(str::trim) {
@@ -120,8 +146,32 @@ pub fn run_repo_fix_goal(
     };
 
     let handler = GitRepoHandler::new(repo_root)?;
+    hooks.emit(
+        "goal",
+        "reproducing",
+        format!(
+            "running verification command: {}",
+            goal_opts.test_command.join(" ")
+        ),
+    );
     let (pre_passed, repro_output) = handler.run_allowed_command(&goal_opts.test_command)?;
+    if hooks.is_cancelled() {
+        hooks.emit(
+            "kill_switch",
+            "cancelled",
+            "cancelled after bug reproduction",
+        );
+        return Err(OmegaError::ExecutionBlocked(
+            "cancelled by operator KillSwitch".into(),
+        ));
+    }
+
     let router = Arc::new(build_reasoning_router(Some(llm_opts))?);
+    hooks.emit(
+        "goal",
+        "scanning",
+        "scanning repository files & building planning context…",
+    );
 
     let GoalContext {
         files: scanned_files,
@@ -138,6 +188,16 @@ pub fn run_repo_fix_goal(
             "no readable source files found in repository '{}'",
             handler.repo_root().display()
         )));
+    }
+    if hooks.is_cancelled() {
+        hooks.emit(
+            "kill_switch",
+            "cancelled",
+            "cancelled after repository scan",
+        );
+        return Err(OmegaError::ExecutionBlocked(
+            "cancelled by operator KillSwitch".into(),
+        ));
     }
 
     let memory_constraints = if let Some(mem_path) = &goal_opts.base.memory_path {
@@ -214,7 +274,23 @@ pub fn run_repo_fix_goal(
         repair_feedback: None,
     };
 
+    hooks.emit(
+        "goal",
+        "planning",
+        format!(
+            "calling LLM planner ({}) with {} source file(s)…",
+            llm_opts.model,
+            scanned_files.len()
+        ),
+    );
     let (parsed, _plan_cost) = router.complete_structured(&request, &schema)?;
+    if hooks.is_cancelled() {
+        hooks.emit("kill_switch", "cancelled", "cancelled after LLM planning");
+        return Err(OmegaError::ExecutionBlocked(
+            "cancelled by operator KillSwitch".into(),
+        ));
+    }
+
     let patches_val = parsed.get("patches").cloned().unwrap_or_default();
     let patches: Vec<ProposedPatch> = serde_json::from_value(patches_val).map_err(|err| {
         OmegaError::SandboxRejection(format!("goal planner patches JSON invalid: {err}"))
@@ -276,7 +352,18 @@ pub fn run_repo_fix_goal(
         goal_opts.include_destructive_push,
     )?;
 
-    execute_plan_graph(repo_root, graph, state_path, &goal_opts.base, router)
+    hooks.emit(
+        "goal",
+        "plan_ready",
+        format!(
+            "synthesized PlanGraph ({} nodes, {} patch(es), {} new file(s))",
+            graph.nodes.len(),
+            patches.len(),
+            creates.len()
+        ),
+    );
+
+    execute_plan_graph_with_hooks(repo_root, graph, state_path, &goal_opts.base, router, hooks)
 }
 
 fn collect_goal_context(

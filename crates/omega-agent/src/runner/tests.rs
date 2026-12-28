@@ -689,4 +689,85 @@ mod http_goal_tests {
 
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn goal_mode_streams_live_events_and_honors_kill_switch_cancel() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let tmp = make_temp_dir("omega-goal-hooks-cancel");
+        let repo = tmp.join("repo");
+        init_buggy_repo(&repo);
+
+        let fix_plan = serde_json::json!({
+            "summary": "Fix add_one",
+            "patches": [{
+                "relative_path": "calc.py",
+                "search": "return x + 2",
+                "replace": "return x + 1"
+            }]
+        })
+        .to_string();
+        let (base_url, _rec, server) = spawn_sequence_server(vec![wrap_completion(fix_plan, 120)]);
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let cancel_on_plan_ready = Arc::clone(&cancel_flag);
+        let observed_events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observed_clone = Arc::clone(&observed_events);
+
+        let hooks = RepoFixRunHooks {
+            cancel_flag: Some(Arc::clone(&cancel_flag)),
+            on_progress: Some(Arc::new(move |entry| {
+                observed_clone
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}:{}", entry.node_id, entry.event));
+                // Trip KillSwitch right after PlanGraph synthesis so PlanExecutor halts before mutating repo.
+                if entry.event == "plan_ready" {
+                    cancel_on_plan_ready.store(true, Ordering::SeqCst);
+                }
+            })),
+        };
+
+        let opts = GoalFixOptions {
+            objective: "Fix add_one off-by-one".into(),
+            test_command: vec![
+                "python3".into(),
+                "-B".into(),
+                "-m".into(),
+                "unittest".into(),
+                "test_calc.py".into(),
+            ],
+            target_files: vec!["calc.py".into()],
+            max_replans: 1,
+            include_destructive_push: false,
+            base: RepoFixOptions {
+                level: AutonomyLevel::L2BoundedReversible,
+                memory_path: None,
+                llm: Some(RepoFixLlmOptions::new(base_url, "mock-coder")),
+                skip_verifier: true,
+            },
+            ..Default::default()
+        };
+
+        let report = run_repo_fix_goal_with_hooks(&repo, &tmp.join("state.json"), &opts, &hooks)
+            .expect("halted report");
+        server.join().expect("join server");
+
+        assert!(matches!(
+            report.outcome,
+            PlanRunOutcome::Halted { ref node_id, .. } if node_id == "kill_switch"
+        ));
+        assert_eq!(report.steps_executed, 0);
+        // Repo file must remain completely untouched because KillSwitch halted before step execution.
+        assert!(fs::read_to_string(repo.join("calc.py"))
+            .unwrap()
+            .contains("return x + 2"));
+
+        let events = observed_events.lock().unwrap();
+        assert!(events.iter().any(|e| e == "goal:reproducing"));
+        assert!(events.iter().any(|e| e == "goal:planning"));
+        assert!(events.iter().any(|e| e == "goal:plan_ready"));
+        assert!(events.iter().any(|e| e == "kill_switch:cancelled"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

@@ -69,7 +69,7 @@ pub use collab::{
 };
 pub use executor::{
     encode_json_intent, NodeActionHandler, NodeExecutionResult, PlanExecutionTraceEntry,
-    PlanExecutor, PlanRunOutcome, PlanRunReport,
+    PlanExecutor, PlanRunOutcome, PlanRunReport, ProgressCallback,
 };
 #[cfg(feature = "http-llm")]
 pub use http_llm::{
@@ -107,8 +107,9 @@ pub use runner::{
     consolidate_memory_file, deny_repo_fix_hitl, evaluate_autonomy, inspect_repo_world_json,
     parse_autonomy_level, parse_risk_tier, render_plan_dag_ascii, render_top_view,
     render_v6_contract_json, resolve_cli_llm_options, resolve_llm_protocol, resume_repo_fix_hitl,
-    run_repo_fix_goal, run_repo_fix_plan_with_options, start_collab_server, validate_plan_file,
-    GoalFixOptions, RepoFixLlmOptions, RepoFixOptions, DEFAULT_RUNNER_LLM_TIMEOUT_SECS,
+    run_repo_fix_goal, run_repo_fix_goal_with_hooks, run_repo_fix_plan_with_options,
+    start_collab_server, validate_plan_file, GoalFixOptions, RepoFixLlmOptions, RepoFixOptions,
+    RepoFixRunHooks, DEFAULT_RUNNER_LLM_TIMEOUT_SECS,
 };
 pub use world::{
     classify_world_drift, DriftCause, FactChange, Modality, PredicateVerdict, StateDelta,
