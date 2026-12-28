@@ -10,11 +10,13 @@ mod goal;
 #[cfg(test)]
 mod tests;
 
-pub use goal::run_repo_fix_goal;
+pub use goal::{run_repo_fix_goal, run_repo_fix_goal_with_hooks};
 
 use crate::autonomy::{ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy};
 use crate::collab::{CollabHub, CollabServer, CollabServerConfig, CollabServerHandle};
-use crate::executor::{PlanExecutor, PlanRunOutcome, PlanRunReport};
+use crate::executor::{
+    PlanExecutionTraceEntry, PlanExecutor, PlanRunOutcome, PlanRunReport, ProgressCallback,
+};
 use crate::memory::HybridMemoryStore;
 use crate::perception::{CompositePerception, RepoPerceptionAdapter};
 use crate::plan_store::{PlanFileStore, PlanStore};
@@ -27,6 +29,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -156,6 +159,41 @@ pub struct GoalFixOptions {
     pub commit_message: Option<String>,
     /// Shared autonomy, memory, and HTTP LLM execution options.
     pub base: RepoFixOptions,
+}
+
+/// Optional live progress and operator cancellation hooks for repository fix runs.
+#[derive(Clone, Default)]
+pub struct RepoFixRunHooks {
+    /// Shared KillSwitch cancellation flag; setting to `true` halts execution fail-closed.
+    pub cancel_flag: Option<Arc<AtomicBool>>,
+    /// Optional live progress callback invoked as planning stages and DAG steps execute.
+    pub on_progress: Option<ProgressCallback>,
+}
+
+impl RepoFixRunHooks {
+    /// Returns `true` when the operator cancellation flag has been tripped.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+    }
+
+    /// Emits a live structured progress event if a callback is registered.
+    pub fn emit(
+        &self,
+        node_id: impl Into<String>,
+        event: impl Into<String>,
+        detail: impl Into<String>,
+    ) {
+        if let Some(ref sink) = self.on_progress {
+            let entry = PlanExecutionTraceEntry {
+                node_id: node_id.into(),
+                event: event.into(),
+                detail: detail.into(),
+            };
+            sink(&entry);
+        }
+    }
 }
 
 /// Parses a `snake_case` [`AutonomyLevel`] string from CLI flags.
@@ -498,6 +536,24 @@ pub(super) fn execute_plan_graph(
     options: &RepoFixOptions,
     router: Arc<ReasoningRouter>,
 ) -> Result<PlanRunReport> {
+    execute_plan_graph_with_hooks(
+        repo_root,
+        graph,
+        state_path,
+        options,
+        router,
+        &RepoFixRunHooks::default(),
+    )
+}
+
+pub(super) fn execute_plan_graph_with_hooks(
+    repo_root: &Path,
+    graph: PlanGraph,
+    state_path: &Path,
+    options: &RepoFixOptions,
+    router: Arc<ReasoningRouter>,
+    hooks: &RepoFixRunHooks,
+) -> Result<PlanRunReport> {
     let watched_files = collect_watched_files(&graph);
     let store = Arc::new(PlanFileStore::new(state_path));
     let handler = Arc::new(GitRepoHandler::new(repo_root)?);
@@ -508,6 +564,13 @@ pub(super) fn execute_plan_graph(
     let mut executor = PlanExecutor::new(store, handler, router, policy)
         .with_perception(perception)
         .with_require_verifier_for_replan(!options.skip_verifier);
+
+    if let Some(ref flag) = hooks.cancel_flag {
+        executor = executor.with_cancel_flag(Arc::clone(flag));
+    }
+    if let Some(ref cb) = hooks.on_progress {
+        executor = executor.with_progress_callback(Arc::clone(cb));
+    }
 
     let memory_arc = load_memory_store(options.memory_path.as_deref())?;
     if let Some((_, ref arc)) = memory_arc {

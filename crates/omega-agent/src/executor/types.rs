@@ -85,6 +85,9 @@ pub struct PlanExecutionTraceEntry {
     pub detail: String,
 }
 
+/// Thread-safe live progress callback invoked as [`super::PlanExecutor`] and runner stages emit events.
+pub type ProgressCallback = std::sync::Arc<dyn Fn(&PlanExecutionTraceEntry) + Send + Sync>;
+
 /// Terminal or paused outcome of [`super::PlanExecutor::run`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
