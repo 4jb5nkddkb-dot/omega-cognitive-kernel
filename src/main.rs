@@ -462,10 +462,10 @@ fn main() -> anyhow::Result<()> {
                 );
             }
         }
-        Commands::McpServe { .. }
-        | Commands::McpProxy { .. }
-        | Commands::McpAudit { .. }
-        | Commands::McpView { .. }
+        Commands::McpServe(_)
+        | Commands::McpProxy(_)
+        | Commands::McpAudit(_)
+        | Commands::McpView(_)
         | Commands::McpPolicy { .. } => {
             cli::mcp_commands::handle(&cli)?;
         }
