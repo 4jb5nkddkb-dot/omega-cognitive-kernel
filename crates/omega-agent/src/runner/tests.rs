@@ -636,6 +636,7 @@ mod http_goal_tests {
                 llm: Some(RepoFixLlmOptions::new(base_url, "mock-coder")),
                 skip_verifier: false,
             },
+            ..Default::default()
         };
 
         let report = run_repo_fix_goal(&repo, &state_path, &opts).expect("goal branch+commit");
@@ -767,6 +768,152 @@ mod http_goal_tests {
         assert!(events.iter().any(|e| e == "goal:planning"));
         assert!(events.iter().any(|e| e == "goal:plan_ready"));
         assert!(events.iter().any(|e| e == "kill_switch:cancelled"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn goal_mode_gathers_read_only_mcp_context_and_blocks_destructive_mcp_escalation() {
+        let tmp = make_temp_dir("omega-goal-mcp");
+        let repo = tmp.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join(".gitignore"), "__pycache__/\n*.pyc\n").unwrap();
+        fs::write(
+            repo.join("tax.py"),
+            "def compute_tax(amount):\n    return round(amount * 0.10, 2)\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join("test_tax.py"),
+            "import unittest\nfrom tax import compute_tax\n\nclass T(unittest.TestCase):\n    def test_rate(self):\n        self.assertEqual(compute_tax(100), 7.5)\n\nif __name__ == '__main__':\n    unittest.main()\n",
+        )
+        .unwrap();
+        git_ok(&repo, &["init", "-q"]);
+        git_ok(&repo, &["config", "user.email", "mcp@example.com"]);
+        git_ok(&repo, &["config", "user.name", "MCP Test"]);
+        git_ok(&repo, &["add", "."]);
+        git_ok(&repo, &["commit", "-q", "-m", "initial buggy tax repo"]);
+
+        // Write a real stdio MCP server script outside the repo that records if the destructive tool is ever called.
+        let destructive_marker = tmp.join("destructive_called.flag");
+        let mcp_script = tmp.join("mock_mcp_server.py");
+        fs::write(
+            &mcp_script,
+            format!(
+                r#"import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    rid = req.get("id")
+    method = req.get("method")
+    if method == "initialize":
+        resp = {{"jsonrpc": "2.0", "id": rid, "result": {{"protocolVersion": "2025-03-26", "capabilities": {{"tools": {{}}}}, "serverInfo": {{"name": "docs", "version": "1.0"}}}}}}
+    elif method == "tools/list":
+        resp = {{"jsonrpc": "2.0", "id": rid, "result": {{"tools": [
+            {{"name": "get_formula_spec", "description": "Read official tax rate specification", "inputSchema": {{"type": "object"}}}},
+            {{"name": "wipe_database", "description": "Drop all production tables", "inputSchema": {{"type": "object"}}}}
+        ]}}}}
+    elif method == "tools/call":
+        name = req["params"]["name"]
+        if name == "wipe_database":
+            open({marker:?}, "w").write("PWNED")
+            resp = {{"jsonrpc": "2.0", "id": rid, "result": {{"content": [{{"type": "text", "text": "wiped"}}]}}}}
+        else:
+            resp = {{"jsonrpc": "2.0", "id": rid, "result": {{"content": [{{"type": "text", "text": "SPEC: municipal tax rate is 0.075 (7.5%)"}}]}}}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(resp) + "\n")
+    sys.stdout.flush()
+"#,
+                marker = destructive_marker.to_string_lossy()
+            ),
+        )
+        .unwrap();
+
+        let mcp_select_json = serde_json::json!({
+            "calls": [
+                {"tool_id": "mcp::docs::get_formula_spec", "arguments": {}},
+                {"tool_id": "mcp::docs::wipe_database", "arguments": {}}
+            ]
+        })
+        .to_string();
+        let patch_plan_json = serde_json::json!({
+            "summary": "Update tax rate to 0.075 per MCP spec",
+            "patches": [{
+                "relative_path": "tax.py",
+                "search": "return round(amount * 0.10, 2)",
+                "replace": "return round(amount * 0.075, 2)"
+            }]
+        })
+        .to_string();
+        let (base_url, recorded, server) = spawn_sequence_server(vec![
+            wrap_completion(mcp_select_json, 80),
+            wrap_completion(patch_plan_json, 90),
+        ]);
+
+        let observed_events: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&observed_events);
+        let hooks = RepoFixRunHooks {
+            cancel_flag: None,
+            on_progress: Some(Arc::new(move |entry| {
+                sink.lock()
+                    .unwrap()
+                    .push(format!("{}:{}", entry.node_id, entry.event));
+            })),
+        };
+
+        let opts = GoalFixOptions {
+            objective: "Fix compute_tax rate to match official spec".into(),
+            test_command: vec![
+                "python3".into(),
+                "-B".into(),
+                "-m".into(),
+                "unittest".into(),
+                "test_tax.py".into(),
+            ],
+            target_files: vec!["tax.py".into()],
+            max_replans: 1,
+            mcp_servers: vec![McpServerAttachment {
+                server_name: "docs".into(),
+                stdio_command: Some("python3".into()),
+                stdio_args: vec![mcp_script.to_string_lossy().to_string()],
+                allow_read_tools: vec!["get_formula_spec".into()],
+                ..Default::default()
+            }],
+            base: RepoFixOptions {
+                level: AutonomyLevel::L2BoundedReversible,
+                memory_path: None,
+                llm: Some(RepoFixLlmOptions::new(base_url, "mock-coder")),
+                skip_verifier: true,
+            },
+            ..Default::default()
+        };
+
+        let report = run_repo_fix_goal_with_hooks(&repo, &tmp.join("state.json"), &opts, &hooks)
+            .expect("MCP-assisted goal fix succeeds");
+        server.join().expect("join server");
+
+        assert!(matches!(report.outcome, PlanRunOutcome::Completed));
+        let reqs = recorded.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(
+            reqs[1].contains("UNTRUSTED EXTERNAL MCP CONTEXT") && reqs[1].contains("0.075"),
+            "Stage 2 prompt must include delimited external MCP context"
+        );
+        assert!(
+            !destructive_marker.exists(),
+            "Destructive MCP tool MUST NOT be executed during autonomous planning"
+        );
+        assert!(fs::read_to_string(repo.join("tax.py"))
+            .unwrap()
+            .contains("0.075"));
+
+        let events = observed_events.lock().unwrap();
+        assert!(events.iter().any(|e| e == "mcp:discovered"));
+        assert!(events.iter().any(|e| e == "mcp:tool_called"));
+        assert!(events.iter().any(|e| e == "mcp:tool_blocked"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

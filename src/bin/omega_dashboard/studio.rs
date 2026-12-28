@@ -180,6 +180,7 @@ pub(crate) struct StudioPanelState {
     pub state_path: String,
     pub memory_path: String,
     pub autonomy_level: AutonomyLevel,
+    pub mcp_panel: crate::mcp_panel::McpPanelState,
     pub active_job: Option<StudioJob>,
     pub live_log: Vec<PlanExecutionTraceEntry>,
     pub last_report: Option<PlanRunReport>,
@@ -228,6 +229,7 @@ impl Default for StudioPanelState {
             state_path: default_dir.join("plan_state.json").display().to_string(),
             memory_path: default_dir.join("memory.json").display().to_string(),
             autonomy_level: AutonomyLevel::L2BoundedReversible,
+            mcp_panel: crate::mcp_panel::McpPanelState::default(),
             active_job: None,
             live_log: Vec::new(),
             last_report: None,
@@ -253,6 +255,7 @@ impl StudioPanelState {
 
     #[cfg(test)]
     pub(crate) fn with_secret_vault(mut self, vault: Arc<dyn SecretVault>) -> Self {
+        self.mcp_panel.set_secret_vault(Arc::clone(&vault));
         self.secret_vault = vault;
         self
     }
@@ -391,6 +394,7 @@ impl StudioPanelState {
         if !prefs.last_memory_path.trim().is_empty() {
             self.memory_path = prefs.last_memory_path.clone();
         }
+        self.mcp_panel.apply_prefs(&prefs.mcp_servers);
         self.sync_keyring_for_current_provider();
     }
 
@@ -406,6 +410,7 @@ impl StudioPanelState {
         out.autonomy_level = self.autonomy_level.as_str().to_string();
         out.last_state_path = self.state_path.trim().to_string();
         out.last_memory_path = self.memory_path.trim().to_string();
+        out.mcp_servers = self.mcp_panel.export_prefs();
         if !self.repo_path.trim().is_empty() {
             out.push_recent_repo(&self.repo_path);
         }
@@ -563,6 +568,10 @@ impl StudioPanelState {
             None
         };
 
+        let mcp_servers = self
+            .mcp_panel
+            .build_enabled_attachments(self.timeout_secs.max(5))?;
+
         Ok((
             repo_root,
             state_path,
@@ -574,6 +583,7 @@ impl StudioPanelState {
                 include_destructive_push: self.include_git_push,
                 create_branch,
                 commit_message,
+                mcp_servers,
                 base: RepoFixOptions {
                     level: self.autonomy_level,
                     memory_path,
@@ -1128,6 +1138,16 @@ impl StudioPanelState {
                             });
                         });
                 });
+
+                ui.add_space(10.0);
+
+                // Card 3: External MCP Servers (Fail-Closed Read Context).
+                if self
+                    .mcp_panel
+                    .ui_card(ui, self.autonomy_level, self.timeout_secs.max(5))
+                {
+                    prefs_dirty = true;
+                }
 
                 ui.add_space(10.0);
 

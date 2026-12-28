@@ -968,74 +968,7 @@ pub(crate) enum AgentAction {
     },
     /// Execute a PlanGraph JSON (`--plan`) OR a natural-language goal (`--goal` + `--test-cmd`)
     /// against a real Git repository under AutonomyPolicy (default L2).
-    FixRepo {
-        /// Path to the target Git repository root.
-        #[arg(long)]
-        repo: PathBuf,
-        /// Path to a serialized PlanGraph JSON file (mutually exclusive with --goal).
-        #[arg(long, conflicts_with = "goal")]
-        plan: Option<PathBuf>,
-        /// Natural-language bug-fixing objective (synthesizes an initial PlanGraph via --llm-*).
-        #[arg(long, conflicts_with = "plan")]
-        goal: Option<String>,
-        /// Verification test command argv for --goal mode (single quoted string or repeated flags).
-        #[arg(long = "test-cmd", num_args = 1..)]
-        test_cmd: Vec<String>,
-        /// Optional repository-relative target files for --goal mode (auto-scanned when omitted).
-        #[arg(long = "file")]
-        files: Vec<String>,
-        /// Maximum bounded local replans allowed in --goal mode.
-        #[arg(long, default_value_t = 2)]
-        max_replans: u32,
-        /// Create and switch to an isolated Git branch before edits (`auto` generates `omega/fix-<goal_id>`).
-        #[arg(long)]
-        branch: Option<String>,
-        /// Commit verified modified/created files locally after tests pass with this message.
-        #[arg(long)]
-        commit_message: Option<String>,
-        /// Append a Destructive `git_push` node in --goal mode so execution pauses for HITL before pushing.
-        #[arg(long)]
-        include_git_push: bool,
-        /// Durable plan state path for crash/HITL resume.
-        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
-        state: PathBuf,
-        /// Autonomy level (defaults to l2_bounded_reversible).
-        #[arg(long, default_value = "l2_bounded_reversible")]
-        level: String,
-        /// Optional HybridMemoryStore JSON path (loaded before execution, saved after).
-        #[arg(long)]
-        memory: Option<PathBuf>,
-        /// LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`). Defaults to `auto` (inferred from --llm-base-url).
-        #[arg(long, default_value = "auto")]
-        llm_provider: String,
-        /// Optional LLM base URL (required for local/custom endpoints; optional when --llm-provider anthropic|gemini|openai is explicit).
-        #[arg(long)]
-        llm_base_url: Option<String>,
-        /// Model identifier used for planning/replanning (e.g., `gpt-4o`, `claude-sonnet-4-5`, `gemini-2.5-pro`, `qwen2.5-coder`).
-        #[arg(long)]
-        llm_model: Option<String>,
-        /// Optional separate verifier model identifier (defaults to --llm-model).
-        #[arg(long)]
-        verifier_model: Option<String>,
-        /// Environment variable holding an optional API key (defaults to OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY by provider).
-        #[arg(long)]
-        llm_api_key_env: Option<String>,
-        /// Per-request HTTP timeout in seconds for LLM calls.
-        #[arg(long, default_value_t = 60)]
-        llm_timeout_secs: u64,
-        /// Estimated cost in micro-USD per 1,000 prompt tokens.
-        #[arg(long, default_value_t = 0)]
-        llm_input_cost_micros_per_1k: u64,
-        /// Estimated cost in micro-USD per 1,000 completion tokens.
-        #[arg(long, default_value_t = 0)]
-        llm_output_cost_micros_per_1k: u64,
-        /// Explicitly allow plaintext http:// to non-loopback hosts.
-        #[arg(long)]
-        allow_insecure_http: bool,
-        /// Disable independent Verifier cross-check on replan patches (offline benchmark harnesses only).
-        #[arg(long)]
-        skip_verifier: bool,
-    },
+    FixRepo(Box<FixRepoArgs>),
     /// Approve or deny a paused `WaitingApproval` HITL node in a persisted PlanGraph state file.
     Resume {
         /// Path to the target Git repository root (required for --approve-node).
@@ -1168,4 +1101,98 @@ pub(crate) enum AgentAction {
         #[arg(long, default_value = "l2_bounded_reversible")]
         level: String,
     },
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct FixRepoArgs {
+    /// Path to the target Git repository root.
+    #[arg(long)]
+    pub(crate) repo: PathBuf,
+    /// Path to a serialized PlanGraph JSON file (mutually exclusive with --goal).
+    #[arg(long, conflicts_with = "goal")]
+    pub(crate) plan: Option<PathBuf>,
+    /// Natural-language bug-fixing objective (synthesizes an initial PlanGraph via --llm-*).
+    #[arg(long, conflicts_with = "plan")]
+    pub(crate) goal: Option<String>,
+    /// Verification test command argv for --goal mode (single quoted string or repeated flags).
+    #[arg(long = "test-cmd", num_args = 1..)]
+    pub(crate) test_cmd: Vec<String>,
+    /// Optional repository-relative target files for --goal mode (auto-scanned when omitted).
+    #[arg(long = "file")]
+    pub(crate) files: Vec<String>,
+    /// Maximum bounded local replans allowed in --goal mode.
+    #[arg(long, default_value_t = 2)]
+    pub(crate) max_replans: u32,
+    /// Create and switch to an isolated Git branch before edits (`auto` generates `omega/fix-<goal_id>`).
+    #[arg(long)]
+    pub(crate) branch: Option<String>,
+    /// Commit verified modified/created files locally after tests pass with this message.
+    #[arg(long)]
+    pub(crate) commit_message: Option<String>,
+    /// Append a Destructive `git_push` node in --goal mode so execution pauses for HITL before pushing.
+    #[arg(long)]
+    pub(crate) include_git_push: bool,
+    /// Durable plan state path for crash/HITL resume.
+    #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+    pub(crate) state: PathBuf,
+    /// Autonomy level (defaults to l2_bounded_reversible).
+    #[arg(long, default_value = "l2_bounded_reversible")]
+    pub(crate) level: String,
+    /// Optional HybridMemoryStore JSON path (loaded before execution, saved after).
+    #[arg(long)]
+    pub(crate) memory: Option<PathBuf>,
+    /// LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`). Defaults to `auto` (inferred from --llm-base-url).
+    #[arg(long, default_value = "auto")]
+    pub(crate) llm_provider: String,
+    /// Optional LLM base URL (required for local/custom endpoints; optional when --llm-provider anthropic|gemini|openai is explicit).
+    #[arg(long)]
+    pub(crate) llm_base_url: Option<String>,
+    /// Model identifier used for planning/replanning (e.g., `gpt-4o`, `claude-sonnet-4-5`, `gemini-2.5-pro`, `qwen2.5-coder`).
+    #[arg(long)]
+    pub(crate) llm_model: Option<String>,
+    /// Optional separate verifier model identifier (defaults to --llm-model).
+    #[arg(long)]
+    pub(crate) verifier_model: Option<String>,
+    /// Environment variable holding an optional API key (defaults to OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY by provider).
+    #[arg(long)]
+    pub(crate) llm_api_key_env: Option<String>,
+    /// Per-request HTTP timeout in seconds for LLM calls.
+    #[arg(long, default_value_t = 60)]
+    pub(crate) llm_timeout_secs: u64,
+    /// Estimated cost in micro-USD per 1,000 prompt tokens.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) llm_input_cost_micros_per_1k: u64,
+    /// Estimated cost in micro-USD per 1,000 completion tokens.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) llm_output_cost_micros_per_1k: u64,
+    /// Explicitly allow plaintext http:// to non-loopback hosts.
+    #[arg(long)]
+    pub(crate) allow_insecure_http: bool,
+    /// Disable independent Verifier cross-check on replan patches (offline benchmark harnesses only).
+    #[arg(long)]
+    pub(crate) skip_verifier: bool,
+    /// Optional logical MCP server namespace attached in --goal mode.
+    #[arg(long, default_value = "mcp-server")]
+    pub(crate) mcp_server: String,
+    /// Optional local `stdio` MCP server executable attached in --goal mode (mutually exclusive with --mcp-http-url).
+    #[arg(long, conflicts_with = "mcp_http_url")]
+    pub(crate) mcp_stdio_cmd: Option<String>,
+    /// Repeated arguments passed to --mcp-stdio-cmd.
+    #[arg(long = "mcp-stdio-arg")]
+    pub(crate) mcp_stdio_args: Vec<String>,
+    /// Optional Streamable HTTP / JSON-RPC MCP endpoint URL attached in --goal mode (mutually exclusive with --mcp-stdio-cmd).
+    #[arg(long, conflicts_with = "mcp_stdio_cmd")]
+    pub(crate) mcp_http_url: Option<String>,
+    /// Optional environment variable name holding a Bearer token for --mcp-http-url.
+    #[arg(long)]
+    pub(crate) mcp_bearer_env: Option<String>,
+    /// Explicit MCP tool names promoted to `Read` tier during --goal planning (all others stay `Destructive` / HITL-gated).
+    #[arg(long = "mcp-allow-read")]
+    pub(crate) mcp_allow_read: Vec<String>,
+    /// Explicit MCP tool names denied fail-closed during --goal planning.
+    #[arg(long = "mcp-deny-tool")]
+    pub(crate) mcp_deny_tool: Vec<String>,
+    /// Opt into trusting MCP `readOnlyHint: true` annotations (still fails closed on `destructiveHint: true`).
+    #[arg(long)]
+    pub(crate) mcp_trust_read_only_hint: bool,
 }
