@@ -138,7 +138,7 @@ impl Default for RepoFixOptions {
 }
 
 /// Options for zero-boilerplate natural-language `--goal` repository fixing.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct GoalFixOptions {
     /// Natural-language bug-fixing objective.
     pub objective: String,
@@ -150,6 +150,10 @@ pub struct GoalFixOptions {
     pub max_replans: u32,
     /// When `true`, appends a `Destructive` `git_push` node so execution pauses for HITL before push.
     pub include_destructive_push: bool,
+    /// Optional isolated Git branch to create before edits (`"auto"` generates `omega/fix-<goal_id>`).
+    pub create_branch: Option<String>,
+    /// Optional local commit message; when set, stages & commits ONLY verified modified/created files after `verify_tests`.
+    pub commit_message: Option<String>,
     /// Shared autonomy, memory, and HTTP LLM execution options.
     pub base: RepoFixOptions,
 }

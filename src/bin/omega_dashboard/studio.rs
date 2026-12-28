@@ -397,6 +397,8 @@ impl StudioPanelState {
                 target_files,
                 max_replans: self.max_replans,
                 include_destructive_push: self.include_git_push,
+                create_branch: None,
+                commit_message: None,
                 base: RepoFixOptions {
                     level: self.autonomy_level,
                     memory_path,

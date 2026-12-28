@@ -98,7 +98,8 @@ pub use reasoning::{
     ReasoningRole, ReasoningRouter, SchemaFieldType, StructuredSchema, VerificationVerdict,
 };
 pub use repo_fix::{
-    build_repo_bugfix_plan, GitRepoHandler, RepoFixAction, RepoSearchMatch,
+    build_repo_bugfix_plan, default_isolated_branch_name, validate_safe_git_ref,
+    validate_safe_new_branch_name, GitRepoHandler, RepoFixAction, RepoSearchMatch,
     DEFAULT_MAX_INSPECT_BYTES, DEFAULT_MAX_LIST_ENTRIES, DEFAULT_MAX_SEARCH_MATCHES,
     MAX_CREATE_FILE_BYTES,
 };

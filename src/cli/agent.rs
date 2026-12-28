@@ -62,6 +62,8 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
             test_cmd,
             files,
             max_replans,
+            branch,
+            commit_message,
             include_git_push,
             state,
             level,
@@ -115,6 +117,8 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                             target_files: files.clone(),
                             max_replans: *max_replans,
                             include_destructive_push: *include_git_push,
+                            create_branch: branch.clone(),
+                            commit_message: commit_message.clone(),
                             base,
                         },
                     )

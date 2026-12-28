@@ -16,8 +16,8 @@ use crate::reasoning::{
     ReasoningRequest, ReasoningRole, ReasoningRouter, SchemaFieldType, StructuredSchema,
 };
 use crate::repo_fix::{
-    GitRepoHandler, RepoFixAction, RepoSearchMatch, DEFAULT_MAX_INSPECT_BYTES,
-    DEFAULT_MAX_LIST_ENTRIES, MAX_CREATE_FILE_BYTES,
+    default_isolated_branch_name, validate_safe_new_branch_name, GitRepoHandler, RepoFixAction,
+    RepoSearchMatch, DEFAULT_MAX_INSPECT_BYTES, DEFAULT_MAX_LIST_ENTRIES, MAX_CREATE_FILE_BYTES,
 };
 use omega_core::{AutonomyLevel, OmegaError, Result};
 use serde::{Deserialize, Serialize};
@@ -94,6 +94,29 @@ pub fn run_repo_fix_goal(
         return Err(OmegaError::Config(
             "goal mode requires --llm-base-url and --llm-model".into(),
         ));
+    };
+
+    let goal_id = format!("goal-{}", current_epoch_secs());
+    let resolved_branch = match goal_opts.create_branch.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(raw) if raw.eq_ignore_ascii_case("auto") => {
+            Some(default_isolated_branch_name(&goal_id))
+        }
+        Some(raw) => {
+            validate_safe_new_branch_name(raw)?;
+            Some(raw.to_string())
+        }
+    };
+    let resolved_commit_msg = match goal_opts.commit_message.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(msg) => {
+            if msg.contains('\0') || msg.len() > 4096 {
+                return Err(OmegaError::Config(
+                    "commit_message must be <= 4096 bytes and contain no NUL characters".into(),
+                ));
+            }
+            Some(msg.to_string())
+        }
     };
 
     let handler = GitRepoHandler::new(repo_root)?;
@@ -239,7 +262,6 @@ pub fn run_repo_fix_goal(
     }
     let inspect_files: Vec<String> = target_files_set.into_iter().collect();
 
-    let goal_id = format!("goal-{}", current_epoch_secs());
     let graph = build_goal_plan_graph(
         goal_id,
         &goal_opts.objective,
@@ -249,6 +271,8 @@ pub fn run_repo_fix_goal(
         &patches,
         &goal_opts.test_command,
         goal_opts.max_replans,
+        resolved_branch.as_deref(),
+        resolved_commit_msg.as_deref(),
         goal_opts.include_destructive_push,
     )?;
 
@@ -460,6 +484,8 @@ fn build_goal_plan_graph(
     patches: &[ProposedPatch],
     test_command: &[String],
     max_replans: u32,
+    create_branch: Option<&str>,
+    commit_message: Option<&str>,
     include_destructive_push: bool,
 ) -> Result<PlanGraph> {
     let goal = GoalSpec {
@@ -472,9 +498,30 @@ fn build_goal_plan_graph(
     };
 
     let mut nodes = Vec::new();
+    let repro_deps = if let Some(branch_name) = create_branch {
+        nodes.push(PlanNode {
+            node_id: "create_branch".into(),
+            depends_on: vec![],
+            intent: RepoFixAction::CreateBranch {
+                branch_name: branch_name.to_string(),
+            }
+            .to_intent_json()?,
+            expected_postcondition: format!("isolated git branch '{branch_name}' created"),
+            risk_tier: ActionRiskTier::ReversibleWrite,
+            rollback_checkpoint_id: None,
+            expected_state_predicate: None,
+            allowed_mutated_keys: vec!["repo.branch".into()],
+            status: PlanNodeStatus::Pending,
+            attempts: 0,
+        });
+        vec!["create_branch".into()]
+    } else {
+        vec![]
+    };
+
     nodes.push(PlanNode {
         node_id: "repro".into(),
-        depends_on: vec![],
+        depends_on: repro_deps,
         intent: RepoFixAction::ReproduceBug {
             test_command: test_command.to_vec(),
         }
@@ -520,7 +567,10 @@ fn build_goal_plan_graph(
         inspect_ids
     };
 
+    let mut touched_paths = BTreeSet::new();
+
     for (idx, create) in creates.iter().enumerate() {
+        touched_paths.insert(create.relative_path.clone());
         let nid = if creates.len() == 1 {
             "create".to_string()
         } else {
@@ -552,6 +602,7 @@ fn build_goal_plan_graph(
     }
 
     for (idx, patch) in patches.iter().enumerate() {
+        touched_paths.insert(patch.relative_path.clone());
         let nid = if patches.len() == 1 {
             "patch".to_string()
         } else {
@@ -596,13 +647,36 @@ fn build_goal_plan_graph(
         attempts: 0,
     });
 
+    let mut post_verify_dep = "verify_tests".to_string();
+    if let Some(msg) = commit_message {
+        let paths: Vec<String> = touched_paths.into_iter().collect();
+        nodes.push(PlanNode {
+            node_id: "git_commit".into(),
+            depends_on: vec!["verify_tests".into()],
+            intent: RepoFixAction::GitCommitLocal {
+                message: msg.to_string(),
+                paths,
+            }
+            .to_intent_json()?,
+            expected_postcondition: "verified changes committed locally".into(),
+            risk_tier: ActionRiskTier::ReversibleWrite,
+            rollback_checkpoint_id: None,
+            expected_state_predicate: None,
+            allowed_mutated_keys: vec!["repo.head_commit".into(), "repo.dirty_files".into()],
+            status: PlanNodeStatus::Pending,
+            attempts: 0,
+        });
+        post_verify_dep = "git_commit".into();
+    }
+
     if include_destructive_push {
+        let push_branch = create_branch.unwrap_or("HEAD").to_string();
         nodes.push(PlanNode {
             node_id: "git_push".into(),
-            depends_on: vec!["verify_tests".into()],
+            depends_on: vec![post_verify_dep],
             intent: RepoFixAction::GitPush {
                 remote: "origin".into(),
-                branch: "HEAD".into(),
+                branch: push_branch,
             }
             .to_intent_json()?,
             expected_postcondition: "remote branch updated after HITL approval".into(),

@@ -402,6 +402,7 @@ mod http_goal_tests {
                 llm: Some(RepoFixLlmOptions::new(base_url, "mock-coder")),
                 skip_verifier: false,
             },
+            ..Default::default()
         };
 
         let report = run_repo_fix_goal(&repo, &state_path, &opts).expect("goal run");
@@ -513,6 +514,7 @@ mod http_goal_tests {
                 llm: Some(RepoFixLlmOptions::new(base_url, "mock-explorer")),
                 skip_verifier: false,
             },
+            ..Default::default()
         };
 
         let report = run_repo_fix_goal(&repo, &tmp.join("state.json"), &opts).expect("two-stage");
@@ -577,11 +579,113 @@ mod http_goal_tests {
                     llm: Some(RepoFixLlmOptions::new(base_url, "mock-evil")),
                     skip_verifier: true,
                 },
+                ..Default::default()
             },
         )
         .expect_err("path traversal must fail closed");
         server.join().expect("join server");
         assert!(err.to_string().contains("path traversal"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn goal_mode_creates_isolated_branch_commits_scoped_fix_and_pushes_after_hitl() {
+        let tmp = make_temp_dir("omega-goal-branch-commit");
+        let repo = tmp.join("repo");
+        let bare = tmp.join("remote.git");
+        fs::create_dir_all(&bare).expect("bare remote");
+        git_ok(&bare, &["init", "--bare", "-q"]);
+        init_buggy_repo(&repo);
+        git_ok(
+            &repo,
+            &["remote", "add", "origin", bare.to_str().expect("utf8")],
+        );
+        // Leave an untracked secret-like file in the repo to verify scoped commit ignores it.
+        fs::write(repo.join("local_secret.env"), "TOKEN=stay-untracked\n").unwrap();
+
+        let fix_plan = serde_json::json!({
+            "summary": "Fix add_one off-by-one",
+            "patches": [{
+                "relative_path": "calc.py",
+                "search": "return x + 2",
+                "replace": "return x + 1"
+            }]
+        })
+        .to_string();
+        let (base_url, _rec, server) = spawn_sequence_server(vec![wrap_completion(fix_plan, 180)]);
+
+        let state_path = tmp.join("state.json");
+        let opts = GoalFixOptions {
+            objective: "Fix add_one off-by-one bug".into(),
+            test_command: vec![
+                "python3".into(),
+                "-B".into(),
+                "-m".into(),
+                "unittest".into(),
+                "test_calc.py".into(),
+            ],
+            target_files: vec!["calc.py".into()],
+            max_replans: 1,
+            include_destructive_push: true,
+            create_branch: Some("auto".into()),
+            commit_message: Some("fix(calc): correct add_one increment".into()),
+            base: RepoFixOptions {
+                level: AutonomyLevel::L2BoundedReversible,
+                memory_path: None,
+                llm: Some(RepoFixLlmOptions::new(base_url, "mock-coder")),
+                skip_verifier: false,
+            },
+        };
+
+        let report = run_repo_fix_goal(&repo, &state_path, &opts).expect("goal branch+commit");
+        server.join().expect("join server");
+
+        assert!(matches!(
+            report.outcome,
+            PlanRunOutcome::PausedForHitl { ref node_id, .. } if node_id == "git_push"
+        ));
+
+        // Verify we are now on an isolated `omega/fix-*` branch with ONLY calc.py committed!
+        let branch_out = Command::new("git")
+            .args(["symbolic-ref", "--short", "HEAD"])
+            .current_dir(&repo)
+            .output()
+            .expect("git branch");
+        let branch = String::from_utf8_lossy(&branch_out.stdout)
+            .trim()
+            .to_string();
+        assert!(
+            branch.starts_with("omega/fix-"),
+            "expected isolated omega/fix-* branch, got '{branch}'"
+        );
+        let committed_out = Command::new("git")
+            .args(["show", "--name-only", "--pretty=format:", "HEAD"])
+            .current_dir(&repo)
+            .output()
+            .expect("git show");
+        assert_eq!(
+            String::from_utf8_lossy(&committed_out.stdout).trim(),
+            "calc.py"
+        );
+
+        // Approve `git_push` HITL without manual git commit -> pushes isolated branch cleanly!
+        let resumed =
+            resume_repo_fix_hitl(&repo, &state_path, "git_push", &RepoFixOptions::default())
+                .expect("resume approved isolated branch push");
+        assert_eq!(resumed.outcome, PlanRunOutcome::Completed);
+
+        let remote_ref = Command::new("git")
+            .args([
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ])
+            .current_dir(&bare)
+            .status()
+            .expect("check remote ref");
+        assert!(remote_ref.success(), "isolated branch must exist on origin");
 
         let _ = fs::remove_dir_all(&tmp);
     }

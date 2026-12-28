@@ -987,6 +987,12 @@ pub(crate) enum AgentAction {
         /// Maximum bounded local replans allowed in --goal mode.
         #[arg(long, default_value_t = 2)]
         max_replans: u32,
+        /// Create and switch to an isolated Git branch before edits (`auto` generates `omega/fix-<goal_id>`).
+        #[arg(long)]
+        branch: Option<String>,
+        /// Commit verified modified/created files locally after tests pass with this message.
+        #[arg(long)]
+        commit_message: Option<String>,
         /// Append a Destructive `git_push` node in --goal mode so execution pauses for HITL before pushing.
         #[arg(long)]
         include_git_push: bool,
