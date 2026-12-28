@@ -362,7 +362,7 @@ pub(crate) enum Commands {
         /// Upstream stdio MCP server command (e.g. "npx -y @modelcontextprotocol/server-filesystem /tmp").
         #[arg(long)]
         upstream: Option<String>,
-        /// Upstream Streamable HTTP / JSON-RPC MCP server URL (e.g. "https://api.githubcopilot.com/mcp/").
+        /// Upstream Streamable HTTP / JSON-RPC MCP server URL (e.g. `<https://api.githubcopilot.com/mcp/>`).
         #[arg(long)]
         upstream_url: Option<String>,
         /// Proxy guard mode: `shadow` (default: log violations without blocking) or `active` (enforce policies).
@@ -1131,5 +1131,41 @@ pub(crate) enum AgentAction {
         /// Optional graceful shutdown duration in seconds (for supervised/smoke runs).
         #[arg(long)]
         max_uptime_secs: Option<u64>,
+    },
+    /// Discover and fail-closed classify tools exposed by an external MCP server (`stdio` or HTTP JSON-RPC).
+    McpDiscover {
+        /// Logical MCP server namespace (`mcp::<server>::<tool>`).
+        #[arg(long, default_value = "mcp-server")]
+        server: String,
+        /// Local `stdio` MCP server executable (mutually exclusive with --http-url).
+        #[arg(long, conflicts_with = "http_url")]
+        stdio_cmd: Option<String>,
+        /// Repeated arguments forwarded to `--stdio-cmd`.
+        #[arg(long = "stdio-arg")]
+        stdio_args: Vec<String>,
+        /// Streamable HTTP / JSON-RPC MCP endpoint URL (mutually exclusive with --stdio-cmd).
+        #[arg(long, conflicts_with = "stdio_cmd")]
+        http_url: Option<String>,
+        /// Optional environment variable name supplying a Bearer token for HTTP MCP requests.
+        #[arg(long)]
+        bearer_token_env: Option<String>,
+        /// Explicitly allow plaintext http:// to non-loopback MCP hosts.
+        #[arg(long)]
+        allow_insecure_http: bool,
+        /// Per-RPC timeout in seconds.
+        #[arg(long, default_value_t = 15)]
+        timeout_secs: u64,
+        /// Explicit tool names promoted to `read` risk tier (defaults to `destructive` fail-closed).
+        #[arg(long = "allow-read-tool")]
+        allow_read_tools: Vec<String>,
+        /// Explicit tool names excluded and blocked fail-closed.
+        #[arg(long = "deny-tool")]
+        deny_tools: Vec<String>,
+        /// Opt into trusting server `readOnlyHint: true` annotations (still fails closed on `destructiveHint: true`).
+        #[arg(long)]
+        trust_read_only_hint: bool,
+        /// Autonomy level for previewing per-tool governance decisions.
+        #[arg(long, default_value = "l2_bounded_reversible")]
+        level: String,
     },
 }

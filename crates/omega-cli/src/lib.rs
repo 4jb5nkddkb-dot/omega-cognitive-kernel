@@ -14,9 +14,14 @@ use std::path::Path;
 
 pub use omega_agent::reasoning::LlmApiProtocol;
 pub use omega_agent::runner::{
-    resolve_cli_llm_options, resolve_llm_protocol, GoalFixOptions, RepoFixLlmOptions,
-    RepoFixOptions,
+    resolve_cli_llm_options, resolve_llm_protocol, GoalFixOptions, McpDiscoverOptions,
+    RepoFixLlmOptions, RepoFixOptions,
 };
+
+/// Discovers and classifies tools from an external MCP server (`stdio` or HTTP JSON-RPC) fail-closed.
+pub fn discover_mcp_tools_json(opts: &McpDiscoverOptions) -> Result<String> {
+    omega_agent::runner::discover_mcp_tools_json(opts).map_err(|e| anyhow::anyhow!("{e}"))
+}
 
 /// Parses a `snake_case` [`AutonomyLevel`] string from CLI flags.
 pub fn parse_autonomy_level(raw: &str) -> Result<AutonomyLevel> {
