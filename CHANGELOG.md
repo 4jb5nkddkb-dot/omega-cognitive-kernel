@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [6.5.0] - 2026-12-28
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v6.5.0.md).
+
+### Real-World Dev Loop — Phase 1: Safe Git Branching, Scoped Commits & `repo_fix` Modularization (`#563`)
+- **Transactional `CreateBranch` & Scoped `GitCommitLocal` (`crates/omega-agent/src/repo_fix/`):** Added `RepoFixAction::CreateBranch { name }` (`ReversibleWrite`) with strict `validate_safe_new_branch_name` validation and transactional rollback (switches back and deletes the created branch), plus scoped `RepoFixAction::GitCommitLocal { message, paths }` (`paths` defaults to empty to preserve full backward compatibility while `--branch` / `--commit-message` stage only verified agent-modified files). Fixed a pre-existing silent `git reset --mixed -- <head>` rollback bug in `GitRepoHandler::rollback_checkpoint` so failed commits always unstage and restore cleanly.
+- **Unified `--branch` & `--commit-message` CLI Workflow (`crates/omega-agent/src/runner/goal.rs`, `crates/omega-agent/src/bin/omega-agent.rs`, `src/cli/args.rs`):** Added `--branch <NAME|auto>` (auto-generating safe `omega/fix-<slug>` branch names) and `--commit-message <MSG>` to `GoalFixOptions` and both `omega-agent fix-repo` and `omega-kernel agent fix-repo`, keeping all edits isolated on a dedicated branch and committing only verified files.
+- **Modularized `repo_fix` Hotspot:** Split `crates/omega-agent/src/repo_fix.rs` (1,254 lines) into `crates/omega-agent/src/repo_fix/{mod,git,fs_ops,tests}.rs` with full API, `no_std`, and `rustdoc` compatibility.
+
+### Real-World Dev Loop — Phase 2: Live Execution Event Streaming & KillSwitch Cancellation (`#564`)
+- **Live `ProgressCallback` & `Arc<AtomicBool>` Fail-Closed Cancel Hooks (`crates/omega-agent/src/executor/`, `crates/omega-agent/src/runner/`):** Added `PlanExecutor::with_cancel_flag` and `PlanExecutor::with_progress_callback`, plus `RepoFixRunHooks` and `run_repo_fix_goal_with_hooks`, streaming real-time progress events (`PlanEvent` / stage logs) during multi-step repo exploration, planning, patching, and verification while allowing immediate fail-closed cancellation via `KillSwitch`.
+- **`Agent Studio` Live Execution Console & Git Workflow Controls (`src/bin/omega_dashboard/studio.rs`):** Added a real-time **Live Execution Stream** console card, a red **`⏹ Cancel / KillSwitch`** button that cleanly aborts in-flight runs and rolls back, and graphical toggles for **Isolate on new branch (`omega/fix-*`)** and **Auto-commit verified modified files**.
+
+### Fail-Closed MCP Ecosystem — Phase 3: Zero-Dependency MCP Client, Policy Bridge & `mcp-discover` (`#565`)
+- **Zero-New-Dependency Fail-Closed MCP Client & Tool Bridge (`crates/omega-agent/src/mcp.rs`):** Implemented `McpClient`, `McpToolPolicy` (defaulting every discovered MCP tool to `ActionRiskTier::Destructive` unless explicitly allowlisted/downgraded by the operator), `StdioMcpTransport` (`Command::env_clear()` with explicit minimal allowlisted env vars), `HttpMcpTransport` (behind `#[cfg(feature = "http-llm")]`, supporting JSON and Streamable HTTP SSE responses with non-loopback HTTPS enforcement and redacted Bearer tokens), and `McpToolBridge` integrating MCP servers into `ToolRegistry` / `ToolInvoker` under full `AutonomyPolicy` + HITL governance — with zero new third-party dependencies.
+- **Converged `mcp-discover` CLI Subcommand (`crates/omega-agent/src/runner/mod.rs`, `crates/omega-agent/src/bin/omega-agent.rs`, `src/cli/`):** Added `omega-agent mcp-discover` and `omega-kernel agent mcp-discover` (`discover_mcp_tools_json`) supporting both stdio (`--stdio <CMD> [--arg ...]`) and Streamable HTTP (`--url <URL> [--bearer-env <ENV>]`) servers, outputting structured tool descriptors with default risk tiers and redacting secrets. Fixed a bare-URL rustdoc warning in `src/cli/args.rs`.
+
 ## [6.4.0] - 2026-12-27
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v6.4.0.md).
