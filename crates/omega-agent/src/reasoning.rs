@@ -292,6 +292,8 @@ pub struct ReasoningRouter {
     max_schema_repairs: u32,
     circuit_breaker_threshold: u32,
     circuit_breaker_cooldown: std::time::Duration,
+    max_total_tokens: Option<u64>,
+    max_total_cost_micros: Option<u64>,
     state: Mutex<RouterState>,
 }
 
@@ -310,6 +312,8 @@ impl ReasoningRouter {
             max_schema_repairs: 2,
             circuit_breaker_threshold: 3,
             circuit_breaker_cooldown: DEFAULT_CIRCUIT_BREAKER_COOLDOWN,
+            max_total_tokens: None,
+            max_total_cost_micros: None,
             state: Mutex::new(RouterState::default()),
         }
     }
@@ -329,6 +333,18 @@ impl ReasoningRouter {
     /// Overrides the cooldown window after which a tripped backend circuit allows a half-open probe.
     pub fn with_circuit_breaker_cooldown(mut self, cooldown: std::time::Duration) -> Self {
         self.circuit_breaker_cooldown = cooldown;
+        self
+    }
+
+    /// Enforces a fail-closed cumulative token ceiling across all completions on this router.
+    pub fn with_max_total_tokens(mut self, max_tokens: u64) -> Self {
+        self.max_total_tokens = Some(max_tokens.max(1));
+        self
+    }
+
+    /// Enforces a fail-closed cumulative micro-USD cost ceiling across all completions on this router.
+    pub fn with_max_total_cost_micros(mut self, max_cost_micros: u64) -> Self {
+        self.max_total_cost_micros = Some(max_cost_micros.max(1));
         self
     }
 
@@ -359,8 +375,32 @@ impl ReasoningRouter {
         }
     }
 
+    /// Checks whether the router has already reached a configured token or cost ceiling.
+    pub fn check_budget(&self) -> Result<()> {
+        let ledger = self.ledger();
+        if let Some(cap) = self.max_total_tokens {
+            if ledger.total_tokens >= cap {
+                return Err(OmegaError::ExecutionBlocked(format!(
+                    "LLM token budget exhausted ({} / {} tokens) — fail-closed halt",
+                    ledger.total_tokens, cap
+                )));
+            }
+        }
+        if let Some(cap) = self.max_total_cost_micros {
+            if ledger.total_cost_micros >= cap {
+                return Err(OmegaError::ExecutionBlocked(format!(
+                    "LLM cost budget exhausted (${:.4} / ${:.4}) — fail-closed halt",
+                    ledger.total_cost_micros as f64 / 1_000_000.0,
+                    cap as f64 / 1_000_000.0
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Dispatches a raw completion across `request.role`'s failover chain.
     pub fn complete(&self, request: &ReasoningRequest) -> Result<ReasoningResponse> {
+        self.check_budget()?;
         let backends = self.routes.get(&request.role).ok_or_else(|| {
             OmegaError::Config(format!(
                 "no reasoning backend registered for role '{}'",

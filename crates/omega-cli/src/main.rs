@@ -3,11 +3,12 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use omega_cli::{
-    consolidate_memory_file, deny_repo_fix_hitl, discover_mcp_tools_json, evaluate_autonomy,
-    inspect_repo_world_json, normalize_test_command, parse_autonomy_level, parse_risk_tier,
-    render_top_view, render_v6_contract_json, resolve_cli_llm_options, resume_repo_fix_hitl,
-    run_repo_fix_goal, run_repo_fix_plan_with_options, start_collab_server, validate_plan_file,
-    GoalFixOptions, McpDiscoverOptions, McpServerAttachment, RepoFixOptions,
+    build_pr_summary_markdown, collect_follow_up_context, consolidate_memory_file,
+    deny_repo_fix_hitl, discover_mcp_tools_json, evaluate_autonomy, inspect_repo_world_json,
+    normalize_test_command, parse_autonomy_level, parse_risk_tier, render_top_view,
+    render_v6_contract_json, resolve_cli_llm_options, resume_repo_fix_hitl, run_repo_fix_goal,
+    run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GoalFixOptions,
+    McpDiscoverOptions, McpServerAttachment, RepoFixOptions,
 };
 use omega_core::AutonomyLevel;
 use std::path::PathBuf;
@@ -284,6 +285,21 @@ struct FixRepoArgs {
     /// Opt into trusting MCP `readOnlyHint: true` annotations (still fails closed on `destructiveHint: true`).
     #[arg(long)]
     mcp_trust_read_only_hint: bool,
+    /// Optional repository-relative subdirectory scope (for monorepo scanning and search).
+    #[arg(long)]
+    repo_subdir: Option<String>,
+    /// Collect current branch diff/status as follow-up context for an iterative refinement pass (skips --branch creation).
+    #[arg(long)]
+    follow_up: bool,
+    /// Optional fail-closed cumulative LLM token budget ceiling for --goal mode.
+    #[arg(long)]
+    max_tokens: Option<u64>,
+    /// Optional fail-closed cumulative LLM cost ceiling in micro-USD (1000000 = $1.00) for --goal mode.
+    #[arg(long)]
+    max_cost_micros: Option<u64>,
+    /// Optional path to write a generated Markdown PR summary after --goal completes.
+    #[arg(long)]
+    pr_summary_out: Option<PathBuf>,
 }
 
 fn main() -> Result<()> {
@@ -346,6 +362,11 @@ fn main() -> Result<()> {
                 mcp_allow_read,
                 mcp_deny_tool,
                 mcp_trust_read_only_hint,
+                repo_subdir,
+                follow_up,
+                max_tokens,
+                max_cost_micros,
+                pr_summary_out,
             } = *args;
             let level = parse_autonomy_level(&level)?;
             let llm = resolve_cli_llm_options(
@@ -391,21 +412,39 @@ fn main() -> Result<()> {
                     if test_command.is_empty() {
                         bail!("--test-cmd is required when using --goal mode");
                     }
-                    run_repo_fix_goal(
+                    let follow_up_context = if follow_up {
+                        Some(
+                            collect_follow_up_context(&repo, None, None)
+                                .map_err(|e| anyhow::anyhow!("{e}"))?,
+                        )
+                    } else {
+                        None
+                    };
+                    let report = run_repo_fix_goal(
                         &repo,
                         &state,
                         &GoalFixOptions {
-                            objective,
-                            test_command,
+                            objective: objective.clone(),
+                            test_command: test_command.clone(),
                             target_files: files,
                             max_replans,
                             include_destructive_push: include_git_push,
-                            create_branch: branch,
+                            create_branch: if follow_up { None } else { branch },
                             commit_message,
                             mcp_servers,
+                            follow_up_context,
+                            repo_subdir,
+                            max_tokens,
+                            max_cost_micros,
                             base,
                         },
-                    )?
+                    )?;
+                    if let Some(out_path) = pr_summary_out {
+                        let md =
+                            build_pr_summary_markdown(&repo, &report, &objective, &test_command);
+                        std::fs::write(out_path, md)?;
+                    }
+                    report
                 }
                 (None, None) => bail!("either --plan <FILE> or --goal <TEXT> must be provided"),
                 (Some(_), Some(_)) => bail!("--plan and --goal are mutually exclusive"),
