@@ -160,9 +160,11 @@ pub trait McpTransport: Send + Sync {
 
 mod transport;
 
+pub use transport::parse_mcp_tools_list_result;
 #[cfg(feature = "ureq")]
 pub use transport::HttpMcpTransport;
-pub use transport::{parse_mcp_tools_list_result, StdioMcpTransport};
+#[cfg(any(unix, windows))]
+pub use transport::StdioMcpTransport;
 
 struct RegisteredServer {
     policy: McpServerPolicy,

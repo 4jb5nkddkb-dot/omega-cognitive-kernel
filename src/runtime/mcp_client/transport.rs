@@ -4,7 +4,9 @@ use super::McpTransport;
 use crate::error::{OmegaError, Result};
 use crate::runtime::provider::ToolSpec;
 use serde_json::{json, Value};
+#[cfg(any(unix, windows))]
 use std::io::Write;
+#[cfg(any(unix, windows))]
 use std::sync::{Arc, Mutex};
 #[cfg(feature = "ureq")]
 use std::time::Duration;
