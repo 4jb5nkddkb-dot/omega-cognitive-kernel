@@ -2,12 +2,12 @@ use crate::error::{PyResult, PythonBindingError};
 use omega_cognitive_kernel::agent::{
     audit_synthesized_source, build_pr_summary_markdown, build_repo_bugfix_plan,
     collect_follow_up_context, deny_repo_fix_hitl, discover_mcp_tools, init_git_repository,
-    render_top_view, ActionRiskTier, AutonomyContext, AutonomyLease, AutonomyPolicy,
-    CompositePerception, GitRepoHandler, HashedNgramEmbedder, HybridMemoryStore,
-    McpDiscoverOptions, NegativeConstraint, PlanExecutor, PlanFileStore, PlanGraph, PlanRunReport,
-    PlanStore, ReasoningBackend, ReasoningRequest, ReasoningResponse, ReasoningRole,
-    ReasoningRouter, RegisteredTool, RepoFixAction, RepoPerceptionAdapter, ToolRegistry,
-    WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
+    probe_available_sandboxes, render_top_view, ActionRiskTier, AutonomyContext, AutonomyLease,
+    AutonomyPolicy, CommandSandbox, CompositePerception, GitRepoHandler, HashedNgramEmbedder,
+    HybridMemoryStore, McpDiscoverOptions, NegativeConstraint, PlanExecutor, PlanFileStore,
+    PlanGraph, PlanRunReport, PlanStore, ReasoningBackend, ReasoningRequest, ReasoningResponse,
+    ReasoningRole, ReasoningRouter, RegisteredTool, RepoFixAction, RepoPerceptionAdapter,
+    SandboxConfig, SandboxMode, ToolRegistry, WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
 };
 use omega_cognitive_kernel::contracts::AutonomyLevel;
 use omega_cognitive_kernel::error::OmegaError;
@@ -402,8 +402,9 @@ impl AgentRuntimeV6 {
     /// Executes a serialized `PlanGraph` JSON against a real Git repository under
     /// the active `AutonomyPolicy`, with checkpoint rollback, `WorldState` drift
     /// detection, persisted `HybridMemoryStore`, fail-closed cumulative token/cost
-    /// budgets, and optional Python planner/verifier callbacks for bounded local replanning.
-    #[pyo3(signature = (repo_root, plan_json, state_path = None, autonomy_level = None, planner_fn = None, verifier_fn = None, skip_verifier = false, max_tokens = None, max_cost_micros = None))]
+    /// budgets, pluggable OS/container command sandboxing, and optional Python
+    /// planner/verifier callbacks for bounded local replanning.
+    #[pyo3(signature = (repo_root, plan_json, state_path = None, autonomy_level = None, planner_fn = None, verifier_fn = None, skip_verifier = false, max_tokens = None, max_cost_micros = None, sandbox_mode = "host", sandbox_image = None, sandbox_allow_network = false))]
     #[allow(clippy::too_many_arguments)]
     pub fn run_repo_fix_plan(
         &self,
@@ -417,9 +418,19 @@ impl AgentRuntimeV6 {
         skip_verifier: bool,
         max_tokens: Option<u64>,
         max_cost_micros: Option<u64>,
+        sandbox_mode: &str,
+        sandbox_image: Option<&str>,
+        sandbox_allow_network: bool,
     ) -> PyResult<Py<PyAny>> {
         let graph: PlanGraph = serde_json::from_str(plan_json)?;
         let override_level = autonomy_level.map(parse_autonomy_level).transpose()?;
+        let mode = SandboxMode::parse(sandbox_mode)?;
+        let mut sandbox_cfg =
+            SandboxConfig::with_mode(mode).with_allow_network(sandbox_allow_network);
+        if let Some(img) = sandbox_image.map(str::trim).filter(|s| !s.is_empty()) {
+            sandbox_cfg = sandbox_cfg.with_docker_image(img);
+        }
+        sandbox_cfg.validate()?;
 
         let (resolved_state, memory_path, policy, signing_secret, memory_snapshot) = {
             let inner = self.lock_inner()?;
@@ -451,9 +462,10 @@ impl AgentRuntimeV6 {
         let mem_arc_for_run = Arc::clone(&mem_arc);
 
         let report: PlanRunReport = py.detach(move || -> PyResult<PlanRunReport> {
+            let sandbox = CommandSandbox::resolve(sandbox_cfg)?;
             let watched = collect_watched_files(&graph);
             let store = Arc::new(PlanFileStore::new(&resolved_state));
-            let handler = Arc::new(GitRepoHandler::new(&repo_root)?);
+            let handler = Arc::new(GitRepoHandler::new(&repo_root)?.with_sandbox(sandbox));
             let perception = Arc::new(
                 CompositePerception::new()
                     .add_adapter(Arc::new(RepoPerceptionAdapter::new(&repo_root, watched)?)),
@@ -490,7 +502,7 @@ impl AgentRuntimeV6 {
 
     /// Approves a paused `WaitingApproval` HITL node in the persisted `PlanGraph`
     /// state file, executes it, and resumes the remaining DAG.
-    #[pyo3(signature = (repo_root, approve_node_id, state_path = None, planner_fn = None, verifier_fn = None, skip_verifier = false, max_tokens = None, max_cost_micros = None))]
+    #[pyo3(signature = (repo_root, approve_node_id, state_path = None, planner_fn = None, verifier_fn = None, skip_verifier = false, max_tokens = None, max_cost_micros = None, sandbox_mode = "host", sandbox_image = None, sandbox_allow_network = false))]
     #[allow(clippy::too_many_arguments)]
     pub fn resume_hitl(
         &self,
@@ -503,8 +515,19 @@ impl AgentRuntimeV6 {
         skip_verifier: bool,
         max_tokens: Option<u64>,
         max_cost_micros: Option<u64>,
+        sandbox_mode: &str,
+        sandbox_image: Option<&str>,
+        sandbox_allow_network: bool,
     ) -> PyResult<Py<PyAny>> {
         let node_id = approve_node_id.to_string();
+        let mode = SandboxMode::parse(sandbox_mode)?;
+        let mut sandbox_cfg =
+            SandboxConfig::with_mode(mode).with_allow_network(sandbox_allow_network);
+        if let Some(img) = sandbox_image.map(str::trim).filter(|s| !s.is_empty()) {
+            sandbox_cfg = sandbox_cfg.with_docker_image(img);
+        }
+        sandbox_cfg.validate()?;
+
         let (resolved_state, memory_path, policy, signing_secret, memory_snapshot) = {
             let inner = self.lock_inner()?;
             let mut pol = inner.policy.clone();
@@ -530,6 +553,7 @@ impl AgentRuntimeV6 {
         let mem_arc_for_run = Arc::clone(&mem_arc);
 
         let report: PlanRunReport = py.detach(move || -> PyResult<PlanRunReport> {
+            let sandbox = CommandSandbox::resolve(sandbox_cfg)?;
             let store = Arc::new(PlanFileStore::new(&resolved_state));
             let Some(graph) = store.load()? else {
                 return Err(PythonBindingError::InvalidArgument(format!(
@@ -538,7 +562,7 @@ impl AgentRuntimeV6 {
                 )));
             };
             let watched = collect_watched_files(&graph);
-            let handler = Arc::new(GitRepoHandler::new(&repo_root)?);
+            let handler = Arc::new(GitRepoHandler::new(&repo_root)?.with_sandbox(sandbox));
             let perception = Arc::new(
                 CompositePerception::new()
                     .add_adapter(Arc::new(RepoPerceptionAdapter::new(&repo_root, watched)?)),
@@ -799,6 +823,14 @@ impl AgentRuntimeV6 {
         };
         let report =
             py.detach(move || discover_mcp_tools(&opts).map_err(PythonBindingError::from))?;
+        let value = serde_json::to_value(&report)?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Probes available OS/container hard-sandbox backends (`bwrap`, `seatbelt`, `docker`)
+    /// on the current host and returns a capability report dict.
+    pub fn probe_available_sandboxes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let report = py.detach(probe_available_sandboxes);
         let value = serde_json::to_value(&report)?;
         json_value_to_py(py, &value)
     }

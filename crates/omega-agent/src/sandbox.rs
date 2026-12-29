@@ -863,14 +863,47 @@ fn validate_seatbelt_path(path: &Path) -> Result<&str> {
 }
 
 fn read_capped_stream<R: Read>(pipe: Option<R>) -> String {
-    let Some(reader) = pipe else {
+    let Some(mut reader) = pipe else {
         return String::new();
     };
     let mut buf = Vec::new();
-    let _ = reader
-        .take(MAX_SANDBOX_STREAM_BYTES as u64)
-        .read_to_end(&mut buf);
-    String::from_utf8_lossy(&buf).into_owned()
+    let mut ring_pos = 0usize;
+    let mut wrapped = false;
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let mut src = &chunk[..n];
+                while !src.is_empty() {
+                    if !wrapped && buf.len() < MAX_SANDBOX_STREAM_BYTES {
+                        let space = MAX_SANDBOX_STREAM_BYTES - buf.len();
+                        let take = src.len().min(space);
+                        buf.extend_from_slice(&src[..take]);
+                        src = &src[take..];
+                        if buf.len() == MAX_SANDBOX_STREAM_BYTES {
+                            wrapped = true;
+                            ring_pos = 0;
+                        }
+                    } else {
+                        let space = MAX_SANDBOX_STREAM_BYTES - ring_pos;
+                        let take = src.len().min(space);
+                        buf[ring_pos..ring_pos + take].copy_from_slice(&src[..take]);
+                        ring_pos = (ring_pos + take) % MAX_SANDBOX_STREAM_BYTES;
+                        src = &src[take..];
+                    }
+                }
+            }
+        }
+    }
+    if !wrapped {
+        String::from_utf8_lossy(&buf).into_owned()
+    } else {
+        let mut ordered = Vec::with_capacity(MAX_SANDBOX_STREAM_BYTES);
+        ordered.extend_from_slice(&buf[ring_pos..]);
+        ordered.extend_from_slice(&buf[..ring_pos]);
+        String::from_utf8_lossy(&ordered).into_owned()
+    }
 }
 
 fn truncate_tail(s: &str, max_bytes: usize) -> String {

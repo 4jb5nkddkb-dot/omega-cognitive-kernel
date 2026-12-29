@@ -788,6 +788,9 @@ class AgentRuntimeV6:
         skip_verifier: bool = False,
         max_tokens: int | None = None,
         max_cost_micros: int | None = None,
+        sandbox_mode: str = "host",
+        sandbox_image: str | None = None,
+        sandbox_allow_network: bool = False,
     ) -> dict[str, Any]: ...
     def resume_hitl(
         self,
@@ -799,6 +802,9 @@ class AgentRuntimeV6:
         skip_verifier: bool = False,
         max_tokens: int | None = None,
         max_cost_micros: int | None = None,
+        sandbox_mode: str = "host",
+        sandbox_image: str | None = None,
+        sandbox_allow_network: bool = False,
     ) -> dict[str, Any]: ...
     def deny_hitl(
         self,
@@ -859,6 +865,7 @@ class AgentRuntimeV6:
         trust_read_only_hint: bool = False,
         autonomy_level: str | None = None,
     ) -> dict[str, Any]: ...
+    def probe_available_sandboxes(self) -> dict[str, Any]: ...
 
 def v5_contract_manifest() -> dict[str, Any]: ...
 def v6_contract_manifest() -> dict[str, Any]: ...

@@ -487,3 +487,60 @@ def test_agent_runtime_v6_discover_mcp_stdio_tools_fail_closed(tmp_path: Path) -
     assert by_name["spoofed_tool"]["risk_tier"] == "destructive"
     assert by_name["spoofed_tool"]["autonomy_decision"].startswith("require_hitl")
 
+
+def test_agent_runtime_v6_sandbox_probe_and_fail_closed_validation(tmp_path: Path) -> None:
+    runtime = ok.AgentRuntimeV6(state_dir=tmp_path / "state")
+
+    probe = runtime.probe_available_sandboxes()
+    assert isinstance(probe["bwrap_available"], bool)
+    assert isinstance(probe["seatbelt_available"], bool)
+    assert isinstance(probe["docker_available"], bool)
+    assert probe["recommended"] in ("host", "bwrap", "seatbelt", "docker")
+    assert isinstance(probe["hard_sandbox_ready"], bool)
+
+    repo = tmp_path / "repo"
+    _init_buggy_py_repo(repo)
+    plan_json = runtime.build_repo_bugfix_plan(
+        goal_id="py-v67-sb",
+        objective="Fix add_one",
+        target_file="calc.py",
+        initial_search="return x + 2",
+        initial_replace="return x + 1",
+        test_command=["python3", "-B", "-m", "unittest", "test_calc.py"],
+        max_replans=0,
+    )
+
+    # Unknown sandbox mode fails closed.
+    with pytest.raises(Exception):
+        runtime.run_repo_fix_plan(repo, plan_json, sandbox_mode="privileged-root")
+
+    # Malicious Docker image flag injection fails closed before execution.
+    with pytest.raises(Exception):
+        runtime.run_repo_fix_plan(
+            repo,
+            plan_json,
+            sandbox_mode="docker",
+            sandbox_image="--privileged",
+        )
+
+    # L4SandboxUnattended on Host sandbox MUST fail closed without mutating calc.py.
+    l4_rt = ok.AgentRuntimeV6(state_dir=tmp_path / "state_l4")
+    l4_rt.attach_lease(
+        lease_id="lease-l4-host",
+        max_level="l4_sandbox_unattended",
+        allowed_scopes=["repo/"],
+        ttl_secs=600,
+        max_steps=16,
+        max_cost_micros=500_000,
+        signing_secret=b"pytest-l4-secret-0123456789abcdef",
+    )
+    halted = l4_rt.run_repo_fix_plan(
+        repo,
+        plan_json,
+        autonomy_level="l4_sandbox_unattended",
+        sandbox_mode="host",
+    )
+    assert halted["outcome"]["outcome"] == "halted"
+    assert "return x + 2" in (repo / "calc.py").read_text(encoding="utf-8")
+
+
