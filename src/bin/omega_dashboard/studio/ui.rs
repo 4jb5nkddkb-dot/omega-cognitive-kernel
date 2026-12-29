@@ -394,6 +394,7 @@ impl StudioPanelState {
                                             AutonomyLevel::L1Suggest,
                                             AutonomyLevel::L2BoundedReversible,
                                             AutonomyLevel::L3ScopedAutonomous,
+                                            AutonomyLevel::L4SandboxUnattended,
                                         ] {
                                             ui.selectable_value(
                                                 &mut self.autonomy_level,
@@ -402,6 +403,57 @@ impl StudioPanelState {
                                             );
                                         }
                                     });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("Execution sandbox:");
+                                let prev_sb = self.sandbox_mode;
+                                egui::ComboBox::from_id_salt("studio_sandbox_combo")
+                                    .selected_text(self.sandbox_mode.as_str())
+                                    .show_ui(ui, |ui| {
+                                        for mode in [
+                                            omega_cognitive_kernel::agent::SandboxMode::Host,
+                                            omega_cognitive_kernel::agent::SandboxMode::Auto,
+                                            omega_cognitive_kernel::agent::SandboxMode::Bubblewrap,
+                                            omega_cognitive_kernel::agent::SandboxMode::Seatbelt,
+                                            omega_cognitive_kernel::agent::SandboxMode::Docker,
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut self.sandbox_mode,
+                                                mode,
+                                                mode.as_str(),
+                                            );
+                                        }
+                                    });
+                                if self.sandbox_mode != prev_sb {
+                                    prefs_dirty = true;
+                                }
+                                if matches!(
+                                    self.sandbox_mode,
+                                    omega_cognitive_kernel::agent::SandboxMode::Docker
+                                        | omega_cognitive_kernel::agent::SandboxMode::Auto
+                                ) {
+                                    ui.label("Image:");
+                                    if ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut self.sandbox_image)
+                                                .desired_width(160.0)
+                                                .hint_text("python:3.12-slim"),
+                                        )
+                                        .changed()
+                                    {
+                                        prefs_dirty = true;
+                                    }
+                                }
+                                let (badge_txt, badge_color) = match self.sandbox_mode {
+                                    omega_cognitive_kernel::agent::SandboxMode::Host => {
+                                        ("Host process (L4 blocked)", TEXT_MUTED)
+                                    }
+                                    omega_cognitive_kernel::agent::SandboxMode::Auto => {
+                                        ("Auto-probe OS/Docker sandbox", ACCENT_CYAN)
+                                    }
+                                    _ => ("Hard sandbox (no-net, L4 ready)", ACCENT_GREEN),
+                                };
+                                ui.label(RichText::new(badge_txt).small().color(badge_color));
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Monorepo subdir (optional):");

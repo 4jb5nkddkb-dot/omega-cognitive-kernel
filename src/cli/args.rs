@@ -927,6 +927,8 @@ pub(crate) enum AgentAction {
         #[arg(long, default_value = "l2_bounded_reversible")]
         level: String,
     },
+    /// Probe available OS/container hard-sandbox backends (`bwrap`, `seatbelt`, `docker`) on this host.
+    SandboxProbe,
 }
 
 #[derive(Debug, clap::Args)]
@@ -1036,6 +1038,12 @@ pub(crate) struct FixRepoArgs {
     /// Optional path to write a generated Markdown PR summary after --goal completes.
     #[arg(long)]
     pub(crate) pr_summary_out: Option<PathBuf>,
+    /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`). Defaults to `host`.
+    #[arg(long, default_value = "host")]
+    pub(crate) sandbox: String,
+    /// Container image used when `--sandbox docker` (or `--sandbox auto` selecting Docker) is active.
+    #[arg(long, default_value = "python:3.12-slim")]
+    pub(crate) sandbox_image: String,
 }
 
 #[derive(Debug, clap::Args)]

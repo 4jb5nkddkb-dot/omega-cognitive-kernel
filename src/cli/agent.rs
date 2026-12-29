@@ -5,11 +5,12 @@ use anyhow::{bail, Result};
 use omega_agent::runner::{
     build_pr_summary_markdown, collect_follow_up_context, consolidate_memory_file,
     deny_repo_fix_hitl, discover_mcp_tools_json, evaluate_autonomy, inspect_repo_world_json,
-    parse_autonomy_level, parse_risk_tier, render_top_view, render_v6_contract_json,
-    resolve_cli_llm_options, resume_repo_fix_hitl, run_repo_fix_goal,
+    parse_autonomy_level, parse_risk_tier, probe_sandboxes_json, render_top_view,
+    render_v6_contract_json, resolve_cli_llm_options, resume_repo_fix_hitl, run_repo_fix_goal,
     run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GoalFixOptions,
     McpDiscoverOptions, McpServerAttachment, RepoFixOptions,
 };
+use omega_agent::sandbox::{SandboxConfig, SandboxMode};
 use std::time::Duration;
 
 use crate::cli::args::AgentAction;
@@ -93,8 +94,13 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 max_tokens,
                 max_cost_micros,
                 pr_summary_out,
+                sandbox,
+                sandbox_image,
             } = args.as_ref();
             let level = parse_autonomy_level(level).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let sandbox_mode = SandboxMode::parse(sandbox).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let sandbox_cfg =
+                SandboxConfig::with_mode(sandbox_mode).with_docker_image(sandbox_image.clone());
             let llm = resolve_cli_llm_options(
                 llm_provider,
                 llm_base_url.as_deref(),
@@ -112,6 +118,7 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 memory_path: memory.clone(),
                 llm,
                 skip_verifier: *skip_verifier,
+                sandbox: sandbox_cfg,
             };
             let mut mcp_servers = Vec::new();
             if mcp_stdio_cmd.is_some() || mcp_http_url.is_some() {
@@ -217,6 +224,7 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                         memory_path: memory.clone(),
                         llm,
                         skip_verifier: *skip_verifier,
+                        sandbox: SandboxConfig::host(),
                     };
                     resume_repo_fix_hitl(repo, state, node_id, &options)
                         .map_err(|e| anyhow::anyhow!("{e}"))?
@@ -313,6 +321,12 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
             })
             .map_err(|e| anyhow::anyhow!("{e}"))?;
             println!("{json_out}");
+        }
+        AgentAction::SandboxProbe => {
+            println!(
+                "{}",
+                probe_sandboxes_json().map_err(|e| anyhow::anyhow!("{e}"))?
+            );
         }
     }
     Ok(())

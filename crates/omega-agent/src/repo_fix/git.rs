@@ -104,7 +104,11 @@ pub(super) fn spawn_bounded_command(
     Ok((status.success(), combined))
 }
 
-pub(super) fn run_allowed_command(repo_root: &Path, argv: &[String]) -> Result<(bool, String)> {
+pub(super) fn run_allowed_command_with_sandbox(
+    repo_root: &Path,
+    argv: &[String],
+    sandbox: &crate::sandbox::CommandSandbox,
+) -> Result<(bool, String)> {
     let Some((program, args)) = argv.split_first() else {
         return Err(OmegaError::ExecutionBlocked(
             "command argv must not be empty".into(),
@@ -120,7 +124,7 @@ pub(super) fn run_allowed_command(repo_root: &Path, argv: &[String]) -> Result<(
     }
 
     validate_test_command_args(program, args)?;
-    spawn_bounded_command(repo_root, program, args)
+    sandbox.run_bounded(repo_root, program, args)
 }
 
 fn read_capped_stream<R: Read>(pipe: Option<R>) -> String {

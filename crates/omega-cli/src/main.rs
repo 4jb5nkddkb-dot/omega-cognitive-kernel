@@ -5,10 +5,11 @@ use clap::{Parser, Subcommand};
 use omega_cli::{
     build_pr_summary_markdown, collect_follow_up_context, consolidate_memory_file,
     deny_repo_fix_hitl, discover_mcp_tools_json, evaluate_autonomy, inspect_repo_world_json,
-    normalize_test_command, parse_autonomy_level, parse_risk_tier, render_top_view,
-    render_v6_contract_json, resolve_cli_llm_options, resume_repo_fix_hitl, run_repo_fix_goal,
-    run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GoalFixOptions,
-    McpDiscoverOptions, McpServerAttachment, RepoFixOptions,
+    normalize_test_command, parse_autonomy_level, parse_risk_tier, probe_sandboxes_json,
+    render_top_view, render_v6_contract_json, resolve_cli_llm_options, resume_repo_fix_hitl,
+    run_repo_fix_goal, run_repo_fix_plan_with_options, start_collab_server, validate_plan_file,
+    GoalFixOptions, McpDiscoverOptions, McpServerAttachment, RepoFixOptions, SandboxConfig,
+    SandboxMode, DEFAULT_SANDBOX_DOCKER_IMAGE,
 };
 use omega_core::AutonomyLevel;
 use std::path::PathBuf;
@@ -191,6 +192,8 @@ enum Command {
         #[arg(long, default_value = "l2_bounded_reversible")]
         level: String,
     },
+    /// Probe available OS/container hard-sandbox backends (`bwrap`, `seatbelt`, `docker`) on this host.
+    SandboxProbe,
 }
 
 #[derive(Debug, clap::Args)]
@@ -300,6 +303,12 @@ struct FixRepoArgs {
     /// Optional path to write a generated Markdown PR summary after --goal completes.
     #[arg(long)]
     pr_summary_out: Option<PathBuf>,
+    /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`). Defaults to `host`.
+    #[arg(long, default_value = "host")]
+    sandbox: String,
+    /// Container image used when `--sandbox docker` (or `--sandbox auto` selecting Docker) is active.
+    #[arg(long, default_value = DEFAULT_SANDBOX_DOCKER_IMAGE)]
+    sandbox_image: String,
 }
 
 fn main() -> Result<()> {
@@ -367,8 +376,13 @@ fn main() -> Result<()> {
                 max_tokens,
                 max_cost_micros,
                 pr_summary_out,
+                sandbox,
+                sandbox_image,
             } = *args;
             let level = parse_autonomy_level(&level)?;
+            let sandbox_mode = SandboxMode::parse(&sandbox).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let sandbox_cfg =
+                SandboxConfig::with_mode(sandbox_mode).with_docker_image(sandbox_image);
             let llm = resolve_cli_llm_options(
                 &llm_provider,
                 llm_base_url.as_deref(),
@@ -386,6 +400,7 @@ fn main() -> Result<()> {
                 memory_path: memory,
                 llm,
                 skip_verifier,
+                sandbox: sandbox_cfg,
             };
             let mut mcp_servers = Vec::new();
             if mcp_stdio_cmd.is_some() || mcp_http_url.is_some() {
@@ -490,6 +505,7 @@ fn main() -> Result<()> {
                         memory_path: memory,
                         llm,
                         skip_verifier,
+                        sandbox: SandboxConfig::host(),
                     };
                     resume_repo_fix_hitl(&repo, &state, &node_id, &options)?
                 }
@@ -573,6 +589,9 @@ fn main() -> Result<()> {
                 level,
             })?;
             println!("{json_out}");
+        }
+        Command::SandboxProbe => {
+            println!("{}", probe_sandboxes_json()?);
         }
     }
     Ok(())

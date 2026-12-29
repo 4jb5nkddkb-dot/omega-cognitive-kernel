@@ -9,7 +9,8 @@ use crate::keyring_store::{self, SecretVault};
 use omega_cognitive_kernel::agent::{
     build_pr_summary_markdown, collect_follow_up_context, init_git_repository,
     resolve_cli_llm_options, run_repo_fix_goal_with_hooks, AutonomyLevel, GoalFixOptions,
-    PlanExecutionTraceEntry, PlanRunReport, RepoFixOptions, RepoFixRunHooks,
+    PlanExecutionTraceEntry, PlanRunReport, RepoFixOptions, RepoFixRunHooks, SandboxConfig,
+    SandboxMode, DEFAULT_SANDBOX_DOCKER_IMAGE,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -187,6 +188,8 @@ pub(crate) struct StudioPanelState {
     pub state_path: String,
     pub memory_path: String,
     pub autonomy_level: AutonomyLevel,
+    pub sandbox_mode: SandboxMode,
+    pub sandbox_image: String,
     pub mcp_panel: crate::mcp_panel::McpPanelState,
     pub follow_up_input: String,
     pub pr_summary_markdown: Option<String>,
@@ -241,6 +244,8 @@ impl Default for StudioPanelState {
             state_path: default_dir.join("plan_state.json").display().to_string(),
             memory_path: default_dir.join("memory.json").display().to_string(),
             autonomy_level: AutonomyLevel::L2BoundedReversible,
+            sandbox_mode: SandboxMode::Host,
+            sandbox_image: DEFAULT_SANDBOX_DOCKER_IMAGE.to_string(),
             mcp_panel: crate::mcp_panel::McpPanelState::default(),
             follow_up_input: String::new(),
             pr_summary_markdown: None,
@@ -408,6 +413,12 @@ impl StudioPanelState {
         if !prefs.last_memory_path.trim().is_empty() {
             self.memory_path = prefs.last_memory_path.clone();
         }
+        if let Ok(mode) = SandboxMode::parse(&prefs.sandbox_mode) {
+            self.sandbox_mode = mode;
+        }
+        if !prefs.sandbox_image.trim().is_empty() {
+            self.sandbox_image = prefs.sandbox_image.trim().to_string();
+        }
         self.mcp_panel.apply_prefs(&prefs.mcp_servers);
         self.sync_keyring_for_current_provider();
     }
@@ -424,6 +435,8 @@ impl StudioPanelState {
         out.autonomy_level = self.autonomy_level.as_str().to_string();
         out.last_state_path = self.state_path.trim().to_string();
         out.last_memory_path = self.memory_path.trim().to_string();
+        out.sandbox_mode = self.sandbox_mode.as_str().to_string();
+        out.sandbox_image = self.sandbox_image.trim().to_string();
         out.mcp_servers = self.mcp_panel.export_prefs();
         if !self.repo_path.trim().is_empty() {
             out.push_recent_repo(&self.repo_path);
@@ -593,6 +606,17 @@ impl StudioPanelState {
         let max_cost_micros =
             (self.max_cost_cents > 0).then_some(u64::from(self.max_cost_cents) * 10_000);
 
+        let sandbox_cfg = SandboxConfig::with_mode(self.sandbox_mode).with_docker_image(
+            if self.sandbox_image.trim().is_empty() {
+                DEFAULT_SANDBOX_DOCKER_IMAGE.to_string()
+            } else {
+                self.sandbox_image.trim().to_string()
+            },
+        );
+        sandbox_cfg
+            .validate()
+            .map_err(|e| format!("Invalid sandbox configuration: {e}"))?;
+
         Ok((
             repo_root,
             state_path,
@@ -614,6 +638,7 @@ impl StudioPanelState {
                     memory_path,
                     llm,
                     skip_verifier: self.skip_verifier,
+                    sandbox: sandbox_cfg,
                 },
             },
         ))

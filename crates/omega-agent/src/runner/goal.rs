@@ -173,7 +173,17 @@ pub fn run_repo_fix_goal_with_hooks(
         }
     };
 
-    let handler = GitRepoHandler::new(repo_root)?;
+    let sandbox = crate::sandbox::CommandSandbox::resolve(goal_opts.base.sandbox.clone())?;
+    hooks.emit(
+        "sandbox",
+        "configured",
+        format!(
+            "backend={} hard_sandbox={}",
+            sandbox.backend(),
+            sandbox.is_hard_sandbox()
+        ),
+    );
+    let handler = GitRepoHandler::new(repo_root)?.with_sandbox(sandbox);
     hooks.emit(
         "goal",
         "reproducing",
