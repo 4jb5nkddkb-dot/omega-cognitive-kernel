@@ -1,0 +1,287 @@
+use clap::Subcommand;
+use std::path::PathBuf;
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum AgentAction {
+    /// Print the frozen v6.0 contract manifest (including default L2BoundedReversible posture).
+    Contract,
+    /// Evaluate an action risk tier against the v6.0 AutonomyPolicy.
+    AutonomyCheck {
+        /// Autonomy level (defaults to l2_bounded_reversible).
+        #[arg(long, default_value = "l2_bounded_reversible")]
+        level: String,
+        /// Action risk tier (read | click_safe | reversible_write | destructive).
+        #[arg(long)]
+        tier: String,
+        /// Target path, branch, or scope string.
+        #[arg(long, default_value = "repo")]
+        scope: String,
+        /// Set when a rollback checkpoint was recorded before a reversible write.
+        #[arg(long)]
+        checkpoint: bool,
+        /// Set when executing inside a hard-isolated zero-credential sandbox container.
+        #[arg(long)]
+        sandbox: bool,
+        /// Simulate an active emergency kill switch.
+        #[arg(long)]
+        kill_switch: bool,
+    },
+    /// Validate a PlanGraph JSON file for dependency integrity and acyclicity.
+    PlanValidate {
+        /// Path to a serialized PlanGraph JSON file.
+        #[arg(long)]
+        file: PathBuf,
+    },
+    /// Execute a PlanGraph JSON (`--plan`) OR a natural-language goal (`--goal` + `--test-cmd`)
+    /// against a real Git repository under AutonomyPolicy (default L2).
+    FixRepo(Box<FixRepoArgs>),
+    /// Approve or deny a paused `WaitingApproval` HITL node in a persisted PlanGraph state file.
+    Resume {
+        /// Path to the target Git repository root (required for --approve-node).
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Durable plan state path created by `fix-repo`.
+        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+        state: PathBuf,
+        /// Approve this `WaitingApproval` node ID and resume execution.
+        #[arg(long, conflicts_with = "deny_node")]
+        approve_node: Option<String>,
+        /// Explicitly deny this `WaitingApproval` node ID without executing it.
+        #[arg(long, conflicts_with = "approve_node")]
+        deny_node: Option<String>,
+        /// Optional human rationale recorded when denying a node.
+        #[arg(long, default_value = "denied by operator")]
+        reason: String,
+        /// Autonomy level for resumed execution (defaults to l2_bounded_reversible).
+        #[arg(long, default_value = "l2_bounded_reversible")]
+        level: String,
+        /// Optional HybridMemoryStore JSON path.
+        #[arg(long)]
+        memory: Option<PathBuf>,
+        /// LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`). Defaults to `auto`.
+        #[arg(long, default_value = "auto")]
+        llm_provider: String,
+        /// Optional LLM base URL for resumed replanning.
+        #[arg(long)]
+        llm_base_url: Option<String>,
+        /// Model identifier used for resumed replanning.
+        #[arg(long)]
+        llm_model: Option<String>,
+        /// Optional separate verifier model identifier.
+        #[arg(long)]
+        verifier_model: Option<String>,
+        /// Environment variable holding an optional API key (defaults by provider).
+        #[arg(long)]
+        llm_api_key_env: Option<String>,
+        /// Per-request HTTP timeout in seconds.
+        #[arg(long, default_value_t = 60)]
+        llm_timeout_secs: u64,
+        /// Estimated cost in micro-USD per 1,000 prompt tokens.
+        #[arg(long, default_value_t = 0)]
+        llm_input_cost_micros_per_1k: u64,
+        /// Estimated cost in micro-USD per 1,000 completion tokens.
+        #[arg(long, default_value_t = 0)]
+        llm_output_cost_micros_per_1k: u64,
+        /// Explicitly allow plaintext http:// to non-loopback hosts.
+        #[arg(long)]
+        allow_insecure_http: bool,
+        /// Disable independent Verifier cross-check on replan patches.
+        #[arg(long)]
+        skip_verifier: bool,
+    },
+    /// Inspect live WorldState and SHA-256 fingerprint for a Git repository.
+    WorldInspect {
+        /// Path to the target Git repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Optional repository-relative files to hash and track for drift.
+        #[arg(long = "watch")]
+        watch: Vec<String>,
+    },
+    /// Run offline consolidation on a HybridMemoryStore JSON file.
+    MemoryConsolidate {
+        /// Path to the persisted HybridMemoryStore JSON file.
+        #[arg(long, default_value = ".omega-runtime/hybrid_memory.json")]
+        file: PathBuf,
+    },
+    /// Render an ASCII DAG overview of a persisted PlanGraph and optional repo WorldState fingerprint.
+    Top {
+        /// Path to the persisted PlanGraph state JSON file.
+        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+        state: PathBuf,
+        /// Optional Git repository root to compute a live WorldState SHA-256 fingerprint.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Serve the authenticated HTTP + SSE human-agent collaboration protocol (`/api/v6/*`).
+    CollabServe {
+        /// Socket address to bind (defaults to loopback `127.0.0.1:8787`).
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        bind: String,
+        /// Environment variable name supplying the mandatory Bearer token.
+        #[arg(long, default_value = "OMEGA_COLLAB_TOKEN")]
+        token_env: String,
+        /// Durable PlanGraph state JSON path.
+        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+        state: PathBuf,
+        /// Initial autonomy level (defaults to l2_bounded_reversible).
+        #[arg(long, default_value = "l2_bounded_reversible")]
+        level: String,
+        /// Optional graceful shutdown duration in seconds (for supervised/smoke runs).
+        #[arg(long)]
+        max_uptime_secs: Option<u64>,
+    },
+    /// Discover and fail-closed classify tools exposed by an external MCP server (`stdio` or HTTP JSON-RPC).
+    McpDiscover {
+        /// Logical MCP server namespace (`mcp::<server>::<tool>`).
+        #[arg(long, default_value = "mcp-server")]
+        server: String,
+        /// Local `stdio` MCP server executable (mutually exclusive with --http-url).
+        #[arg(long, conflicts_with = "http_url")]
+        stdio_cmd: Option<String>,
+        /// Repeated arguments forwarded to `--stdio-cmd`.
+        #[arg(long = "stdio-arg")]
+        stdio_args: Vec<String>,
+        /// Streamable HTTP / JSON-RPC MCP endpoint URL (mutually exclusive with --stdio-cmd).
+        #[arg(long, conflicts_with = "stdio_cmd")]
+        http_url: Option<String>,
+        /// Optional environment variable name supplying a Bearer token for HTTP MCP requests.
+        #[arg(long)]
+        bearer_token_env: Option<String>,
+        /// Explicitly allow plaintext http:// to non-loopback MCP hosts.
+        #[arg(long)]
+        allow_insecure_http: bool,
+        /// Per-RPC timeout in seconds.
+        #[arg(long, default_value_t = 15)]
+        timeout_secs: u64,
+        /// Explicit tool names promoted to `read` risk tier (defaults to `destructive` fail-closed).
+        #[arg(long = "allow-read-tool")]
+        allow_read_tools: Vec<String>,
+        /// Explicit tool names excluded and blocked fail-closed.
+        #[arg(long = "deny-tool")]
+        deny_tools: Vec<String>,
+        /// Opt into trusting server `readOnlyHint: true` annotations (still fails closed on `destructiveHint: true`).
+        #[arg(long)]
+        trust_read_only_hint: bool,
+        /// Autonomy level for previewing per-tool governance decisions.
+        #[arg(long, default_value = "l2_bounded_reversible")]
+        level: String,
+    },
+    /// Probe available OS/container hard-sandbox backends (`bwrap`, `seatbelt`, `docker`) on this host.
+    SandboxProbe,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct FixRepoArgs {
+    /// Path to the target Git repository root.
+    #[arg(long)]
+    pub(crate) repo: PathBuf,
+    /// Path to a serialized PlanGraph JSON file (mutually exclusive with --goal).
+    #[arg(long, conflicts_with = "goal")]
+    pub(crate) plan: Option<PathBuf>,
+    /// Natural-language bug-fixing objective (synthesizes an initial PlanGraph via --llm-*).
+    #[arg(long, conflicts_with = "plan")]
+    pub(crate) goal: Option<String>,
+    /// Verification test command argv for --goal mode (single quoted string or repeated flags).
+    #[arg(long = "test-cmd", num_args = 1..)]
+    pub(crate) test_cmd: Vec<String>,
+    /// Optional repository-relative target files for --goal mode (auto-scanned when omitted).
+    #[arg(long = "file")]
+    pub(crate) files: Vec<String>,
+    /// Maximum bounded local replans allowed in --goal mode.
+    #[arg(long, default_value_t = 2)]
+    pub(crate) max_replans: u32,
+    /// Create and switch to an isolated Git branch before edits (`auto` generates `omega/fix-<goal_id>`).
+    #[arg(long)]
+    pub(crate) branch: Option<String>,
+    /// Commit verified modified/created files locally after tests pass with this message.
+    #[arg(long)]
+    pub(crate) commit_message: Option<String>,
+    /// Append a Destructive `git_push` node in --goal mode so execution pauses for HITL before pushing.
+    #[arg(long)]
+    pub(crate) include_git_push: bool,
+    /// Durable plan state path for crash/HITL resume.
+    #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+    pub(crate) state: PathBuf,
+    /// Autonomy level (defaults to l2_bounded_reversible).
+    #[arg(long, default_value = "l2_bounded_reversible")]
+    pub(crate) level: String,
+    /// Optional HybridMemoryStore JSON path (loaded before execution, saved after).
+    #[arg(long)]
+    pub(crate) memory: Option<PathBuf>,
+    /// LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`). Defaults to `auto` (inferred from --llm-base-url).
+    #[arg(long, default_value = "auto")]
+    pub(crate) llm_provider: String,
+    /// Optional LLM base URL (required for local/custom endpoints; optional when --llm-provider anthropic|gemini|openai is explicit).
+    #[arg(long)]
+    pub(crate) llm_base_url: Option<String>,
+    /// Model identifier used for planning/replanning (e.g., `gpt-4o`, `claude-sonnet-4-5`, `gemini-2.5-pro`, `qwen2.5-coder`).
+    #[arg(long)]
+    pub(crate) llm_model: Option<String>,
+    /// Optional separate verifier model identifier (defaults to --llm-model).
+    #[arg(long)]
+    pub(crate) verifier_model: Option<String>,
+    /// Environment variable holding an optional API key (defaults to OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY by provider).
+    #[arg(long)]
+    pub(crate) llm_api_key_env: Option<String>,
+    /// Per-request HTTP timeout in seconds for LLM calls.
+    #[arg(long, default_value_t = 60)]
+    pub(crate) llm_timeout_secs: u64,
+    /// Estimated cost in micro-USD per 1,000 prompt tokens.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) llm_input_cost_micros_per_1k: u64,
+    /// Estimated cost in micro-USD per 1,000 completion tokens.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) llm_output_cost_micros_per_1k: u64,
+    /// Explicitly allow plaintext http:// to non-loopback hosts.
+    #[arg(long)]
+    pub(crate) allow_insecure_http: bool,
+    /// Disable independent Verifier cross-check on replan patches (offline benchmark harnesses only).
+    #[arg(long)]
+    pub(crate) skip_verifier: bool,
+    /// Optional logical MCP server namespace attached in --goal mode.
+    #[arg(long, default_value = "mcp-server")]
+    pub(crate) mcp_server: String,
+    /// Optional local `stdio` MCP server executable attached in --goal mode (mutually exclusive with --mcp-http-url).
+    #[arg(long, conflicts_with = "mcp_http_url")]
+    pub(crate) mcp_stdio_cmd: Option<String>,
+    /// Repeated arguments passed to --mcp-stdio-cmd.
+    #[arg(long = "mcp-stdio-arg")]
+    pub(crate) mcp_stdio_args: Vec<String>,
+    /// Optional Streamable HTTP / JSON-RPC MCP endpoint URL attached in --goal mode (mutually exclusive with --mcp-stdio-cmd).
+    #[arg(long, conflicts_with = "mcp_stdio_cmd")]
+    pub(crate) mcp_http_url: Option<String>,
+    /// Optional environment variable name holding a Bearer token for --mcp-http-url.
+    #[arg(long)]
+    pub(crate) mcp_bearer_env: Option<String>,
+    /// Explicit MCP tool names promoted to `Read` tier during --goal planning (all others stay `Destructive` / HITL-gated).
+    #[arg(long = "mcp-allow-read")]
+    pub(crate) mcp_allow_read: Vec<String>,
+    /// Explicit MCP tool names denied fail-closed during --goal planning.
+    #[arg(long = "mcp-deny-tool")]
+    pub(crate) mcp_deny_tool: Vec<String>,
+    /// Opt into trusting MCP `readOnlyHint: true` annotations (still fails closed on `destructiveHint: true`).
+    #[arg(long)]
+    pub(crate) mcp_trust_read_only_hint: bool,
+    /// Optional repository-relative subdirectory scope (for monorepo scanning and search).
+    #[arg(long)]
+    pub(crate) repo_subdir: Option<String>,
+    /// Collect current branch diff/status as follow-up context for an iterative refinement pass (skips --branch creation).
+    #[arg(long)]
+    pub(crate) follow_up: bool,
+    /// Optional fail-closed cumulative LLM token budget ceiling for --goal mode.
+    #[arg(long)]
+    pub(crate) max_tokens: Option<u64>,
+    /// Optional fail-closed cumulative LLM cost ceiling in micro-USD (1000000 = $1.00) for --goal mode.
+    #[arg(long)]
+    pub(crate) max_cost_micros: Option<u64>,
+    /// Optional path to write a generated Markdown PR summary after --goal completes.
+    #[arg(long)]
+    pub(crate) pr_summary_out: Option<PathBuf>,
+    /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`). Defaults to `host`.
+    #[arg(long, default_value = "host")]
+    pub(crate) sandbox: String,
+    /// Container image used when `--sandbox docker` (or `--sandbox auto` selecting Docker) is active.
+    #[arg(long, default_value = "python:3.12-slim")]
+    pub(crate) sandbox_image: String,
+}
