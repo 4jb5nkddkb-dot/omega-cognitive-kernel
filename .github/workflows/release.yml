@@ -149,6 +149,14 @@ jobs:
           echo "Release artifact source SHA: $actual_sha"
           test "$actual_sha" = "$EXPECTED_RELEASE_SHA"
 
+      - name: Install system deps for egui
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libxkbcommon-dev libssl-dev libgl1-mesa-dev libx11-dev libxcursor-dev \
+            libxrandr-dev libxi-dev libwayland-dev libxkbcommon-x11-dev pkg-config
+
       - name: Install Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
 
@@ -160,6 +168,9 @@ jobs:
           cargo build --release --locked --bin omega-kernel
           cargo build --release --locked -p omega-cognitive-cli --bin omega-agent
 
+      - name: Build GUI dashboard
+        run: cargo build --release --features gui --bin omega-dashboard --locked
+
       - name: Package artifacts
         env:
           RELEASE_TAG: ${{ needs.validate-version.outputs.release_tag }}
@@ -167,6 +178,7 @@ jobs:
           mkdir -p dist
           cp target/release/omega-kernel dist/omega-kernel-linux-aarch64
           cp target/release/omega-agent dist/omega-agent-linux-aarch64
+          cp target/release/omega-dashboard dist/omega-dashboard-linux-aarch64
           cp LICENSE-MIT LICENSE-APACHE NOTICE README.md CHANGELOG.md ARCHITECTURE.md dist/ 2>/dev/null || true
           TAG="$RELEASE_TAG"
           NOTES="docs/releases/RELEASE_NOTES_${TAG}.md"
@@ -211,6 +223,9 @@ jobs:
           cargo build --release --locked --target aarch64-apple-darwin --bin omega-kernel
           cargo build --release --locked --target aarch64-apple-darwin -p omega-cognitive-cli --bin omega-agent
 
+      - name: Build GUI dashboard
+        run: cargo build --release --locked --target aarch64-apple-darwin --features gui --bin omega-dashboard
+
       - name: Package artifacts
         env:
           RELEASE_TAG: ${{ needs.validate-version.outputs.release_tag }}
@@ -218,6 +233,7 @@ jobs:
           mkdir -p dist
           cp target/aarch64-apple-darwin/release/omega-kernel dist/omega-kernel-macos-arm64
           cp target/aarch64-apple-darwin/release/omega-agent dist/omega-agent-macos-arm64
+          cp target/aarch64-apple-darwin/release/omega-dashboard dist/omega-dashboard-macos-arm64
           cp LICENSE-MIT LICENSE-APACHE NOTICE README.md CHANGELOG.md ARCHITECTURE.md dist/ 2>/dev/null || true
           TAG="$RELEASE_TAG"
           NOTES="docs/releases/RELEASE_NOTES_${TAG}.md"
