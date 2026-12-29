@@ -221,10 +221,11 @@ impl CheckpointStore {
 }
 
 /// Real Git repository [`NodeActionHandler`] enforcing path containment, binary allowlists,
-/// and exact byte-level, branch, and git `HEAD` rollback checkpoints.
+/// pluggable OS/container command sandboxing, and exact byte-level, branch, and git `HEAD` rollback checkpoints.
 #[derive(Debug)]
 pub struct GitRepoHandler {
     repo_root: PathBuf,
+    sandbox: crate::sandbox::CommandSandbox,
     checkpoints: Mutex<CheckpointStore>,
 }
 
@@ -245,8 +246,21 @@ impl GitRepoHandler {
         }
         Ok(Self {
             repo_root: canonical,
+            sandbox: crate::sandbox::CommandSandbox::host(),
             checkpoints: Mutex::new(CheckpointStore::default()),
         })
+    }
+
+    /// Configures the [`crate::sandbox::CommandSandbox`] used for repository test commands
+    /// and reported via [`NodeActionHandler::in_hard_sandbox`].
+    pub fn with_sandbox(mut self, sandbox: crate::sandbox::CommandSandbox) -> Self {
+        self.sandbox = sandbox;
+        self
+    }
+
+    /// Returns the active [`crate::sandbox::CommandSandbox`] attached to this handler.
+    pub fn sandbox(&self) -> &crate::sandbox::CommandSandbox {
+        &self.sandbox
     }
 
     /// Returns the canonical repository root path.
@@ -297,7 +311,7 @@ impl GitRepoHandler {
     }
 
     pub(crate) fn run_allowed_command(&self, argv: &[String]) -> Result<(bool, String)> {
-        git::run_allowed_command(&self.repo_root, argv)
+        git::run_allowed_command_with_sandbox(&self.repo_root, argv, &self.sandbox)
     }
 
     fn current_head_commit(&self) -> Option<String> {
@@ -814,6 +828,10 @@ impl NodeActionHandler for GitRepoHandler {
             }
         }
         Ok(())
+    }
+
+    fn in_hard_sandbox(&self) -> bool {
+        self.sandbox.is_hard_sandbox()
     }
 }
 

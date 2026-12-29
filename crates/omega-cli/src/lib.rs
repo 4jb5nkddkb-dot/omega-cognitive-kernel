@@ -19,6 +19,15 @@ pub use omega_agent::runner::{
     McpDiscoveredToolReport, McpDiscoveryReport, McpServerAttachment, RepoFixLlmOptions,
     RepoFixOptions,
 };
+pub use omega_agent::sandbox::{
+    CommandSandbox, SandboxBackendKind, SandboxConfig, SandboxMode, SandboxProbeReport,
+    DEFAULT_SANDBOX_DOCKER_IMAGE,
+};
+
+/// Probes available OS/container hard-sandbox backends on this host and returns pretty JSON.
+pub fn probe_sandboxes_json() -> Result<String> {
+    omega_agent::runner::probe_sandboxes_json().map_err(|e| anyhow::anyhow!("{e}"))
+}
 
 /// Discovers and classifies tools from an external MCP server (`stdio` or HTTP JSON-RPC) fail-closed.
 pub fn discover_mcp_tools_json(opts: &McpDiscoverOptions) -> Result<String> {
@@ -467,6 +476,7 @@ mod tests {
                     "mock-coder",
                 )),
                 skip_verifier: false,
+                sandbox: SandboxConfig::host(),
             },
         )
         .expect("run repo fix");

@@ -127,6 +127,8 @@ pub struct RepoFixOptions {
     pub llm: Option<RepoFixLlmOptions>,
     /// Disable independent Verifier cross-checking on replan patches (offline harnesses only).
     pub skip_verifier: bool,
+    /// Pluggable OS/container command sandbox configuration (defaults to `Host`).
+    pub sandbox: crate::sandbox::SandboxConfig,
 }
 
 impl Default for RepoFixOptions {
@@ -136,6 +138,7 @@ impl Default for RepoFixOptions {
             memory_path: None,
             llm: None,
             skip_verifier: false,
+            sandbox: crate::sandbox::SandboxConfig::host(),
         }
     }
 }
@@ -316,7 +319,8 @@ pub fn resume_repo_fix_hitl(
         )));
     };
     let watched_files = collect_watched_files(&graph);
-    let handler = Arc::new(GitRepoHandler::new(repo_root)?);
+    let sandbox = crate::sandbox::CommandSandbox::resolve(options.sandbox.clone())?;
+    let handler = Arc::new(GitRepoHandler::new(repo_root)?.with_sandbox(sandbox));
     let perception = Arc::new(CompositePerception::new().add_adapter(Arc::new(
         RepoPerceptionAdapter::new(repo_root, watched_files)?,
     )));
@@ -569,6 +573,13 @@ pub(super) fn execute_plan_graph_with_hooks(
     )
 }
 
+/// Probes available OS/container hard-sandbox backends on the current host and returns pretty JSON.
+pub fn probe_sandboxes_json() -> Result<String> {
+    let report = crate::sandbox::probe_available_sandboxes();
+    serde_json::to_string_pretty(&report)
+        .map_err(|err| OmegaError::Persist(format!("serialize SandboxProbeReport: {err}")))
+}
+
 pub(super) fn execute_plan_graph_with_hooks_and_budget(
     repo_root: &Path,
     graph: PlanGraph,
@@ -580,7 +591,8 @@ pub(super) fn execute_plan_graph_with_hooks_and_budget(
 ) -> Result<PlanRunReport> {
     let watched_files = collect_watched_files(&graph);
     let store = Arc::new(PlanFileStore::new(state_path));
-    let handler = Arc::new(GitRepoHandler::new(repo_root)?);
+    let sandbox = crate::sandbox::CommandSandbox::resolve(options.sandbox.clone())?;
+    let handler = Arc::new(GitRepoHandler::new(repo_root)?.with_sandbox(sandbox));
     let perception = Arc::new(CompositePerception::new().add_adapter(Arc::new(
         RepoPerceptionAdapter::new(repo_root, watched_files)?,
     )));

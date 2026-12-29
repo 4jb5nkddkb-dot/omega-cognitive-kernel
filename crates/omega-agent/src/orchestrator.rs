@@ -545,6 +545,100 @@ impl SynthesisSandboxRunner for IsolatedPythonTestRunner {
     }
 }
 
+/// Hard-sandboxed Python unit-test runner delegating execution to [`crate::sandbox::CommandSandbox`].
+///
+/// Writes `skill_mod.py` and `test_skill.py` into a `0o700` temporary directory, runs
+/// `python3 -s -E -B -m unittest test_skill.py` inside the configured OS/container sandbox
+/// (`Bubblewrap` / `Seatbelt` / `Docker` / `Host`), and removes the directory unconditionally.
+#[derive(Debug, Clone)]
+pub struct SandboxedPythonTestRunner {
+    sandbox: crate::sandbox::CommandSandbox,
+}
+
+impl SandboxedPythonTestRunner {
+    /// Creates a [`SandboxedPythonTestRunner`] backed by `sandbox`.
+    pub fn new(sandbox: crate::sandbox::CommandSandbox) -> Self {
+        Self { sandbox }
+    }
+
+    /// Returns the underlying [`crate::sandbox::CommandSandbox`].
+    pub fn sandbox(&self) -> &crate::sandbox::CommandSandbox {
+        &self.sandbox
+    }
+}
+
+impl SynthesisSandboxRunner for SandboxedPythonTestRunner {
+    fn run_isolated_tests(
+        &self,
+        language: &str,
+        source_code: &str,
+        test_code: &str,
+    ) -> Result<(bool, String)> {
+        if !language.eq_ignore_ascii_case("python") {
+            return Err(OmegaError::Config(format!(
+                "SandboxedPythonTestRunner only supports 'python', got '{language}'"
+            )));
+        }
+        let mut entropy = Vec::with_capacity(40);
+        entropy.extend_from_slice(&std::process::id().to_be_bytes());
+        entropy.extend_from_slice(&SYNTH_TMP_SEQ.fetch_add(1, Ordering::Relaxed).to_be_bytes());
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        entropy.extend_from_slice(&nanos.to_be_bytes());
+        let h1 = RandomState::new().build_hasher().finish();
+        let h2 = RandomState::new().build_hasher().finish();
+        entropy.extend_from_slice(&h1.to_be_bytes());
+        entropy.extend_from_slice(&h2.to_be_bytes());
+        let suffix = &hex_encode(&sha256(&entropy))[..32];
+        let dir = std::env::temp_dir().join(format!("omega-synth-sb-{suffix}"));
+        {
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder
+                .create(&dir)
+                .map_err(|err| OmegaError::Persist(format!("create synth sandbox dir: {err}")))?;
+        }
+
+        let write_res = fs::write(dir.join("skill_mod.py"), source_code)
+            .and_then(|()| fs::write(dir.join("test_skill.py"), test_code));
+        if let Err(err) = write_res {
+            let _ = fs::remove_dir_all(&dir);
+            return Err(OmegaError::Persist(format!(
+                "write synth sandbox files: {err}"
+            )));
+        }
+
+        let python_bin = if self.sandbox.backend() == crate::sandbox::SandboxBackendKind::Docker
+            || Command::new("python3")
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success())
+        {
+            "python3"
+        } else {
+            "python"
+        };
+
+        let argv = vec![
+            "-s".to_string(),
+            "-E".to_string(),
+            "-B".to_string(),
+            "-m".to_string(),
+            "unittest".to_string(),
+            "test_skill.py".to_string(),
+        ];
+        let result = self.sandbox.run_bounded(&dir, python_bin, &argv);
+        let _ = fs::remove_dir_all(&dir);
+        result
+    }
+}
+
 fn read_capped_synth_stream<R: Read>(pipe: Option<R>) -> String {
     let Some(reader) = pipe else {
         return String::new();
@@ -658,6 +752,11 @@ impl SkillSynthesizer {
             verifier: None,
             embedder: Arc::new(HashedNgramEmbedder::default()),
         }
+    }
+
+    /// Creates a [`SkillSynthesizer`] executing candidate tests inside `sandbox`.
+    pub fn with_sandbox(sandbox: crate::sandbox::CommandSandbox) -> Self {
+        Self::new(Arc::new(SandboxedPythonTestRunner::new(sandbox)))
     }
 
     /// Attaches an independent [`ReasoningRouter`] whose `Verifier` tier must approve synthesized code.

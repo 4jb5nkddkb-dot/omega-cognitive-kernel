@@ -424,3 +424,43 @@ fn studio_phase2_init_git_follow_up_budget_and_pr_summary() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn studio_sandbox_prefs_roundtrip_and_rejects_unsafe_docker_image() {
+    let work = make_temp_dir("studio-sandbox");
+    let repo = work.join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    fs::write(repo.join("calc.py"), "x = 1\n").expect("write calc");
+    git_ok(&repo, &["init", "-q"]);
+    git_ok(&repo, &["config", "user.email", "t@omega.local"]);
+    git_ok(&repo, &["config", "user.name", "T"]);
+    git_ok(&repo, &["add", "."]);
+    git_ok(&repo, &["commit", "-q", "-m", "init"]);
+
+    let mut studio = StudioPanelState::default();
+    studio.set_repo_path(&repo);
+    studio.objective = "Fix bug".into();
+    studio.test_cmd = "python3 -B -m unittest".into();
+    studio.sandbox_mode = SandboxMode::Docker;
+    studio.sandbox_image = "--privileged".into();
+    assert!(
+        studio.build_goal_request().is_err(),
+        "unsafe docker image flag must fail closed in Studio"
+    );
+
+    studio.sandbox_image = "python:3.12-slim".into();
+    let (_, _, goal_opts) = studio.build_goal_request().expect("valid docker sandbox");
+    assert_eq!(goal_opts.base.sandbox.mode, SandboxMode::Docker);
+    assert_eq!(goal_opts.base.sandbox.docker_image, "python:3.12-slim");
+
+    let exported = studio.export_prefs(&crate::prefs::StudioPrefs::default());
+    assert_eq!(exported.sandbox_mode, "docker");
+    assert_eq!(exported.sandbox_image, "python:3.12-slim");
+
+    let mut restored = StudioPanelState::default();
+    restored.apply_prefs(&exported);
+    assert_eq!(restored.sandbox_mode, SandboxMode::Docker);
+    assert_eq!(restored.sandbox_image, "python:3.12-slim");
+
+    let _ = fs::remove_dir_all(&work);
+}

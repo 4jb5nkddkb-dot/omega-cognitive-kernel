@@ -401,6 +401,7 @@ mod http_goal_tests {
                 memory_path: Some(memory_path.clone()),
                 llm: Some(RepoFixLlmOptions::new(base_url, "mock-coder")),
                 skip_verifier: false,
+                sandbox: crate::sandbox::SandboxConfig::host(),
             },
             ..Default::default()
         };
@@ -513,6 +514,7 @@ mod http_goal_tests {
                 memory_path: None,
                 llm: Some(RepoFixLlmOptions::new(base_url, "mock-explorer")),
                 skip_verifier: false,
+                sandbox: crate::sandbox::SandboxConfig::host(),
             },
             ..Default::default()
         };
@@ -578,6 +580,7 @@ mod http_goal_tests {
                     memory_path: None,
                     llm: Some(RepoFixLlmOptions::new(base_url, "mock-evil")),
                     skip_verifier: true,
+                    sandbox: crate::sandbox::SandboxConfig::host(),
                 },
                 ..Default::default()
             },
@@ -635,6 +638,7 @@ mod http_goal_tests {
                 memory_path: None,
                 llm: Some(RepoFixLlmOptions::new(base_url, "mock-coder")),
                 skip_verifier: false,
+                sandbox: crate::sandbox::SandboxConfig::host(),
             },
             ..Default::default()
         };
@@ -745,6 +749,7 @@ mod http_goal_tests {
                 memory_path: None,
                 llm: Some(RepoFixLlmOptions::new(base_url, "mock-coder")),
                 skip_verifier: true,
+                sandbox: crate::sandbox::SandboxConfig::host(),
             },
             ..Default::default()
         };
@@ -887,6 +892,7 @@ for line in sys.stdin:
                 memory_path: None,
                 llm: Some(RepoFixLlmOptions::new(base_url, "mock-coder")),
                 skip_verifier: true,
+                sandbox: crate::sandbox::SandboxConfig::host(),
             },
             ..Default::default()
         };
@@ -961,6 +967,7 @@ for line in sys.stdin:
                 memory_path: None,
                 llm: Some(RepoFixLlmOptions::new(bad_url, "mock-coder")),
                 skip_verifier: true,
+                sandbox: crate::sandbox::SandboxConfig::host(),
             },
             ..Default::default()
         };
@@ -1014,6 +1021,7 @@ for line in sys.stdin:
                     memory_path: None,
                     llm: Some(RepoFixLlmOptions::new(base_url.clone(), "mock-coder")),
                     skip_verifier: true,
+                    sandbox: crate::sandbox::SandboxConfig::host(),
                 },
                 ..Default::default()
             },
@@ -1044,6 +1052,7 @@ for line in sys.stdin:
                     memory_path: None,
                     llm: Some(RepoFixLlmOptions::new(base_url, "mock-coder")),
                     skip_verifier: true,
+                    sandbox: crate::sandbox::SandboxConfig::host(),
                 },
                 ..Default::default()
             },
@@ -1084,6 +1093,7 @@ for line in sys.stdin:
                     memory_path: None,
                     llm: Some(RepoFixLlmOptions::new(budget_url, "mock-coder")),
                     skip_verifier: true,
+                    sandbox: crate::sandbox::SandboxConfig::host(),
                 },
                 ..Default::default()
             },
@@ -1097,4 +1107,58 @@ for line in sys.stdin:
 
         let _ = fs::remove_dir_all(&tmp);
     }
+}
+
+#[test]
+fn sandbox_wiring_controls_in_hard_sandbox_and_runs_synthesized_python_tests() {
+    use crate::orchestrator::{SandboxedPythonTestRunner, SynthesisSandboxRunner};
+    use crate::sandbox::{CommandSandbox, SandboxBackendKind, SandboxConfig, SandboxMode};
+
+    let repo = make_temp_dir("sandbox-wire");
+    init_buggy_repo(&repo);
+
+    // Default GitRepoHandler runs on Host -> in_hard_sandbox() MUST be false.
+    let host_handler = GitRepoHandler::new(&repo).expect("host handler");
+    assert!(!host_handler.in_hard_sandbox());
+
+    // Hard sandbox without network -> in_hard_sandbox() MUST be true (unlocks L4).
+    let hard_sb = CommandSandbox::from_resolved(
+        SandboxBackendKind::Bubblewrap,
+        SandboxConfig::with_mode(SandboxMode::Bubblewrap),
+    )
+    .expect("hard bwrap");
+    let hard_handler = GitRepoHandler::new(&repo)
+        .expect("hard handler")
+        .with_sandbox(hard_sb);
+    assert!(hard_handler.in_hard_sandbox());
+
+    // Enabling network egress inside Bubblewrap MUST disqualify in_hard_sandbox()!
+    let net_sb = CommandSandbox::from_resolved(
+        SandboxBackendKind::Bubblewrap,
+        SandboxConfig::with_mode(SandboxMode::Bubblewrap).with_allow_network(true),
+    )
+    .expect("net bwrap");
+    let net_handler = GitRepoHandler::new(&repo)
+        .expect("net handler")
+        .with_sandbox(net_sb);
+    assert!(!net_handler.in_hard_sandbox());
+
+    // probe_sandboxes_json returns valid structured JSON.
+    let probe_json = probe_sandboxes_json().expect("probe sandboxes");
+    let parsed: serde_json::Value = serde_json::from_str(&probe_json).expect("valid json");
+    assert!(parsed.get("recommended").is_some());
+    assert!(parsed.get("hard_sandbox_ready").is_some());
+
+    // SandboxedPythonTestRunner runs unit tests cleanly under Host fallback sandbox.
+    let py_runner = SandboxedPythonTestRunner::new(CommandSandbox::host());
+    let (ok, out) = py_runner
+        .run_isolated_tests(
+            "python",
+            "def double(n):\n    return n * 2\n",
+            "import unittest\nfrom skill_mod import double\nclass T(unittest.TestCase):\n    def test_d(self):\n        self.assertEqual(double(4), 8)\n",
+        )
+        .expect("run isolated python tests");
+    assert!(ok, "expected python tests to pass, got: {out}");
+
+    let _ = fs::remove_dir_all(&repo);
 }

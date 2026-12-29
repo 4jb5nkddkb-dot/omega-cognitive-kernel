@@ -688,6 +688,7 @@ for line in sys.stdin:
                 "mock-model",
             )),
             skip_verifier: true,
+            sandbox: omega_agent::SandboxConfig::host(),
         },
     };
 
