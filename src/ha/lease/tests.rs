@@ -350,12 +350,64 @@ fn http_response(status: &str, body: &str) -> String {
 }
 
 #[cfg(feature = "ureq")]
+fn parse_content_length(headers: &[u8]) -> usize {
+    let text = String::from_utf8_lossy(headers);
+    for line in text.lines() {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("content-length") {
+                if let Ok(len) = value.trim().parse::<usize>() {
+                    return len;
+                }
+            }
+        }
+    }
+    0
+}
+
+#[cfg(feature = "ureq")]
+fn read_full_http_request<R: std::io::Read>(reader: &mut R) -> Result<Vec<u8>, std::io::Error> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0_u8; 512];
+    let mut header_end: Option<usize> = None;
+    let mut expected_total: Option<usize> = None;
+
+    loop {
+        if let Some(total) = expected_total {
+            if bytes.len() >= total {
+                break;
+            }
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(count) => {
+                bytes.extend_from_slice(&chunk[..count]);
+                if header_end.is_none() {
+                    if let Some(pos) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+                        let end = pos + 4;
+                        let content_len = parse_content_length(&bytes[..pos]);
+                        header_end = Some(end);
+                        expected_total = Some(end + content_len);
+                    }
+                }
+            }
+            Err(err) => {
+                if bytes.is_empty() {
+                    return Err(err);
+                }
+                break;
+            }
+        }
+    }
+    Ok(bytes)
+}
+
+#[cfg(feature = "ureq")]
 fn spawn_http_server(
     responses: Vec<String>,
     response_delay: Duration,
 ) -> (String, std::thread::JoinHandle<Vec<String>>) {
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::io::Write;
+    use std::net::{Shutdown, TcpListener};
     use std::thread;
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind test server");
@@ -365,31 +417,21 @@ fn spawn_http_server(
     let endpoint = format!("http://{}", listener.local_addr().expect("server address"));
     let handle = thread::spawn(move || {
         let mut requests = Vec::new();
-        let deadline = std::time::Instant::now() + Duration::from_millis(900);
+        let deadline = std::time::Instant::now() + Duration::from_millis(2000);
         while requests.len() < responses.len() && std::time::Instant::now() < deadline {
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(250)));
-                    let mut bytes = Vec::new();
-                    let mut chunk = [0_u8; 512];
-                    loop {
-                        match stream.read(&mut chunk) {
-                            Ok(0) => break,
-                            Ok(count) => {
-                                bytes.extend_from_slice(&chunk[..count]);
-                                if bytes.windows(4).any(|window| window == b"\r\n\r\n") {
-                                    break;
-                                }
-                            }
-                            Err(_) => break,
-                        }
-                    }
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                    let bytes = read_full_http_request(&mut stream).unwrap_or_default();
                     requests.push(String::from_utf8_lossy(&bytes).into_owned());
                     if !response_delay.is_zero() {
                         thread::sleep(response_delay);
                     }
                     let response = &responses[requests.len() - 1];
                     let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush();
+                    let _ = stream.shutdown(Shutdown::Write);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(5));
@@ -510,8 +552,8 @@ BQtotC0uZkfMfSxz3gloNw==
 fn spawn_test_tls_server() -> (String, std::thread::JoinHandle<(usize, String, String)>) {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::io::Write;
+    use std::net::{Shutdown, TcpListener};
     use std::sync::Arc;
     use std::thread;
 
@@ -538,32 +580,37 @@ fn spawn_test_tls_server() -> (String, std::thread::JoinHandle<(usize, String, S
         let mut connections = 0;
         let mut first_request = String::new();
         let mut first_tls_error = String::new();
-        let deadline = std::time::Instant::now() + Duration::from_millis(900);
+        let deadline = std::time::Instant::now() + Duration::from_millis(2000);
         while std::time::Instant::now() < deadline {
             match listener.accept() {
                 Ok((stream, _)) => {
                     connections += 1;
-                    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(1000)));
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(1000)));
                     let connection = rustls::ServerConnection::new(Arc::clone(&config))
                         .expect("TLS server connection");
                     let mut tls = rustls::StreamOwned::new(connection, stream);
-                    let mut request = Vec::new();
-                    let mut chunk = [0_u8; 512];
-                    while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                        match tls.read(&mut chunk) {
-                            Ok(0) => break,
-                            Err(error) => {
-                                first_tls_error = format!("{error:?}");
-                                break;
-                            }
-                            Ok(count) => request.extend_from_slice(&chunk[..count]),
+                    let request = match read_full_http_request(&mut tls) {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            first_tls_error = format!("{error:?}");
+                            Vec::new()
                         }
-                    }
+                    };
                     if !request.is_empty() {
                         first_request = String::from_utf8_lossy(&request).into_owned();
                         let _ = tls.write_all(
                             b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]",
                         );
+                        let _ = tls.flush();
+                        tls.conn.send_close_notify();
+                        let _ = tls.flush();
+                        let _ = tls.sock.shutdown(Shutdown::Write);
+                        // Allow the peer to receive the TLS close_notify cleanly before closing the fd.
+                        let mut drain = [0_u8; 64];
+                        let _ = std::io::Read::read(&mut tls.sock, &mut drain);
+                        break;
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
