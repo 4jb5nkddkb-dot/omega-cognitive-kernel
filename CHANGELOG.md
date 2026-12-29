@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [6.7.0] - 2026-12-29
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v6.7.0.md).
+
+### Reliability & Cross-Platform Release Packaging (`#579`)
+- **Eliminated `ha::lease` TLS POST TCP RST Flake (`src/ha/lease/tests.rs`):** Updated test TLS/HTTP mock servers to drain `Content-Length` POST request bodies and send a clean `flush()` + `send_close_notify()` + `Shutdown::Write` before closing sockets, eliminating Linux TCP RST races with `ureq` (verified 30/30 consecutive runs).
+- **Full 4-Target `omega-dashboard` Release Packaging (`.github/workflows/release.yml`):** Added `omega-dashboard` GUI binary builds to `build-linux-arm64` and `build-macos-arm64` so all four GitHub Release targets (`linux-x86_64`, `linux-aarch64`, `macos-arm64`, `windows-x86_64`) now ship the desktop GUI alongside `omega-kernel` and `omega-agent`.
+
+### Pluggable OS & Container Hard Sandbox — Phase 1 (`#580`)
+- **Zero-Dependency `CommandSandbox` (`crates/omega-agent/src/sandbox.rs`):** Implemented `SandboxMode` (`host`, `auto`, `bwrap`, `seatbelt`, `docker`), `SandboxBackendKind`, `SandboxConfig`, `probe_available_sandboxes`, and `CommandSandbox` with strict `is_hard_sandbox()` invariant (`provides_isolation() && !allow_network`), environment scrubbing (`--clearenv` / `Command::env_clear()`), Seatbelt credential-store read denies, Docker hardening flags (`--rm --init --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --network=none`), and wall-clock timeout container cleanup.
+- **L4 Hard-Sandbox Wiring, CLI & `Agent Studio` UI (`crates/omega-agent/src/repo_fix/`, `crates/omega-agent/src/orchestrator.rs`, `crates/omega-cli/`, `src/cli/`, `src/bin/omega_dashboard/studio/`):** Wired `CommandSandbox` into `GitRepoHandler` (`NodeActionHandler::in_hard_sandbox()`), `SandboxedPythonTestRunner`, `SkillSynthesizer::with_sandbox`, `RepoFixOptions`, `sandbox-probe` / `--sandbox` / `--sandbox-image` across both CLIs, and `Agent Studio` GUI sandbox controls + preferences.
+
+### Architecture Slimming & Hotspot Modularization — Phase 2 (`#581`)
+- **GUI & Agent Hotspot Splits (`src/bin/omega_dashboard/`, `crates/omega-agent/src/`):** Extracted `kernel_lab.rs` and `settings_panel.rs` from `src/bin/omega_dashboard.rs` (1,398 -> 724 lines), extracted `runner/mcp_bridge.rs` and `runner/git_workflow.rs` from `crates/omega-agent/src/runner/mod.rs` (1,318 -> 799 lines), and modularized `crates/omega-agent/src/mcp.rs` (1,088 lines) into `mcp/{mod,transport,tests}.rs` with zero public API changes.
+
+### Python SDK Hard-Sandbox Parity, Rolling Tail Cap & Security Suite — Phase 3 (`#582`)
+- **Python SDK Parity (`bindings/python/`):** Added `sandbox_mode`, `sandbox_image`, and `sandbox_allow_network` to `AgentRuntimeV6.run_repo_fix_plan` and `resume_hitl`, plus `probe_available_sandboxes()`, updated `.pyi` stubs and pytest coverage (`8/8`), preserving zero new deps and Rust 1.89 MSRV.
+- **Adversarial Hard-Sandbox & L4 Security Regressions (`crates/omega-agent/tests/v67_sandbox_security_regression.rs`):** Added 5 adversarial security tests covering `L4SandboxUnattended` fail-closed gates on `Host` and networked sandboxes, Docker/Seatbelt injection & secret-leak defenses, timeout & >1.5 MiB output bounding, `SkillSynthesizer` audit/temp-dir cleanup, and fail-closed unavailable backend rejection.
+- **Rolling Tail Ring-Buffer Hardening (`crates/omega-agent/src/sandbox.rs`):** Replaced early pipe close in `read_capped_stream` with a lazily-grown rolling ring buffer capped at 256 KiB (`MAX_SANDBOX_STREAM_BYTES`), preventing spurious `SIGPIPE` on verbose test suites while preserving true final error lines without OOM.
+
 ## [6.6.0] - 2026-12-28
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v6.6.0.md).
