@@ -576,4 +576,49 @@ def test_agent_runtime_v6_build_repo_map_multilang_and_subdir_guard(tmp_path: Pa
         runtime.build_repo_map(repo, subdir="../outside")
 
 
+def test_agent_runtime_v6_unified_diff_and_fail_closed_pr_create(tmp_path: Path) -> None:
+    runtime = ok.AgentRuntimeV6(state_dir=tmp_path / "state")
+
+    # 1) Unified diff succeeds on valid multi-hunk patch and fails closed on mismatch/smuggling.
+    orig = "a = 1\nb = 2\nc = 3\nd = 4\n"
+    diff = "@@ -1,2 +1,2 @@\n a = 1\n-b = 2\n+b = 20\n@@ -3,2 +3,2 @@\n c = 3\n-d = 4\n+d = 40\n"
+    applied = runtime.apply_unified_diff(orig, diff)
+    assert applied["hunks_applied"] == 2
+    assert applied["lines_added"] == 2
+    assert applied["lines_removed"] == 2
+    assert applied["content"] == "a = 1\nb = 20\nc = 3\nd = 40\n"
+
+    with pytest.raises(Exception):
+        runtime.apply_unified_diff(orig, "@@ -1,2 +1,2 @@\n a = 1\n-WRONG\n+b = 20\n")
+
+    # 2) Fail-closed GitHub PR creation: dry-run preview on isolated branch succeeds,
+    #    unconfirmed live run and protected main head both fail closed.
+    repo = tmp_path / "pr_repo"
+    _init_buggy_py_repo(repo)
+    subprocess.run(
+        ["git", "checkout", "-q", "-b", "omega/fix-py-pr"],
+        cwd=repo,
+        check=True,
+    )
+    preview = runtime.create_github_pr(
+        repo,
+        title="fix: python sdk pr preview",
+        body="## Summary\n\nVerified.",
+        base="main",
+        draft=True,
+    )
+    assert preview["dry_run"] is True
+    assert preview["head_branch"] == "omega/fix-py-pr"
+    assert preview["base_branch"] == "main"
+    assert "--draft" in preview["command_preview"]
+
+    with pytest.raises(Exception):
+        runtime.create_github_pr(repo, dry_run=False, confirmed=False)
+    with pytest.raises(Exception):
+        runtime.create_github_pr(repo, head="main")
+    with pytest.raises(Exception):
+        runtime.create_github_pr(repo, base="--repo=evil/repo")
+
+
+
 

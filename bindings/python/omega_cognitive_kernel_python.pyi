@@ -875,6 +875,22 @@ class AgentRuntimeV6:
         max_symbols_per_file: int = 16,
         max_bytes: int = 8192,
     ) -> dict[str, Any]: ...
+    def apply_unified_diff(
+        self,
+        original: str,
+        unified_diff: str,
+    ) -> dict[str, Any]: ...
+    def create_github_pr(
+        self,
+        repo_root: str | PathLike[str],
+        title: str | None = None,
+        body: str | None = None,
+        base: str | None = None,
+        head: str | None = None,
+        draft: bool = False,
+        dry_run: bool = True,
+        confirmed: bool = False,
+    ) -> dict[str, Any]: ...
 
 def v5_contract_manifest() -> dict[str, Any]: ...
 def v6_contract_manifest() -> dict[str, Any]: ...

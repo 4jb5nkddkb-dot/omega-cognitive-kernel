@@ -888,16 +888,28 @@ impl StudioPanelState {
                         });
 
                         ui.add_space(6.0);
+                        let mut open_pr_modal = false;
                         ui.horizontal_wrapped(|ui| {
                             if let Some(ref md) = self.pr_summary_markdown {
                                 if ui.button("📋 Copy PR Summary Markdown").clicked() {
                                     copy_pr_md = Some(md.clone());
                                 }
                             }
+                            if ui.button("🚀 Create GitHub PR…").clicked() {
+                                open_pr_modal = true;
+                            }
                             if ui.small_button("Refresh PR Summary").clicked() {
                                 refresh_pr_clicked = true;
                             }
                         });
+                        if open_pr_modal {
+                            let repo = std::path::Path::new(self.repo_path.trim());
+                            self.pr_modal.open_for(
+                                repo,
+                                &self.objective,
+                                self.pr_summary_markdown.as_deref(),
+                            );
+                        }
                         if let Some(ref md) = self.pr_summary_markdown {
                             egui::CollapsingHeader::new("Pull Request Summary (Markdown preview)")
                                 .default_open(false)
@@ -939,6 +951,14 @@ impl StudioPanelState {
                     if let Err(err) = self.start_follow_up_run() {
                         self.last_error = Some(err);
                     }
+                }
+                if let Some(pr_status) = self.pr_modal.poll() {
+                    self.last_status = pr_status;
+                }
+                if self.pr_modal.open {
+                    let repo = std::path::Path::new(self.repo_path.trim());
+                    self.pr_modal
+                        .show(ui.ctx(), repo, self.pr_summary_markdown.as_deref());
                 }
             });
 

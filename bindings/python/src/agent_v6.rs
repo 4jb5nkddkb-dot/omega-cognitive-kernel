@@ -1,13 +1,14 @@
 use crate::error::{PyResult, PythonBindingError};
 use omega_cognitive_kernel::agent::{
-    audit_synthesized_source, build_pr_summary_markdown, build_repo_bugfix_plan, build_repo_map,
-    collect_follow_up_context, deny_repo_fix_hitl, discover_mcp_tools, init_git_repository,
-    probe_available_sandboxes, render_top_view, ActionRiskTier, AutonomyContext, AutonomyLease,
-    AutonomyPolicy, CommandSandbox, CompositePerception, GitRepoHandler, HashedNgramEmbedder,
-    HybridMemoryStore, McpDiscoverOptions, NegativeConstraint, PlanExecutor, PlanFileStore,
-    PlanGraph, PlanRunReport, PlanStore, ReasoningBackend, ReasoningRequest, ReasoningResponse,
-    ReasoningRole, ReasoningRouter, RegisteredTool, RepoFixAction, RepoMapOptions,
-    RepoPerceptionAdapter, SandboxConfig, SandboxMode, ToolRegistry, WorldState,
+    apply_unified_diff, audit_synthesized_source, build_pr_summary_markdown,
+    build_repo_bugfix_plan, build_repo_map, collect_follow_up_context, create_github_pr,
+    deny_repo_fix_hitl, discover_mcp_tools, init_git_repository, probe_available_sandboxes,
+    render_top_view, ActionRiskTier, AutonomyContext, AutonomyLease, AutonomyPolicy,
+    CommandSandbox, CompositePerception, GitHubPrCreateOptions, GitRepoHandler,
+    HashedNgramEmbedder, HybridMemoryStore, McpDiscoverOptions, NegativeConstraint, PlanExecutor,
+    PlanFileStore, PlanGraph, PlanRunReport, PlanStore, ReasoningBackend, ReasoningRequest,
+    ReasoningResponse, ReasoningRole, ReasoningRouter, RegisteredTool, RepoFixAction,
+    RepoMapOptions, RepoPerceptionAdapter, SandboxConfig, SandboxMode, ToolRegistry, WorldState,
     DEFAULT_MIN_SENSOR_CONFIDENCE, DEFAULT_REPO_MAP_MAX_BYTES, DEFAULT_REPO_MAP_MAX_FILES,
     DEFAULT_REPO_MAP_MAX_SYMBOLS_PER_FILE,
 };
@@ -862,6 +863,56 @@ impl AgentRuntimeV6 {
         let map =
             py.detach(move || build_repo_map(&repo_root, &opts).map_err(PythonBindingError::from))?;
         let value = serde_json::to_value(&map)?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Applies a strict single-file unified diff (`@@ ... @@`) in-memory and returns
+    /// `{content, hunks_applied, lines_added, lines_removed}`.
+    pub fn apply_unified_diff(
+        &self,
+        py: Python<'_>,
+        original: &str,
+        unified_diff: &str,
+    ) -> PyResult<Py<PyAny>> {
+        let res = apply_unified_diff(original, unified_diff).map_err(PythonBindingError::from)?;
+        let value = json!({
+            "content": res.content,
+            "hunks_applied": res.hunks_applied,
+            "lines_added": res.lines_added,
+            "lines_removed": res.lines_removed,
+        });
+        json_value_to_py(py, &value)
+    }
+
+    /// Previews (`dry_run=True` default) or creates a GitHub Pull Request via direct `gh pr create`
+    /// argv. Live execution (`dry_run=False`) fails closed unless `confirmed=True` is explicitly set.
+    #[pyo3(signature = (repo_root, title = None, body = None, base = None, head = None, draft = false, dry_run = true, confirmed = false))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_github_pr(
+        &self,
+        py: Python<'_>,
+        repo_root: PathBuf,
+        title: Option<String>,
+        body: Option<String>,
+        base: Option<String>,
+        head: Option<String>,
+        draft: bool,
+        dry_run: bool,
+        confirmed: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let opts = GitHubPrCreateOptions {
+            title,
+            body,
+            base,
+            head,
+            draft,
+            dry_run,
+            confirmed,
+        };
+        let report = py.detach(move || {
+            create_github_pr(&repo_root, &opts).map_err(PythonBindingError::from)
+        })?;
+        let value = serde_json::to_value(&report)?;
         json_value_to_py(py, &value)
     }
 }

@@ -4,13 +4,14 @@ use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use omega_cli::{
     build_pr_summary_markdown, build_repo_map, collect_follow_up_context, consolidate_memory_file,
-    deny_repo_fix_hitl, discover_mcp_tools_json, evaluate_autonomy, inspect_repo_world_json,
-    normalize_test_command, parse_autonomy_level, parse_risk_tier, probe_sandboxes_json,
-    render_top_view, render_v6_contract_json, resolve_cli_llm_options, resume_repo_fix_hitl,
-    run_repo_fix_goal, run_repo_fix_plan_with_options, start_collab_server, validate_plan_file,
-    GoalFixOptions, McpDiscoverOptions, McpServerAttachment, RepoFixOptions, RepoMapOptions,
-    SandboxConfig, SandboxMode, DEFAULT_REPO_MAP_MAX_BYTES, DEFAULT_REPO_MAP_MAX_FILES,
-    DEFAULT_REPO_MAP_MAX_SYMBOLS_PER_FILE, DEFAULT_SANDBOX_DOCKER_IMAGE,
+    create_github_pr, deny_repo_fix_hitl, discover_mcp_tools_json, evaluate_autonomy,
+    inspect_repo_world_json, normalize_test_command, parse_autonomy_level, parse_risk_tier,
+    probe_sandboxes_json, render_top_view, render_v6_contract_json, resolve_cli_llm_options,
+    resume_repo_fix_hitl, run_repo_fix_goal, run_repo_fix_plan_with_options, start_collab_server,
+    validate_plan_file, GitHubPrCreateOptions, GoalFixOptions, McpDiscoverOptions,
+    McpServerAttachment, RepoFixOptions, RepoMapOptions, SandboxConfig, SandboxMode,
+    DEFAULT_REPO_MAP_MAX_BYTES, DEFAULT_REPO_MAP_MAX_FILES, DEFAULT_REPO_MAP_MAX_SYMBOLS_PER_FILE,
+    DEFAULT_SANDBOX_DOCKER_IMAGE,
 };
 use omega_core::AutonomyLevel;
 use std::path::PathBuf;
@@ -216,6 +217,33 @@ enum Command {
         #[arg(long, default_value_t = DEFAULT_REPO_MAP_MAX_BYTES)]
         max_bytes: usize,
         /// Emit structured JSON instead of compact text output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Preview (dry-run by default) or create a GitHub Pull Request via `gh pr create` with explicit HITL confirmation.
+    PrCreate {
+        /// Path to the target Git repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Optional Pull Request title (defaults to latest commit subject).
+        #[arg(long)]
+        title: Option<String>,
+        /// Optional Markdown Pull Request body (defaults to branch & diff summary).
+        #[arg(long)]
+        body: Option<String>,
+        /// Optional target base branch (e.g., `main`).
+        #[arg(long)]
+        base: Option<String>,
+        /// Optional head branch (defaults to current branch; protected `main`/`master` rejected).
+        #[arg(long)]
+        head: Option<String>,
+        /// Open the Pull Request as a draft (`--draft`).
+        #[arg(long)]
+        draft: bool,
+        /// Explicit operator HITL confirmation required to execute `gh pr create` (omit for safe dry-run preview).
+        #[arg(long)]
+        confirm: bool,
+        /// Emit structured JSON report.
         #[arg(long)]
         json: bool,
     },
@@ -643,6 +671,47 @@ fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&map)?);
             } else {
                 print!("{}", map.rendered);
+            }
+        }
+        Command::PrCreate {
+            repo,
+            title,
+            body,
+            base,
+            head,
+            draft,
+            confirm,
+            json,
+        } => {
+            let report = create_github_pr(
+                &repo,
+                &GitHubPrCreateOptions {
+                    title,
+                    body,
+                    base,
+                    head,
+                    draft,
+                    dry_run: !confirm,
+                    confirmed: confirm,
+                },
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else if report.dry_run {
+                println!(
+                    "[dry-run] Pass --confirm to execute: {}",
+                    report.command_preview.join(" ")
+                );
+                println!("Title: {}", report.title);
+                println!("Head: {}", report.head_branch);
+                if let Some(ref b) = report.base_branch {
+                    println!("Base: {b}");
+                }
+            } else if let Some(ref url) = report.pr_url {
+                println!("Created Pull Request: {url}");
+            } else {
+                println!("{}", report.stdout);
             }
         }
     }
