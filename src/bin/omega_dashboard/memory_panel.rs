@@ -236,11 +236,11 @@ impl MemoryPanelState {
                         self.reload();
                     }
                 }
-                if ui.button("↻ Reload").clicked() {
+                if ui.button("Reload").clicked() {
                     self.reload();
                 }
                 if ui
-                    .button(RichText::new("⚡ Consolidate").color(theme::ACCENT_CYAN))
+                    .button(RichText::new("Consolidate").color(theme::ACCENT_CYAN))
                     .on_hover_text(
                         "Prune expired/revoked memories & skills and merge duplicate negative constraints",
                     )

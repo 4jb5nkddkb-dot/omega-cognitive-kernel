@@ -127,7 +127,7 @@ impl StudioPanelState {
                                     Color32::from_rgb(60, 22, 24),
                                 );
                                 if ui
-                                    .button("⚙ Init Git Repo")
+                                    .button("+ Init Git Repo")
                                     .on_hover_text(
                                         "Runs `git init`, stages files, and creates a baseline commit so checkpoint rollback works.",
                                     )
@@ -269,7 +269,7 @@ impl StudioPanelState {
                         {
                             theme::pill_badge(
                                 ui,
-                                "⚠ Paste raw keys in API Key above, not Key env",
+                                "! Paste raw keys in API Key above, not Key env",
                                 ACCENT_AMBER,
                                 Color32::from_rgb(56, 42, 16),
                             );
@@ -300,7 +300,7 @@ impl StudioPanelState {
                                 Some((name, false)) if self.preset.requires_api_key() => {
                                     theme::pill_badge(
                                         ui,
-                                        &format!("⚠ Paste key above, save to Keyring, or set ${name}"),
+                                        &format!("! Paste key above, save to Keyring, or set ${name}"),
                                         ACCENT_AMBER,
                                         Color32::from_rgb(56, 42, 16),
                                     );
@@ -569,9 +569,9 @@ impl StudioPanelState {
                             !job.cancel_requested,
                             egui::Button::new(
                                 RichText::new(if job.cancel_requested {
-                                    "⏹  Cancelling…"
+                                    "×  Cancelling…"
                                 } else {
-                                    "⏹  Cancel / KillSwitch"
+                                    "×  Cancel / KillSwitch"
                                 })
                                 .strong()
                                 .size(13.0)
@@ -879,7 +879,7 @@ impl StudioPanelState {
                             if ui
                                 .add_enabled(
                                     !is_running && !self.follow_up_input.trim().is_empty(),
-                                    egui::Button::new("↪ Run Follow-Up"),
+                                    egui::Button::new("Run Follow-Up"),
                                 )
                                 .clicked()
                             {
@@ -891,11 +891,11 @@ impl StudioPanelState {
                         let mut open_pr_modal = false;
                         ui.horizontal_wrapped(|ui| {
                             if let Some(ref md) = self.pr_summary_markdown {
-                                if ui.button("📋 Copy PR Summary Markdown").clicked() {
+                                if ui.button("Copy PR Summary Markdown").clicked() {
                                     copy_pr_md = Some(md.clone());
                                 }
                             }
-                            if ui.button("🚀 Create GitHub PR…").clicked() {
+                            if ui.button("Create GitHub PR…").clicked() {
                                 open_pr_modal = true;
                             }
                             if ui.small_button("Refresh PR Summary").clicked() {

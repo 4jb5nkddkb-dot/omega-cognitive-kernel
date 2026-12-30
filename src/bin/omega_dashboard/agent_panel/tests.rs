@@ -119,6 +119,10 @@ fn agent_panel_loads_paused_plan_and_denies_hitl_fail_closed() {
     panel.deny_hitl_node("git_push");
     assert!(panel.last_error.is_none());
     assert!(panel.waiting_hitl_nodes().is_empty());
+    assert!(matches!(
+        panel.last_hitl_banner,
+        Some((HitlBannerKind::Warning, _))
+    ));
     let updated = panel.graph.as_ref().expect("reloaded graph");
     assert_eq!(updated.nodes["git_push"].status, PlanNodeStatus::Failed);
 
@@ -157,6 +161,10 @@ fn agent_panel_approves_hitl_and_fails_closed_without_repo_path() {
         panel.last_error
     );
     assert!(panel.waiting_hitl_nodes().is_empty());
+    assert!(matches!(
+        panel.last_hitl_banner,
+        Some((HitlBannerKind::Success, _))
+    ));
     let updated = panel.graph.as_ref().expect("reloaded graph");
     assert_eq!(updated.nodes["git_push"].status, PlanNodeStatus::Verified);
 

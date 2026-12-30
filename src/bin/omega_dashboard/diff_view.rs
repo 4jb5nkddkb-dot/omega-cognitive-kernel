@@ -377,6 +377,58 @@ pub(crate) fn collect_repo_diff(repo_root: &Path) -> RepoDiffSnapshot {
         }
     }
 
+    // 4. Brand-new isolated branch (e.g. `omega/fix-*`) before its first push has no `@{u}`.
+    //    Fall back to `<base>..HEAD` (`main` / `master`) or `HEAD~1..HEAD` so HITL reviewers
+    //    can still audit the committed patch before approving `git_push`.
+    if by_path.is_empty() {
+        let current_branch = snap.branch.as_deref().unwrap_or("");
+        let mut fallback_candidates: Vec<(String, String)> = Vec::new();
+        for base in ["main", "master"] {
+            if base != current_branch
+                && run_git_stdout(repo_root, &["rev-parse", "--verify", "--quiet", base]).is_ok()
+            {
+                fallback_candidates.push((
+                    format!("{base}..HEAD"),
+                    format!("Branch commits ({base}..HEAD)"),
+                ));
+            }
+        }
+        fallback_candidates.push(("HEAD~1..HEAD".into(), "Latest commit (HEAD~1..HEAD)".into()));
+
+        for (range, label) in fallback_candidates {
+            if let Ok(raw) = run_git_stdout(
+                repo_root,
+                &[
+                    "diff",
+                    &range,
+                    "--unified=3",
+                    "--no-color",
+                    "--find-renames",
+                ],
+            ) {
+                for entry in parse_unified_diff(&raw) {
+                    by_path.insert(entry.path.clone(), entry);
+                }
+                if !by_path.is_empty() {
+                    snap.diff_scope_label = label;
+                    if snap.unpushed_commits.is_empty() {
+                        if let Ok(log_out) =
+                            run_git_stdout(repo_root, &["log", "--oneline", "-n", "12", &range])
+                        {
+                            snap.unpushed_commits = log_out
+                                .lines()
+                                .map(str::trim)
+                                .filter(|l| !l.is_empty())
+                                .map(str::to_string)
+                                .collect();
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
     let total_files = by_path.len();
     for (idx, (_, entry)) in by_path.into_iter().enumerate() {
         snap.total_additions += entry.additions;
@@ -444,7 +496,7 @@ pub(crate) fn render_diff_viewer(
             theme::ACCENT_RED,
             Color32::from_rgb(48, 22, 26),
         );
-        if ui.small_button("↻ Refresh Diff").clicked() {
+        if ui.small_button("Refresh Diff").clicked() {
             refresh_clicked = true;
         }
     });
@@ -755,6 +807,38 @@ mod tests {
         assert!(snap.diff_scope_label.contains("Unpushed"));
         assert_eq!(snap.files.len(), 1);
         assert_eq!(snap.files[0].path, "lib.rs");
+        assert_eq!(snap.files[0].additions, 1);
+        assert_eq!(snap.files[0].deletions, 1);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn falls_back_to_branch_commits_when_isolated_branch_has_no_upstream() {
+        let tmp = make_temp_dir("omega-gui-diff-isolated-branch");
+        let repo = tmp.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+
+        git_ok(&repo, &["init", "-q"]);
+        git_ok(&repo, &["config", "user.email", "diff@example.com"]);
+        git_ok(&repo, &["config", "user.name", "Omega Diff Test"]);
+        git_ok(&repo, &["checkout", "-q", "-b", "main"]);
+        fs::write(repo.join("billing.py"), "return price + qty\n").unwrap();
+        git_ok(&repo, &["add", "."]);
+        git_ok(&repo, &["commit", "-q", "-m", "initial"]);
+
+        // Switch to a brand-new isolated branch with no remote/upstream and auto-commit fix.
+        git_ok(&repo, &["checkout", "-q", "-b", "omega/fix-local-branch"]);
+        fs::write(repo.join("billing.py"), "return price * qty\n").unwrap();
+        git_ok(&repo, &["add", "billing.py"]);
+        git_ok(&repo, &["commit", "-q", "-m", "fix: multiply price * qty"]);
+
+        let snap = collect_repo_diff(&repo);
+        assert!(snap.error.is_none());
+        assert_eq!(snap.diff_scope_label, "Branch commits (main..HEAD)");
+        assert_eq!(snap.unpushed_commits.len(), 1);
+        assert_eq!(snap.files.len(), 1);
+        assert_eq!(snap.files[0].path, "billing.py");
         assert_eq!(snap.files[0].additions, 1);
         assert_eq!(snap.files[0].deletions, 1);
 

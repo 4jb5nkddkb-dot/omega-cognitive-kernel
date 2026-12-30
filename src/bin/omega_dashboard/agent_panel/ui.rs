@@ -58,7 +58,7 @@ impl AgentPanelState {
                     }
                 }
                 if ui
-                    .add_enabled(!self.is_hitl_running(), egui::Button::new("↻ Refresh"))
+                    .add_enabled(!self.is_hitl_running(), egui::Button::new("Refresh"))
                     .clicked()
                 {
                     self.reload();
@@ -130,6 +130,47 @@ impl AgentPanelState {
             ui.add_space(8.0);
         }
 
+        // Persistent outcome banner after Approve & Resume or Deny completes.
+        let mut dismiss_banner = false;
+        if let Some((kind, ref msg)) = self.last_hitl_banner {
+            let (bg, border, fg) = match kind {
+                super::HitlBannerKind::Success => (
+                    Color32::from_rgb(18, 46, 28),
+                    theme::ACCENT_GREEN,
+                    theme::ACCENT_GREEN,
+                ),
+                super::HitlBannerKind::Warning => (
+                    Color32::from_rgb(50, 34, 16),
+                    theme::ACCENT_AMBER,
+                    theme::ACCENT_AMBER,
+                ),
+                super::HitlBannerKind::Error => (
+                    Color32::from_rgb(56, 22, 26),
+                    theme::ACCENT_RED,
+                    theme::ACCENT_RED,
+                ),
+            };
+            egui::Frame::NONE
+                .fill(bg)
+                .stroke(Stroke::new(1.0, border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(msg).strong().color(fg));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Dismiss").clicked() {
+                                dismiss_banner = true;
+                            }
+                        });
+                    });
+                });
+            ui.add_space(8.0);
+        }
+        if dismiss_banner {
+            self.last_hitl_banner = None;
+        }
+
         // HITL approval action banner when any node is paused in WaitingApproval.
         let pending_hitl = self.waiting_hitl_nodes();
         let mut approve_target: Option<String> = None;
@@ -147,7 +188,7 @@ impl AgentPanelState {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format!(
-                                "⚠ HITL Approval Required ({} node waiting — fail-closed)",
+                                "! HITL Approval Required ({} node waiting — fail-closed)",
                                 pending_hitl.len()
                             ))
                             .strong()
@@ -208,7 +249,7 @@ impl AgentPanelState {
                                 .add_enabled(
                                     !busy,
                                     egui::Button::new(
-                                        RichText::new("✕ Deny (Fail-Closed)")
+                                        RichText::new("× Deny (Fail-Closed)")
                                             .color(theme::ACCENT_RED),
                                     ),
                                 )
@@ -604,7 +645,7 @@ fn render_node_inspector(
             } else {
                 ui.horizontal_wrapped(|ui| {
                     for dep in &node.depends_on {
-                        if ui.small_button(format!("↳ {dep}")).clicked() {
+                        if ui.small_button(format!("-> {dep}")).clicked() {
                             dep_jump = Some(dep.clone());
                         }
                     }

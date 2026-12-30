@@ -388,7 +388,7 @@ impl DashboardApp {
                         "w={:.3}  ok={}  fail={}  idle={}",
                         s.weight, s.success_count, s.fail_count, s.idle_steps
                     ));
-                    if ui.small_button("−").on_hover_text("weight −0.1").clicked() {
+                    if ui.small_button("-").on_hover_text("weight -0.1").clicked() {
                         nudges.push((s.name.clone(), (s.weight - 0.1).max(0.1)));
                     }
                     if ui.small_button("+").on_hover_text("weight +0.1").clicked() {

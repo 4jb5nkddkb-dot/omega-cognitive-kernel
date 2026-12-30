@@ -293,9 +293,9 @@ pub fn run_repo_fix_goal_with_hooks(
         system_prompt: concat!(
             "You are a bounded code bug-fixing planner. ",
             "Return ONLY a valid JSON object of the form ",
-            "{\"summary\":\"...\",\"patches\":[{\"relative_path\":\"...\",\"search\":\"exact unique snippet\",\"replace\":\"replacement\"}],\"diffs\":[{\"relative_path\":\"...\",\"unified_diff\":\"@@ -l,c +l,c @@\\n...\"}],\"creates\":[{\"relative_path\":\"...\",\"content\":\"...\"}]}. ",
-            "`patches`, `diffs`, and `creates` are each optional, but at least one must be non-empty. ",
-            "Use `patches` for concise single-location search/replace edits or `diffs` for multi-hunk unified diff edits against existing files. ",
+            "{\"summary\":\"...\",\"patches\":[{\"relative_path\":\"...\",\"search\":\"exact unique snippet\",\"replace\":\"replacement\"}],\"creates\":[{\"relative_path\":\"...\",\"content\":\"...\"}]}. ",
+            "Optionally, instead of `patches`, you may provide `diffs\":[{\"relative_path\":\"...\",\"unified_diff\":\"@@ -l,c +l,c @@\\n...\"}]` for multi-hunk edits against an existing file. ",
+            "For any given existing file, choose EITHER `patches` (preferred for small edits) OR `diffs` — NEVER emit both `patches` and `diffs` for the same relative_path, and omit unused arrays. ",
             "Every relative_path MUST stay inside the repository (no '..' or '.git'), ",
             "every search snippet MUST match exactly once in the target file, ",
             "every unified_diff MUST contain valid single-file @@ ... @@ hunks with exact context lines, ",
@@ -344,7 +344,7 @@ pub fn run_repo_fix_goal_with_hooks(
         })?,
         _ => Vec::new(),
     };
-    let diffs: Vec<ProposedDiff> = match parsed.get("diffs") {
+    let raw_diffs: Vec<ProposedDiff> = match parsed.get("diffs") {
         Some(val) if !val.is_null() => serde_json::from_value(val.clone()).map_err(|err| {
             OmegaError::SandboxRejection(format!("goal planner diffs JSON invalid: {err}"))
         })?,
@@ -356,7 +356,7 @@ pub fn run_repo_fix_goal_with_hooks(
         })?,
         _ => Vec::new(),
     };
-    if patches.is_empty() && diffs.is_empty() && creates.is_empty() {
+    if patches.is_empty() && raw_diffs.is_empty() && creates.is_empty() {
         return Err(OmegaError::SandboxRejection(
             "goal planner returned neither patches, diffs, nor creates".into(),
         ));
@@ -364,6 +364,7 @@ pub fn run_repo_fix_goal_with_hooks(
 
     // Fail-closed pre-flight validation of every proposed patch, diff, and created file before building PlanGraph.
     let mut target_files_set = BTreeSet::new();
+    let mut patched_paths = BTreeSet::new();
     for patch in &patches {
         let _ = handler.resolve_safe_path(&patch.relative_path)?;
         if patch.search.is_empty() {
@@ -372,12 +373,26 @@ pub fn run_repo_fix_goal_with_hooks(
                 patch.relative_path
             )));
         }
+        patched_paths.insert(patch.relative_path.clone());
         target_files_set.insert(patch.relative_path.clone());
     }
-    for diff in &diffs {
+    let mut diffs = Vec::with_capacity(raw_diffs.len());
+    for diff in raw_diffs {
         let _ = handler.resolve_safe_path(&diff.relative_path)?;
         let _ = parse_unified_diff(&diff.unified_diff)?;
+        if patched_paths.contains(&diff.relative_path) {
+            hooks.emit(
+                "goal",
+                "dedup_diff",
+                format!(
+                    "skipped redundant unified diff for '{}' already covered by search/replace patches",
+                    diff.relative_path
+                ),
+            );
+            continue;
+        }
         target_files_set.insert(diff.relative_path.clone());
+        diffs.push(diff);
     }
     let mut created_paths_set = BTreeSet::new();
     for create in &creates {

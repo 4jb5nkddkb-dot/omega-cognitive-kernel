@@ -691,12 +691,11 @@ where
             let mut rollback_targets: Vec<(Option<String>, Uuid)> = Vec::new();
             if let Some(cp_id) = captured_checkpoint {
                 rollback_targets.push((None, cp_id));
-            } else {
-                for (up_id, cp_id) in
-                    find_upstream_reversible_checkpoints(&graph, &node_snapshot.depends_on)
-                {
-                    rollback_targets.push((Some(up_id), cp_id));
-                }
+            }
+            for (up_id, cp_id) in
+                find_upstream_reversible_checkpoints(&graph, &node_snapshot.depends_on)
+            {
+                rollback_targets.push((Some(up_id), cp_id));
             }
             if !rollback_targets.is_empty() {
                 for (up_node_id, cp_id) in rollback_targets {
