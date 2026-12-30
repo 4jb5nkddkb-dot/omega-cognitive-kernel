@@ -495,7 +495,7 @@ def test_agent_runtime_v6_sandbox_probe_and_fail_closed_validation(tmp_path: Pat
     assert isinstance(probe["bwrap_available"], bool)
     assert isinstance(probe["seatbelt_available"], bool)
     assert isinstance(probe["docker_available"], bool)
-    assert probe["recommended"] in ("host", "bwrap", "seatbelt", "docker")
+    assert probe["recommended"] in ("host", "bwrap", "bubblewrap", "seatbelt", "docker")
     assert isinstance(probe["hard_sandbox_ready"], bool)
 
     repo = tmp_path / "repo"

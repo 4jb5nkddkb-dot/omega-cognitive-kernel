@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [6.8.0] - 2026-12-30
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v6.8.0.md).
+
+### Architecture Cleanup, Hotspot Modularization & Security Maintenance — Phase 1 (`#584`)
+- **Hotspot Modularization (`src/cli/args/`, `crates/omega-agent/src/runner/goal/`, `crates/omega-agent/src/sandbox/`, `src/runtime/mcp_client/`):** Split the last four 1,000+ line production hotspots into focused, single-responsibility submodules (all ≤ 605 lines) with zero public API or CLI changes: `src/cli/args/{mod,agent,mcp,runtime}.rs`, `crates/omega-agent/src/runner/goal/{mod,explore,plan_builder,mcp_context}.rs`, `crates/omega-agent/src/sandbox/{mod,spec,tests}.rs`, and `src/runtime/mcp_client/transport.rs` (matching `crates/omega-agent/src/mcp/{mod,transport,tests}.rs` structure and WASI `#[cfg(any(unix, windows))]` portability).
+- **Dependency Security Fix (`Cargo.lock`):** Upgraded `zbus` from `6.9.0` to `6.11.0` to resolve `RUSTSEC-2026-0740`.
+
+### Live OS/Container Hard-Sandbox Escape Verification & Multi-OS CI — Phase 2 (`#585`)
+- **Real Kernel/Container Escape & L4 Test Suite (`crates/omega-agent/tests/v68_live_sandbox_escape_tests.rs`):** Added 4 live integration tests verifying real enforcement across Linux `Bubblewrap` (`bwrap --unshare-all`), `Docker` containers, and macOS `Seatbelt` (`/usr/bin/sandbox-exec`): workspace writes succeed while host `$HOME`/`/usr` writes fail, `$HOME/.ssh` credential reads fail, ambient secrets are scrubbed, host `127.0.0.1` loopback listeners receive 0 connections, timeouts force-kill & clean up containers, `L4SandboxUnattended` completes scoped repo fixes while still gating `Destructive` `git_push` behind HITL, and `SkillSynthesizer` runs cleanly inside live hard sandboxes.
+- **Non-Root Docker UID:GID Mapping & macOS Seatbelt Canonical Paths (`crates/omega-agent/src/sandbox/spec.rs`, `crates/omega-agent/src/sandbox/mod.rs`):** Added non-root `--user <uid>:<gid>` via pure-`std` `MetadataExt` (zero `unsafe`) so `--cap-drop=ALL` containers write cleanly to mounted workspaces and `0o700` synthesized-skill dirs; emitted canonicalized macOS `/private/var` paths in Seatbelt SBPL profiles; switched `probe_docker()` to lightweight `docker version` RPC with 8s cap to eliminate busy-CI probe timeouts.
+- **Multi-OS CI Enforcement (`.github/workflows/ci.yml`):** Added fail-closed `live-sandbox-linux` (`bwrap` + `docker`) and `live-sandbox-macos` (`seatbelt`) CI jobs.
+
+### Multi-Language Real Bugfix Benchmark Suite & CI Regression — Phase 3 (`#586`)
+- **3-Ecosystem Benchmark Harness (`scripts/benchmark-multilang-repo-fix.py`, `scripts/test-benchmark-multilang.py`, `docs/BENCHMARK_MULTILANG.md`):** Drives compiled `omega-agent fix-repo --goal` across **Python** (`unittest`), **Rust** (`cargo test --quiet`), and **JavaScript / Node.js** (`node --test`) over 6 multi-file scenarios (7 total runs including Cold vs. Warm `HybridMemoryStore` A/B measuring 53.7% token savings, Rust & Python rollback self-healing, `--branch auto` + scoped `--commit-message` + `--pr-summary-out`, JS `git_push` HITL pause, and live `bwrap` execution), emitting structured JSON (`omega.multilang_benchmark.v1`) and Markdown reports, wired into CI.
+
 ## [6.7.0] - 2026-12-29
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v6.7.0.md).
