@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [6.9.1] - 2026-12-30
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v6.9.1.md).
+
+### Reliability, Rollback & Desktop GUI Polish (`#592`)
+- **Prevent Same-File `patches` + `diffs` Collision (`crates/omega-agent/src/runner/goal/mod.rs`):** Tightened the `--goal` Planner prompt to select either `patches` or `diffs` per file (never both) and added post-validation deduplication emitting `goal:dedup_diff` so smaller local models cannot self-sabotage by emitting both formats for the same file.
+- **Transitive LIFO Rollback on Failed Write Chains (`crates/omega-agent/src/executor/mod.rs`):** Unwinds both the failing write node's own checkpoint and all transitive upstream `Verified` `ReversibleWrite` checkpoints in LIFO order, restoring the working tree byte-for-byte with zero half-dirty residue.
+- **Isolated-Branch Diff Fallback for HITL Review (`src/bin/omega_dashboard/diff_view.rs`):** When a brand-new `omega/fix-*` branch has auto-committed changes and no remote upstream `@{u}` yet, falls back to `main..HEAD` / `master..HEAD` / `HEAD~1..HEAD` so HITL reviewers always see the colored diff before approving `git_push`.
+- **Persistent HITL Outcome Banner & Font-Safe GUI Icons (`src/bin/omega_dashboard/`):** Added a dismissible green/amber/red Approve/Deny outcome banner in `Plan & HITL Console` that survives `reload()`, and replaced missing-glyph emoji/dingbats with universal font-safe symbols across all dashboard panels.
+
 ## [6.9.0] - 2026-12-30
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v6.9.0.md).
