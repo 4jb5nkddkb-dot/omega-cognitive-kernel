@@ -161,7 +161,19 @@ impl CommandSandbox {
         // Block reads of common user credential stores even when file-read* is permitted for toolchains.
         if let Ok(home) = std::env::var("HOME") {
             let home_path = Path::new(&home);
+            let canonical_home = std::fs::canonicalize(home_path).ok();
+            let mut home_roots = Vec::new();
             if let Ok(safe_home) = validate_seatbelt_path(home_path) {
+                home_roots.push(safe_home.to_string());
+            }
+            if let Some(ref ch) = canonical_home {
+                if let Ok(safe_ch) = validate_seatbelt_path(ch) {
+                    if !home_roots.iter().any(|r| r == safe_ch) {
+                        home_roots.push(safe_ch.to_string());
+                    }
+                }
+            }
+            for safe_home in &home_roots {
                 for secret_rel in [".ssh", ".aws", ".gnupg", ".kube", ".config/gh", ".netrc"] {
                     profile.push_str(&format!(
                         "(deny file-read* (subpath \"{safe_home}/{secret_rel}\"))\n"
@@ -170,9 +182,19 @@ impl CommandSandbox {
             }
         }
 
-        profile.push_str(&format!(
-            "(allow file-write*\n  (subpath \"{ws}\")\n  (subpath \"/tmp\")\n  (subpath \"/private/tmp\")\n  (literal \"/dev/null\"))\n"
-        ));
+        let canonical_ws_buf = std::fs::canonicalize(workspace).ok();
+        let canonical_ws = canonical_ws_buf
+            .as_deref()
+            .and_then(|p| validate_seatbelt_path(p).ok())
+            .filter(|c| *c != ws);
+
+        profile.push_str(&format!("(allow file-write*\n  (subpath \"{ws}\")\n"));
+        if let Some(cws) = canonical_ws {
+            profile.push_str(&format!("  (subpath \"{cws}\")\n"));
+        }
+        profile.push_str(
+            "  (subpath \"/tmp\")\n  (subpath \"/private/tmp\")\n  (literal \"/dev/null\"))\n",
+        );
         if self.config.allow_network {
             profile.push_str("(allow network*)\n");
         } else {
@@ -226,6 +248,14 @@ impl CommandSandbox {
             format!("--pids-limit={}", self.config.pids_limit),
             format!("--memory={}m", self.config.memory_limit_mb),
         ];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = std::fs::metadata(workspace) {
+                docker_args.push("--user".into());
+                docker_args.push(format!("{}:{}", meta.uid(), meta.gid()));
+            }
+        }
         if !self.config.allow_network {
             docker_args.push("--network=none".into());
         }

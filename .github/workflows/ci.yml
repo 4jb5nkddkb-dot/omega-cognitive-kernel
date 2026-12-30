@@ -452,3 +452,73 @@ jobs:
           name: l2-benchmark
           path: l2-benchmark.json
           retention-days: 30
+
+  live-sandbox-linux:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
+    name: Live Hard Sandbox (Linux bwrap + Docker)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "stable"
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+
+      - name: Install Bubblewrap
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          bwrap --version
+
+      - name: Run live Bubblewrap escape and L4 tests
+        env:
+          OMEGA_REQUIRE_LIVE_SANDBOX: bwrap
+        run: cargo test --locked -p omega-cognitive-agent --test v68_live_sandbox_escape_tests -- --nocapture
+
+      - name: Pull python:3.12-slim for Docker hard sandbox
+        run: |
+          for attempt in 1 2 3 4 5; do
+            echo "Pulling python:3.12-slim (attempt $attempt/5)"
+            if docker pull python:3.12-slim; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "Failed to pull python:3.12-slim after 5 attempts" >&2
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+
+      - name: Run live Docker hard-sandbox escape and L4 tests
+        env:
+          OMEGA_REQUIRE_LIVE_SANDBOX: docker
+        run: cargo test --locked -p omega-cognitive-agent --test v68_live_sandbox_escape_tests -- --nocapture
+
+  live-sandbox-macos:
+    needs: changes
+    if: needs.changes.outputs.code_changed == 'true'
+    name: Live Hard Sandbox (macOS Seatbelt)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "stable"
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+
+      - name: Run live macOS Seatbelt escape and L4 tests
+        env:
+          OMEGA_REQUIRE_LIVE_SANDBOX: seatbelt
+        run: cargo test --locked -p omega-cognitive-agent --test v68_live_sandbox_escape_tests -- --nocapture
+
