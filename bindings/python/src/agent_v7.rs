@@ -1,0 +1,248 @@
+//! `AgentRuntimeV7` Python SDK (`v7.0`):
+//! - Zero-config repository ecosystem inspection (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `.mcp.json`)
+//! - Controlled multi-turn ReAct bug-fixing loop with Dual-Model Cascade & LIFO rollback
+
+use crate::error::{PyResult, PythonBindingError};
+use omega_cognitive_kernel::agent::{
+    inspect_repo_ecosystem_json, parse_autonomy_level, resolve_cli_fast_tier_options,
+    resolve_cli_llm_options, run_repo_fix_react, run_repo_fix_react_with_router, ReactFixOptions,
+    ReasoningBackend, ReasoningRequest, ReasoningResponse, ReasoningRole, ReasoningRouter,
+    RepoFixOptions, RepoFixRunHooks, SandboxConfig, SandboxMode,
+};
+use omega_cognitive_kernel::contracts::AutonomyLevel;
+use omega_cognitive_kernel::error::OmegaError;
+use pyo3::prelude::*;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub(crate) fn json_value_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
+    let raw = serde_json::to_string(value).map_err(PythonBindingError::Serde)?;
+    let json_mod = py
+        .import("json")
+        .map_err(|e| PythonBindingError::InvalidArgument(format!("import json: {e}")))?;
+    let parsed = json_mod
+        .call_method1("loads", (raw,))
+        .map_err(|e| PythonBindingError::InvalidArgument(format!("json.loads: {e}")))?;
+    Ok(parsed.unbind())
+}
+
+struct PyCallbackBackend {
+    label: String,
+    callback: Py<PyAny>,
+}
+
+impl ReasoningBackend for PyCallbackBackend {
+    fn backend_name(&self) -> &str {
+        &self.label
+    }
+
+    fn complete(
+        &self,
+        request: &ReasoningRequest,
+    ) -> omega_cognitive_kernel::error::Result<ReasoningResponse> {
+        let role = match request.role {
+            ReasoningRole::Fast => "fast",
+            ReasoningRole::Planner => "planner",
+            ReasoningRole::Verifier => "verifier",
+        };
+        Python::attach(|py| {
+            let res = self
+                .callback
+                .call1(
+                    py,
+                    (
+                        role,
+                        request.system_prompt.as_str(),
+                        request.user_prompt.as_str(),
+                    ),
+                )
+                .map_err(|e| {
+                    OmegaError::ExecutionBlocked(format!("Python ReAct callback failed: {e}"))
+                })?;
+            let text: String = res.extract(py).map_err(|e| {
+                OmegaError::Config(format!("Python ReAct callback must return str: {e}"))
+            })?;
+            Ok(ReasoningResponse {
+                content: text,
+                tokens_used: 120,
+                cost_micros: 0,
+            })
+        })
+    }
+}
+
+/// High-level `v7.0` Autonomous Agent Runtime facade for Python.
+#[pyclass]
+pub struct AgentRuntimeV7 {
+    default_level: AutonomyLevel,
+}
+
+#[pymethods]
+impl AgentRuntimeV7 {
+    /// Creates a new `AgentRuntimeV7` defaulting to `l2_bounded_reversible`.
+    #[new]
+    #[pyo3(signature = (autonomy_level = "l2_bounded_reversible"))]
+    pub fn new(autonomy_level: &str) -> PyResult<Self> {
+        let level = parse_autonomy_level(autonomy_level).map_err(PythonBindingError::from)?;
+        Ok(Self {
+            default_level: level,
+        })
+    }
+
+    /// Returns the configured default autonomy level string.
+    #[getter]
+    pub fn autonomy_level(&self) -> &'static str {
+        self.default_level.as_str()
+    }
+
+    /// Inspects repository ecosystem files (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `.mcp.json`)
+    /// fail-closed (never auto-executes `.mcp.json` servers and strips raw inline tokens).
+    #[pyo3(signature = (repo_root, query = None))]
+    pub fn inspect_repo_ecosystem(
+        &self,
+        py: Python<'_>,
+        repo_root: PathBuf,
+        query: Option<String>,
+    ) -> PyResult<Py<PyAny>> {
+        let raw = py.detach(move || {
+            inspect_repo_ecosystem_json(&repo_root, query.as_deref())
+                .map_err(PythonBindingError::from)
+        })?;
+        let value: Value = serde_json::from_str(&raw)?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Runs the controlled multi-turn ReAct loop (`v7.0`) driven by Python callbacks with
+    /// optional Dual-Model Cascade (`fast_callback`), `AutonomyPolicy`, and LIFO rollback.
+    #[pyo3(signature = (repo_root, objective, test_command, planner_callback, fast_callback = None, max_turns = 8, max_writes = 8, create_branch = None, commit_message = None, cascade_escalate_after_failures = 2))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_react_fix_callback(
+        &self,
+        py: Python<'_>,
+        repo_root: PathBuf,
+        objective: String,
+        test_command: Vec<String>,
+        planner_callback: Py<PyAny>,
+        fast_callback: Option<Py<PyAny>>,
+        max_turns: usize,
+        max_writes: usize,
+        create_branch: Option<String>,
+        commit_message: Option<String>,
+        cascade_escalate_after_failures: u32,
+    ) -> PyResult<Py<PyAny>> {
+        let planner = Arc::new(PyCallbackBackend {
+            label: "python-planner".into(),
+            callback: planner_callback,
+        });
+        let mut router = ReasoningRouter::new();
+        router.register_backend(ReasoningRole::Planner, Arc::clone(&planner) as _);
+        if let Some(fast_cb) = fast_callback {
+            let fast = Arc::new(PyCallbackBackend {
+                label: "python-fast".into(),
+                callback: fast_cb,
+            });
+            router.register_backend(ReasoningRole::Fast, fast);
+        }
+        router.register_backend(ReasoningRole::Fast, planner);
+
+        let opts = ReactFixOptions {
+            objective,
+            test_command,
+            max_turns,
+            max_write_actions: max_writes,
+            create_branch,
+            commit_message,
+            cascade_escalate_after_failures,
+            base: RepoFixOptions {
+                level: self.default_level,
+                ..RepoFixOptions::default()
+            },
+            ..ReactFixOptions::default()
+        };
+        let report = py.detach(move || {
+            run_repo_fix_react_with_router(
+                &repo_root,
+                &opts,
+                Arc::new(router),
+                &RepoFixRunHooks::default(),
+            )
+            .map_err(PythonBindingError::from)
+        })?;
+        let value = serde_json::to_value(&report)?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Runs the controlled multi-turn ReAct loop (`v7.0`) against live HTTP LLM endpoints with
+    /// optional Dual-Model Cascade (`fast_llm_*`) and pluggable hard sandbox.
+    #[pyo3(signature = (repo_root, objective, test_command, llm_provider = "auto".to_string(), llm_base_url = None, llm_model = None, llm_api_key_env = None, fast_llm_provider = "auto".to_string(), fast_llm_base_url = None, fast_llm_model = None, fast_llm_api_key_env = None, max_turns = 8, max_writes = 8, sandbox_mode = "host".to_string(), allow_insecure_http = false))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_react_fix_http(
+        &self,
+        py: Python<'_>,
+        repo_root: PathBuf,
+        objective: String,
+        test_command: Vec<String>,
+        llm_provider: String,
+        llm_base_url: Option<String>,
+        llm_model: Option<String>,
+        llm_api_key_env: Option<String>,
+        fast_llm_provider: String,
+        fast_llm_base_url: Option<String>,
+        fast_llm_model: Option<String>,
+        fast_llm_api_key_env: Option<String>,
+        max_turns: usize,
+        max_writes: usize,
+        sandbox_mode: String,
+        allow_insecure_http: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let mode = SandboxMode::parse(&sandbox_mode).map_err(PythonBindingError::from)?;
+        let mut llm = resolve_cli_llm_options(
+            &llm_provider,
+            llm_base_url.as_deref(),
+            llm_model.as_deref(),
+            None,
+            llm_api_key_env.as_deref(),
+            60,
+            0,
+            0,
+            allow_insecure_http,
+        )
+        .map_err(PythonBindingError::from)?;
+        let fast_tier = resolve_cli_fast_tier_options(
+            &fast_llm_provider,
+            fast_llm_base_url.as_deref(),
+            fast_llm_model.as_deref(),
+            fast_llm_api_key_env.as_deref(),
+            60,
+            0,
+            0,
+            allow_insecure_http,
+        )
+        .map_err(PythonBindingError::from)?;
+        if let (Some(ref mut primary), Some(fast)) = (&mut llm, fast_tier) {
+            primary.fast_tier = Some(fast);
+        }
+        let opts = ReactFixOptions {
+            objective,
+            test_command,
+            max_turns,
+            max_write_actions: max_writes,
+            base: RepoFixOptions {
+                level: self.default_level,
+                llm,
+                sandbox: SandboxConfig {
+                    mode,
+                    ..SandboxConfig::default()
+                },
+                ..RepoFixOptions::default()
+            },
+            ..ReactFixOptions::default()
+        };
+        let report = py.detach(move || {
+            run_repo_fix_react(&repo_root, &opts).map_err(PythonBindingError::from)
+        })?;
+        let value = serde_json::to_value(&report)?;
+        json_value_to_py(py, &value)
+    }
+}

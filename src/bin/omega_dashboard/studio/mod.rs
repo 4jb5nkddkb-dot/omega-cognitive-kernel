@@ -24,6 +24,7 @@ mod pr_modal;
 #[cfg(test)]
 mod tests;
 mod ui;
+mod v7_cascade;
 
 #[cfg(test)]
 pub(crate) use helpers::detect_default_test_command;
@@ -196,6 +197,7 @@ pub(crate) struct StudioPanelState {
     pub sandbox_mode: SandboxMode,
     pub sandbox_image: String,
     pub mcp_panel: crate::mcp_panel::McpPanelState,
+    pub v7_cascade: v7_cascade::V7CascadeState,
     pub follow_up_input: String,
     pub pr_summary_markdown: Option<String>,
     pub pr_modal: pr_modal::PrCreateModalState,
@@ -258,6 +260,7 @@ impl Default for StudioPanelState {
             sandbox_mode: SandboxMode::Host,
             sandbox_image: DEFAULT_SANDBOX_DOCKER_IMAGE.to_string(),
             mcp_panel: crate::mcp_panel::McpPanelState::default(),
+            v7_cascade: v7_cascade::V7CascadeState::default(),
             follow_up_input: String::new(),
             pr_summary_markdown: None,
             pr_modal: pr_modal::PrCreateModalState::default(),
@@ -437,6 +440,7 @@ impl StudioPanelState {
             self.sandbox_image = prefs.sandbox_image.trim().to_string();
         }
         self.mcp_panel.apply_prefs(&prefs.mcp_servers);
+        self.v7_cascade.apply_prefs(prefs);
         self.sync_keyring_for_current_provider();
     }
 
@@ -455,6 +459,7 @@ impl StudioPanelState {
         out.sandbox_mode = self.sandbox_mode.as_str().to_string();
         out.sandbox_image = self.sandbox_image.trim().to_string();
         out.mcp_servers = self.mcp_panel.export_prefs();
+        self.v7_cascade.export_prefs(&mut out);
         if !self.repo_path.trim().is_empty() {
             out.push_recent_repo(&self.repo_path);
         }
@@ -480,6 +485,11 @@ impl StudioPanelState {
         } else {
             "Selected folder is not a Git repository (missing .git).".into()
         };
+        if summary.is_git_repo {
+            self.v7_cascade.refresh_ecosystem_badge(path);
+        } else {
+            self.v7_cascade.ecosystem_badge = None;
+        }
         self.repo_summary = Some(summary);
         self.last_error = None;
     }
@@ -634,6 +644,12 @@ impl StudioPanelState {
             .validate()
             .map_err(|e| format!("Invalid sandbox configuration: {e}"))?;
 
+        let fast_tier = self.v7_cascade.build_fast_tier(self.allow_insecure_http)?;
+        let llm = llm.map(|mut primary| {
+            primary.fast_tier = fast_tier;
+            primary
+        });
+
         Ok((
             repo_root,
             state_path,
@@ -747,6 +763,10 @@ impl StudioPanelState {
             detail: format!("launching {label} on {}", repo_root.display()),
         });
 
+        let react_turns = (self.v7_cascade.execution_mode
+            == v7_cascade::StudioExecutionMode::ReactMultiTurn)
+            .then_some(self.v7_cascade.react_max_turns);
+
         thread::spawn(move || {
             let run_start = Instant::now();
             let hooks = RepoFixRunHooks {
@@ -758,8 +778,13 @@ impl StudioPanelState {
                     let _ = token_tx.send(delta.to_string());
                 })),
             };
-            let result = run_repo_fix_goal_with_hooks(&repo_root, &state_path, &opts, &hooks)
-                .map_err(|e| format!("{e}"));
+            let result = match react_turns {
+                Some(turns) => {
+                    v7_cascade::run_react_as_plan_report(&repo_root, &opts, turns, &hooks)
+                }
+                None => run_repo_fix_goal_with_hooks(&repo_root, &state_path, &opts, &hooks)
+                    .map_err(|e| format!("{e}")),
+            };
             let _ = tx.send(StudioRunFinished {
                 repo_root,
                 state_path,

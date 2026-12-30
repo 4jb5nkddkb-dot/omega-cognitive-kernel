@@ -55,11 +55,13 @@ pub mod plan_store;
 pub mod planner;
 /// Multi-tier `ReasoningRouter` (`Fast`/`Planner`/`Verifier`) with failover and schema repair.
 pub mod reasoning;
+/// Zero-config repository ecosystem loader (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `.mcp.json`).
+pub mod repo_config;
 /// Real Git repository bug-fixing handler (`v6.0` North Star Benchmark).
 pub mod repo_fix;
 /// Zero-dependency multi-language repository symbol index and compact Repo Map (`v6.9.0`).
 pub mod repo_map;
-/// Shared CLI/SDK runner, native `--goal` PlanGraph generator, and HITL resume helpers.
+/// Shared CLI/SDK runner, native `--goal` PlanGraph generator, controlled ReAct loop, and HITL resume helpers.
 pub mod runner;
 /// Pluggable OS and container hard-sandbox execution layer (`Bubblewrap`, `Seatbelt`, `Docker`).
 pub mod sandbox;
@@ -111,6 +113,12 @@ pub use reasoning::{
     ReasoningRole, ReasoningRouter, SchemaFieldType, StructuredSchema, TokenStreamCallback,
     VerificationVerdict,
 };
+pub use repo_config::{
+    inspect_repo_ecosystem_json, load_repo_ecosystem_config,
+    load_repo_ecosystem_config_with_handler, RepoEcosystemConfig, RepoInstructionFile,
+    RepoMcpServerSpec, RepoMcpTransportKind, RepoSkillDoc, DEFAULT_ECOSYSTEM_PROMPT_BYTES,
+    MAX_DISCOVERED_SKILLS, MAX_INSTRUCTION_FILE_BYTES, MAX_MCP_JSON_BYTES, MAX_SKILL_FILE_BYTES,
+};
 pub use repo_fix::{
     apply_unified_diff, build_repo_bugfix_plan, default_isolated_branch_name, parse_unified_diff,
     validate_safe_git_ref, validate_safe_new_branch_name, GitRepoHandler, RepoFixAction,
@@ -128,12 +136,16 @@ pub use runner::{
     consolidate_memory_file, create_github_pr, deny_repo_fix_hitl, discover_mcp_tools,
     discover_mcp_tools_json, evaluate_autonomy, init_git_repository, inspect_repo_world_json,
     parse_autonomy_level, parse_risk_tier, probe_sandboxes_json, render_plan_dag_ascii,
-    render_top_view, render_v6_contract_json, resolve_cli_llm_options, resolve_llm_protocol,
-    resume_repo_fix_hitl, run_repo_fix_goal, run_repo_fix_goal_with_hooks,
-    run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GitHubPrCreateOptions,
-    GitHubPrCreateReport, GoalFixOptions, McpDiscoverOptions, McpDiscoveredToolReport,
-    McpDiscoveryReport, McpServerAttachment, RepoFixLlmOptions, RepoFixOptions, RepoFixRunHooks,
-    DEFAULT_RUNNER_LLM_TIMEOUT_SECS, MAX_PR_BODY_BYTES, MAX_PR_TITLE_BYTES,
+    render_top_view, render_v6_contract_json, resolve_cli_fast_tier_options,
+    resolve_cli_llm_options, resolve_llm_protocol, resume_repo_fix_hitl, run_repo_fix_goal,
+    run_repo_fix_goal_with_hooks, run_repo_fix_plan_with_options, run_repo_fix_react,
+    run_repo_fix_react_with_hooks, run_repo_fix_react_with_router, start_collab_server,
+    validate_plan_file, GitHubPrCreateOptions, GitHubPrCreateReport, GoalFixOptions,
+    LlmTierEndpoint, McpDiscoverOptions, McpDiscoveredToolReport, McpDiscoveryReport,
+    McpServerAttachment, ReactFixOptions, ReactRunOutcome, ReactRunReport, ReactTurnRecord,
+    RepoFixLlmOptions, RepoFixOptions, RepoFixRunHooks, DEFAULT_REACT_MAX_TURNS,
+    DEFAULT_REACT_MAX_WRITES, DEFAULT_RUNNER_LLM_TIMEOUT_SECS, MAX_PR_BODY_BYTES,
+    MAX_PR_TITLE_BYTES, MAX_REACT_TURNS, MAX_REACT_WRITES,
 };
 pub use sandbox::{
     probe_available_sandboxes, validate_docker_image_name, CommandSandbox, SandboxBackendKind,

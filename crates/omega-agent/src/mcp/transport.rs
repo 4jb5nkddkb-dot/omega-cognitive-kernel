@@ -243,7 +243,8 @@ impl McpTransport for StdioMcpTransport {
 /// Streamable HTTP / JSON-RPC 2.0 MCP transport (available under the `http-llm` feature).
 ///
 /// Enforces fail-closed HTTPS on non-loopback hosts, disables redirects, caps response
-/// payloads to [`MAX_MCP_RESPONSE_BYTES`], and redacts Bearer tokens from `Debug`.
+/// payloads to [`MAX_MCP_RESPONSE_BYTES`], tracks `Mcp-Session-Id` across requests per
+/// MCP `2025-03-26` Streamable HTTP, and redacts Bearer tokens from `Debug`.
 #[cfg(feature = "http-llm")]
 pub struct HttpMcpTransport {
     server: String,
@@ -251,6 +252,7 @@ pub struct HttpMcpTransport {
     bearer_token: Option<String>,
     timeout_secs: u64,
     next_id: AtomicU64,
+    session_id: std::sync::RwLock<Option<String>>,
     agent: ureq::Agent,
 }
 
@@ -265,6 +267,7 @@ impl std::fmt::Debug for HttpMcpTransport {
                 &self.bearer_token.as_ref().map(|_| "[REDACTED]"),
             )
             .field("timeout_secs", &self.timeout_secs)
+            .field("has_session_id", &self.session_id().is_some())
             .finish()
     }
 }
@@ -296,8 +299,65 @@ impl HttpMcpTransport {
             bearer_token,
             timeout_secs: timeout,
             next_id: AtomicU64::new(1),
+            session_id: std::sync::RwLock::new(None),
             agent,
         })
+    }
+
+    /// Returns the currently negotiated `Mcp-Session-Id`, if any.
+    pub fn session_id(&self) -> Option<String> {
+        self.session_id.read().ok().and_then(|guard| guard.clone())
+    }
+
+    /// Runs the stateful MCP `2025-03-26` Streamable HTTP handshake (`initialize` +
+    /// `notifications/initialized`), capturing any `Mcp-Session-Id` returned by the server.
+    pub fn initialize_session(&self) -> Result<Value> {
+        let result = self.rpc_call(
+            "initialize",
+            json!({
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {
+                    "name": "omega-cognitive-agent",
+                    "version": env!("CARGO_PKG_VERSION"),
+                }
+            }),
+        )?;
+        let notif = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+            "params": {}
+        });
+        if let Ok(payload) = serde_json::to_string(&notif) {
+            let mut req = self
+                .agent
+                .post(&self.endpoint_url)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", MCP_PROTOCOL_VERSION);
+            if let Some(ref token) = self.bearer_token {
+                req = req.header("Authorization", &format!("Bearer {token}"));
+            }
+            if let Some(ref sid) = self.session_id() {
+                req = req.header("Mcp-Session-Id", sid);
+            }
+            let _ = req.send(payload.as_str());
+        }
+        Ok(result)
+    }
+
+    fn record_session_id(&self, raw: &str) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty()
+            && trimmed.len() <= 256
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && b != b'\r' && b != b'\n')
+        {
+            if let Ok(mut guard) = self.session_id.write() {
+                *guard = Some(trimmed.to_string());
+            }
+        }
     }
 }
 
@@ -328,6 +388,9 @@ impl McpTransport for HttpMcpTransport {
         if let Some(ref token) = self.bearer_token {
             req = req.header("Authorization", &format!("Bearer {token}"));
         }
+        if let Some(ref sid) = self.session_id() {
+            req = req.header("Mcp-Session-Id", sid);
+        }
 
         let mut resp = req.send(payload.as_str()).map_err(|e| {
             OmegaError::ExecutionBlocked(format!(
@@ -336,6 +399,13 @@ impl McpTransport for HttpMcpTransport {
             ))
         })?;
         let status = resp.status().as_u16();
+        if let Some(sid_hdr) = resp
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+        {
+            self.record_session_id(sid_hdr);
+        }
         let mut raw_bytes = Vec::new();
         resp.body_mut()
             .as_reader()

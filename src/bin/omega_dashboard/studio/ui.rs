@@ -336,6 +336,8 @@ impl StudioPanelState {
                             .color(ACCENT_AMBER),
                         );
                     }
+                    let running = self.is_running();
+                    self.v7_cascade.render_ui(ui, running);
 
                     ui.separator();
                     ui.label(

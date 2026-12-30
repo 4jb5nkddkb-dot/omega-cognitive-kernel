@@ -220,6 +220,87 @@ pub(crate) enum AgentAction {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect discovered repository ecosystem files (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `.mcp.json`) fail-closed.
+    RepoConfig {
+        /// Path to the target Git repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Optional focus query to rank matching `SKILL.md` skills.
+        #[arg(long)]
+        query: Option<String>,
+    },
+    /// Run a controlled multi-turn ReAct bug-fixing loop with Dual-Model Cascade, `AutonomyPolicy`, and LIFO rollback (`v7.0`).
+    ReactFix(Box<ReactFixArgs>),
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ReactFixArgs {
+    /// Path to the target Git repository root.
+    #[arg(long)]
+    pub(crate) repo: PathBuf,
+    /// Natural-language bug-fixing objective.
+    #[arg(long)]
+    pub(crate) goal: String,
+    /// Verification test command argv (single quoted string or repeated flags).
+    #[arg(long = "test-cmd", num_args = 1..)]
+    pub(crate) test_cmd: Vec<String>,
+    /// Maximum multi-turn iterations allowed (`1..=24`).
+    #[arg(long, default_value_t = 8)]
+    pub(crate) max_turns: usize,
+    /// Maximum file-mutating tool actions allowed (`1..=16`).
+    #[arg(long, default_value_t = 8)]
+    pub(crate) max_writes: usize,
+    /// Autonomy level (defaults to `l2_bounded_reversible`).
+    #[arg(long, default_value = "l2_bounded_reversible")]
+    pub(crate) level: String,
+    /// Primary LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`).
+    #[arg(long, default_value = "auto")]
+    pub(crate) llm_provider: String,
+    /// Primary LLM base URL.
+    #[arg(long)]
+    pub(crate) llm_base_url: Option<String>,
+    /// Primary Planner model name.
+    #[arg(long)]
+    pub(crate) llm_model: Option<String>,
+    /// Environment variable holding primary API key.
+    #[arg(long)]
+    pub(crate) llm_api_key_env: Option<String>,
+    /// Optional secondary fast/local LLM provider for Dual-Model Cascade (`auto`, `openai`, `anthropic`, `gemini`).
+    #[arg(long, default_value = "auto")]
+    pub(crate) fast_llm_provider: String,
+    /// Optional secondary fast/local LLM base URL (e.g. `http://127.0.0.1:11434/v1`).
+    #[arg(long)]
+    pub(crate) fast_llm_base_url: Option<String>,
+    /// Optional secondary fast/local model identifier (e.g. `qwen2.5-coder:7b`).
+    #[arg(long)]
+    pub(crate) fast_llm_model: Option<String>,
+    /// Optional environment variable name for secondary fast/local API key.
+    #[arg(long)]
+    pub(crate) fast_llm_api_key_env: Option<String>,
+    /// Optional isolated Git branch to create before edits (`auto` generates `omega/fix-<id>`).
+    #[arg(long)]
+    pub(crate) branch: Option<String>,
+    /// Optional local commit message applied after independent tests pass.
+    #[arg(long)]
+    pub(crate) commit_message: Option<String>,
+    /// Optional repository-relative subdirectory scope.
+    #[arg(long)]
+    pub(crate) repo_subdir: Option<String>,
+    /// Optional fail-closed cumulative token cap.
+    #[arg(long)]
+    pub(crate) max_tokens: Option<u64>,
+    /// Optional fail-closed cumulative cost cap in micro-USD.
+    #[arg(long)]
+    pub(crate) max_cost_micros: Option<u64>,
+    /// Allow plaintext `http://` to non-loopback hosts.
+    #[arg(long)]
+    pub(crate) allow_insecure_http: bool,
+    /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    #[arg(long, default_value = "host")]
+    pub(crate) sandbox: String,
+    /// Docker image used when Docker sandbox is active.
+    #[arg(long, default_value = "python:3.12-slim")]
+    pub(crate) sandbox_image: String,
 }
 
 #[derive(Debug, clap::Args)]

@@ -13,15 +13,20 @@ use omega_core::AutonomyLevel;
 use std::path::Path;
 
 pub use omega_agent::reasoning::LlmApiProtocol;
+pub use omega_agent::repo_config::{
+    inspect_repo_ecosystem_json, load_repo_ecosystem_config, RepoEcosystemConfig,
+};
 pub use omega_agent::repo_map::{
     build_repo_map, RepoFileSummary, RepoMap, RepoMapOptions, RepoSymbol, RepoSymbolKind,
     DEFAULT_REPO_MAP_MAX_BYTES, DEFAULT_REPO_MAP_MAX_FILES, DEFAULT_REPO_MAP_MAX_SYMBOLS_PER_FILE,
 };
 pub use omega_agent::runner::{
     build_pr_summary_markdown, collect_follow_up_context, create_github_pr, init_git_repository,
-    resolve_cli_llm_options, resolve_llm_protocol, GitHubPrCreateOptions, GitHubPrCreateReport,
-    GoalFixOptions, McpDiscoverOptions, McpDiscoveredToolReport, McpDiscoveryReport,
-    McpServerAttachment, RepoFixLlmOptions, RepoFixOptions,
+    resolve_cli_fast_tier_options, resolve_cli_llm_options, resolve_llm_protocol,
+    run_repo_fix_react, GitHubPrCreateOptions, GitHubPrCreateReport, GoalFixOptions,
+    LlmTierEndpoint, McpDiscoverOptions, McpDiscoveredToolReport, McpDiscoveryReport,
+    McpServerAttachment, ReactFixOptions, ReactRunOutcome, ReactRunReport, RepoFixLlmOptions,
+    RepoFixOptions, DEFAULT_REACT_MAX_TURNS, DEFAULT_REACT_MAX_WRITES,
 };
 pub use omega_agent::sandbox::{
     CommandSandbox, SandboxBackendKind, SandboxConfig, SandboxMode, SandboxProbeReport,

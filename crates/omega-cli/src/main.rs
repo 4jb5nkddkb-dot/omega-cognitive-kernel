@@ -5,11 +5,13 @@ use clap::{Parser, Subcommand};
 use omega_cli::{
     build_pr_summary_markdown, build_repo_map, collect_follow_up_context, consolidate_memory_file,
     create_github_pr, deny_repo_fix_hitl, discover_mcp_tools_json, evaluate_autonomy,
-    inspect_repo_world_json, normalize_test_command, parse_autonomy_level, parse_risk_tier,
-    probe_sandboxes_json, render_top_view, render_v6_contract_json, resolve_cli_llm_options,
-    resume_repo_fix_hitl, run_repo_fix_goal, run_repo_fix_plan_with_options, start_collab_server,
-    validate_plan_file, GitHubPrCreateOptions, GoalFixOptions, McpDiscoverOptions,
-    McpServerAttachment, RepoFixOptions, RepoMapOptions, SandboxConfig, SandboxMode,
+    inspect_repo_ecosystem_json, inspect_repo_world_json, normalize_test_command,
+    parse_autonomy_level, parse_risk_tier, probe_sandboxes_json, render_top_view,
+    render_v6_contract_json, resolve_cli_fast_tier_options, resolve_cli_llm_options,
+    resume_repo_fix_hitl, run_repo_fix_goal, run_repo_fix_plan_with_options, run_repo_fix_react,
+    start_collab_server, validate_plan_file, GitHubPrCreateOptions, GoalFixOptions,
+    McpDiscoverOptions, McpServerAttachment, ReactFixOptions, RepoFixOptions, RepoMapOptions,
+    SandboxConfig, SandboxMode, DEFAULT_REACT_MAX_TURNS, DEFAULT_REACT_MAX_WRITES,
     DEFAULT_REPO_MAP_MAX_BYTES, DEFAULT_REPO_MAP_MAX_FILES, DEFAULT_REPO_MAP_MAX_SYMBOLS_PER_FILE,
     DEFAULT_SANDBOX_DOCKER_IMAGE,
 };
@@ -247,6 +249,87 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect discovered repository ecosystem files (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `.mcp.json`) fail-closed.
+    RepoConfig {
+        /// Path to the target Git repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Optional focus query to rank matching `SKILL.md` skills.
+        #[arg(long)]
+        query: Option<String>,
+    },
+    /// Run a controlled multi-turn ReAct bug-fixing loop with Dual-Model Cascade, `AutonomyPolicy`, and LIFO rollback (`v7.0`).
+    ReactFix(Box<ReactFixArgs>),
+}
+
+#[derive(Debug, clap::Args)]
+struct ReactFixArgs {
+    /// Path to the target Git repository root.
+    #[arg(long)]
+    repo: PathBuf,
+    /// Natural-language bug-fixing objective.
+    #[arg(long)]
+    goal: String,
+    /// Verification test command argv (single quoted string or repeated flags).
+    #[arg(long = "test-cmd", num_args = 1..)]
+    test_cmd: Vec<String>,
+    /// Maximum multi-turn iterations allowed (`1..=24`).
+    #[arg(long, default_value_t = DEFAULT_REACT_MAX_TURNS)]
+    max_turns: usize,
+    /// Maximum file-mutating tool actions allowed (`1..=16`).
+    #[arg(long, default_value_t = DEFAULT_REACT_MAX_WRITES)]
+    max_writes: usize,
+    /// Autonomy level (defaults to `l2_bounded_reversible`).
+    #[arg(long, default_value = "l2_bounded_reversible")]
+    level: String,
+    /// Primary LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`).
+    #[arg(long, default_value = "auto")]
+    llm_provider: String,
+    /// Primary LLM base URL.
+    #[arg(long)]
+    llm_base_url: Option<String>,
+    /// Primary Planner model name.
+    #[arg(long)]
+    llm_model: Option<String>,
+    /// Environment variable holding primary API key.
+    #[arg(long)]
+    llm_api_key_env: Option<String>,
+    /// Optional secondary fast/local LLM provider for Dual-Model Cascade (`auto`, `openai`, `anthropic`, `gemini`).
+    #[arg(long, default_value = "auto")]
+    fast_llm_provider: String,
+    /// Optional secondary fast/local LLM base URL (e.g. `http://127.0.0.1:11434/v1`).
+    #[arg(long)]
+    fast_llm_base_url: Option<String>,
+    /// Optional secondary fast/local model identifier (e.g. `qwen2.5-coder:7b`).
+    #[arg(long)]
+    fast_llm_model: Option<String>,
+    /// Optional environment variable name for secondary fast/local API key.
+    #[arg(long)]
+    fast_llm_api_key_env: Option<String>,
+    /// Optional isolated Git branch to create before edits (`auto` generates `omega/fix-<id>`).
+    #[arg(long)]
+    branch: Option<String>,
+    /// Optional local commit message applied after independent tests pass.
+    #[arg(long)]
+    commit_message: Option<String>,
+    /// Optional repository-relative subdirectory scope.
+    #[arg(long)]
+    repo_subdir: Option<String>,
+    /// Optional fail-closed cumulative token cap.
+    #[arg(long)]
+    max_tokens: Option<u64>,
+    /// Optional fail-closed cumulative cost cap in micro-USD.
+    #[arg(long)]
+    max_cost_micros: Option<u64>,
+    /// Allow plaintext `http://` to non-loopback hosts.
+    #[arg(long)]
+    allow_insecure_http: bool,
+    /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    #[arg(long, default_value = "host")]
+    sandbox: String,
+    /// Docker image used when Docker sandbox is active.
+    #[arg(long, default_value = DEFAULT_SANDBOX_DOCKER_IMAGE)]
+    sandbox_image: String,
 }
 
 #[derive(Debug, clap::Args)]
@@ -713,6 +796,71 @@ fn main() -> Result<()> {
             } else {
                 println!("{}", report.stdout);
             }
+        }
+        Command::RepoConfig { repo, query } => {
+            let out = inspect_repo_ecosystem_json(&repo, query.as_deref())
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("{out}");
+        }
+        Command::ReactFix(args) => {
+            let level = parse_autonomy_level(&args.level)?;
+            let sandbox_mode =
+                SandboxMode::parse(&args.sandbox).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let sandbox_cfg = SandboxConfig {
+                mode: sandbox_mode,
+                docker_image: args.sandbox_image,
+                ..SandboxConfig::default()
+            };
+            let mut llm = resolve_cli_llm_options(
+                &args.llm_provider,
+                args.llm_base_url.as_deref(),
+                args.llm_model.as_deref(),
+                None,
+                args.llm_api_key_env.as_deref(),
+                60,
+                0,
+                0,
+                args.allow_insecure_http,
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let fast_tier = resolve_cli_fast_tier_options(
+                &args.fast_llm_provider,
+                args.fast_llm_base_url.as_deref(),
+                args.fast_llm_model.as_deref(),
+                args.fast_llm_api_key_env.as_deref(),
+                60,
+                0,
+                0,
+                args.allow_insecure_http,
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if let (Some(ref mut primary), Some(fast)) = (&mut llm, fast_tier) {
+                primary.fast_tier = Some(fast);
+            }
+            let report = run_repo_fix_react(
+                &args.repo,
+                &ReactFixOptions {
+                    objective: args.goal,
+                    test_command: normalize_test_command(&args.test_cmd),
+                    max_turns: args.max_turns,
+                    max_write_actions: args.max_writes,
+                    repo_subdir: args.repo_subdir,
+                    create_branch: args.branch,
+                    commit_message: args.commit_message,
+                    max_tokens: args.max_tokens,
+                    max_cost_micros: args.max_cost_micros,
+                    base: RepoFixOptions {
+                        level,
+                        memory_path: None,
+                        llm,
+                        skip_verifier: false,
+                        sandbox: sandbox_cfg,
+                    },
+                    ..ReactFixOptions::default()
+                },
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
     }
     Ok(())
