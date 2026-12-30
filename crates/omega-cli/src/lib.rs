@@ -18,10 +18,10 @@ pub use omega_agent::repo_map::{
     DEFAULT_REPO_MAP_MAX_BYTES, DEFAULT_REPO_MAP_MAX_FILES, DEFAULT_REPO_MAP_MAX_SYMBOLS_PER_FILE,
 };
 pub use omega_agent::runner::{
-    build_pr_summary_markdown, collect_follow_up_context, init_git_repository,
-    resolve_cli_llm_options, resolve_llm_protocol, GoalFixOptions, McpDiscoverOptions,
-    McpDiscoveredToolReport, McpDiscoveryReport, McpServerAttachment, RepoFixLlmOptions,
-    RepoFixOptions,
+    build_pr_summary_markdown, collect_follow_up_context, create_github_pr, init_git_repository,
+    resolve_cli_llm_options, resolve_llm_protocol, GitHubPrCreateOptions, GitHubPrCreateReport,
+    GoalFixOptions, McpDiscoverOptions, McpDiscoveredToolReport, McpDiscoveryReport,
+    McpServerAttachment, RepoFixLlmOptions, RepoFixOptions,
 };
 pub use omega_agent::sandbox::{
     CommandSandbox, SandboxBackendKind, SandboxConfig, SandboxMode, SandboxProbeReport,

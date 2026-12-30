@@ -1182,7 +1182,7 @@ for line in sys.stdin:
 
         let opts = GoalFixOptions {
             objective: "Fix add_one and mul_two".into(),
-            test_command: vec!["python3".into(), "test_calc.py".into()],
+            test_command: vec!["python3".into(), "-B".into(), "test_calc.py".into()],
             target_files: vec!["calc.py".into()],
             max_replans: 0,
             base: RepoFixOptions {

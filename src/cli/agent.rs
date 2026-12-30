@@ -356,6 +356,47 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 print!("{}", map.rendered);
             }
         }
+        AgentAction::PrCreate {
+            repo,
+            title,
+            body,
+            base,
+            head,
+            draft,
+            confirm,
+            json,
+        } => {
+            let report = omega_agent::create_github_pr(
+                repo,
+                &omega_agent::GitHubPrCreateOptions {
+                    title: title.clone(),
+                    body: body.clone(),
+                    base: base.clone(),
+                    head: head.clone(),
+                    draft: *draft,
+                    dry_run: !*confirm,
+                    confirmed: *confirm,
+                },
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else if report.dry_run {
+                println!(
+                    "[dry-run] Pass --confirm to execute: {}",
+                    report.command_preview.join(" ")
+                );
+                println!("Title: {}", report.title);
+                println!("Head: {}", report.head_branch);
+                if let Some(ref b) = report.base_branch {
+                    println!("Base: {b}");
+                }
+            } else if let Some(ref url) = report.pr_url {
+                println!("Created Pull Request: {url}");
+            } else {
+                println!("{}", report.stdout);
+            }
+        }
     }
     Ok(())
 }

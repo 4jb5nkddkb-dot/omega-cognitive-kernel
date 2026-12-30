@@ -130,3 +130,93 @@ fn omega_agent_cli_repo_map_smoke() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn omega_agent_cli_pr_create_dry_run_smoke() {
+    let bin = env!("CARGO_BIN_EXE_omega-agent");
+    let unique = format!(
+        "omega-cli-pr-create-smoke-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos()
+    );
+    let root = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(&root).expect("create temp repo");
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.email", "smoke@omega.local"][..],
+        &["config", "user.name", "Omega Smoke"][..],
+    ] {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(&root)
+            .status()
+            .expect("git")
+            .success());
+    }
+    std::fs::write(root.join("README.md"), "# Demo\n").expect("write readme");
+    assert!(Command::new("git")
+        .args(["add", "."])
+        .current_dir(&root)
+        .status()
+        .expect("git add")
+        .success());
+    assert!(Command::new("git")
+        .args(["commit", "-q", "-m", "init"])
+        .current_dir(&root)
+        .status()
+        .expect("git commit")
+        .success());
+    assert!(Command::new("git")
+        .args(["checkout", "-q", "-b", "omega/fix-smoke"])
+        .current_dir(&root)
+        .status()
+        .expect("git checkout -b")
+        .success());
+
+    // Default (no --confirm) runs in safe dry-run mode and prints structured preview JSON.
+    let dry_out = Command::new(bin)
+        .args([
+            "pr-create",
+            "--repo",
+            root.to_str().expect("utf8 root"),
+            "--title",
+            "fix: smoke PR",
+            "--base",
+            "main",
+            "--draft",
+            "--json",
+        ])
+        .output()
+        .expect("run omega-agent pr-create --json");
+    assert!(
+        dry_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&dry_out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&dry_out.stdout).expect("parse pr-create JSON");
+    assert_eq!(parsed["dry_run"], true);
+    assert_eq!(parsed["head_branch"], "omega/fix-smoke");
+    assert_eq!(parsed["base_branch"], "main");
+    let cmd = parsed["command_preview"]
+        .as_array()
+        .expect("command_preview");
+    assert!(cmd.iter().any(|v| v == "--draft"));
+
+    // Protected head branch must fail closed.
+    let bad_head = Command::new(bin)
+        .args([
+            "pr-create",
+            "--repo",
+            root.to_str().expect("utf8 root"),
+            "--head",
+            "main",
+        ])
+        .output()
+        .expect("run omega-agent pr-create with protected head");
+    assert!(!bad_head.status.success());
+
+    let _ = std::fs::remove_dir_all(&root);
+}

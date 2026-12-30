@@ -20,6 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 mod helpers;
+mod pr_modal;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -197,6 +198,7 @@ pub(crate) struct StudioPanelState {
     pub mcp_panel: crate::mcp_panel::McpPanelState,
     pub follow_up_input: String,
     pub pr_summary_markdown: Option<String>,
+    pub pr_modal: pr_modal::PrCreateModalState,
     pub active_job: Option<StudioJob>,
     pub live_log: Vec<PlanExecutionTraceEntry>,
     pub live_token_stream: String,
@@ -258,6 +260,7 @@ impl Default for StudioPanelState {
             mcp_panel: crate::mcp_panel::McpPanelState::default(),
             follow_up_input: String::new(),
             pr_summary_markdown: None,
+            pr_modal: pr_modal::PrCreateModalState::default(),
             active_job: None,
             live_log: Vec::new(),
             live_token_stream: String::new(),

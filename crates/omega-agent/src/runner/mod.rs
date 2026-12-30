@@ -7,12 +7,17 @@
 //! without duplicating business logic or requiring `clap` inside `omega-agent`.
 
 mod git_workflow;
+mod github_pr;
 mod goal;
 mod mcp_bridge;
 #[cfg(test)]
 mod tests;
 
 pub use git_workflow::{build_pr_summary_markdown, collect_follow_up_context, init_git_repository};
+pub use github_pr::{
+    create_github_pr, GitHubPrCreateOptions, GitHubPrCreateReport, MAX_PR_BODY_BYTES,
+    MAX_PR_TITLE_BYTES,
+};
 pub use goal::{run_repo_fix_goal, run_repo_fix_goal_with_hooks};
 pub use mcp_bridge::{
     build_mcp_bridge, discover_mcp_tools, discover_mcp_tools_json, McpDiscoverOptions,

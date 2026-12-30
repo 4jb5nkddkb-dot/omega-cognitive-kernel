@@ -193,6 +193,33 @@ pub(crate) enum AgentAction {
         #[arg(long)]
         json: bool,
     },
+    /// Preview (dry-run by default) or create a GitHub Pull Request via `gh pr create` with explicit HITL confirmation.
+    PrCreate {
+        /// Path to the target Git repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Optional Pull Request title (defaults to latest commit subject).
+        #[arg(long)]
+        title: Option<String>,
+        /// Optional Markdown Pull Request body (defaults to branch & diff summary).
+        #[arg(long)]
+        body: Option<String>,
+        /// Optional target base branch (e.g., `main`).
+        #[arg(long)]
+        base: Option<String>,
+        /// Optional head branch (defaults to current branch; protected `main`/`master` rejected).
+        #[arg(long)]
+        head: Option<String>,
+        /// Open the Pull Request as a draft (`--draft`).
+        #[arg(long)]
+        draft: bool,
+        /// Explicit operator HITL confirmation required to execute `gh pr create` (omit for safe dry-run preview).
+        #[arg(long)]
+        confirm: bool,
+        /// Emit structured JSON report.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, clap::Args)]

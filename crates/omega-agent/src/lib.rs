@@ -125,14 +125,15 @@ pub use repo_map::{
 };
 pub use runner::{
     build_mcp_bridge, build_pr_summary_markdown, collect_follow_up_context,
-    consolidate_memory_file, deny_repo_fix_hitl, discover_mcp_tools, discover_mcp_tools_json,
-    evaluate_autonomy, init_git_repository, inspect_repo_world_json, parse_autonomy_level,
-    parse_risk_tier, probe_sandboxes_json, render_plan_dag_ascii, render_top_view,
-    render_v6_contract_json, resolve_cli_llm_options, resolve_llm_protocol, resume_repo_fix_hitl,
-    run_repo_fix_goal, run_repo_fix_goal_with_hooks, run_repo_fix_plan_with_options,
-    start_collab_server, validate_plan_file, GoalFixOptions, McpDiscoverOptions,
-    McpDiscoveredToolReport, McpDiscoveryReport, McpServerAttachment, RepoFixLlmOptions,
-    RepoFixOptions, RepoFixRunHooks, DEFAULT_RUNNER_LLM_TIMEOUT_SECS,
+    consolidate_memory_file, create_github_pr, deny_repo_fix_hitl, discover_mcp_tools,
+    discover_mcp_tools_json, evaluate_autonomy, init_git_repository, inspect_repo_world_json,
+    parse_autonomy_level, parse_risk_tier, probe_sandboxes_json, render_plan_dag_ascii,
+    render_top_view, render_v6_contract_json, resolve_cli_llm_options, resolve_llm_protocol,
+    resume_repo_fix_hitl, run_repo_fix_goal, run_repo_fix_goal_with_hooks,
+    run_repo_fix_plan_with_options, start_collab_server, validate_plan_file, GitHubPrCreateOptions,
+    GitHubPrCreateReport, GoalFixOptions, McpDiscoverOptions, McpDiscoveredToolReport,
+    McpDiscoveryReport, McpServerAttachment, RepoFixLlmOptions, RepoFixOptions, RepoFixRunHooks,
+    DEFAULT_RUNNER_LLM_TIMEOUT_SECS, MAX_PR_BODY_BYTES, MAX_PR_TITLE_BYTES,
 };
 pub use sandbox::{
     probe_available_sandboxes, validate_docker_image_name, CommandSandbox, SandboxBackendKind,
