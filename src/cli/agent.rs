@@ -397,6 +397,71 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 println!("{}", report.stdout);
             }
         }
+        AgentAction::RepoConfig { repo, query } => {
+            let out = omega_agent::inspect_repo_ecosystem_json(repo, query.as_deref())
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("{out}");
+        }
+        AgentAction::ReactFix(args) => {
+            let level = parse_autonomy_level(&args.level).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let sandbox_mode =
+                SandboxMode::parse(&args.sandbox).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let sandbox_cfg = SandboxConfig {
+                mode: sandbox_mode,
+                docker_image: args.sandbox_image.clone(),
+                ..SandboxConfig::default()
+            };
+            let mut llm = resolve_cli_llm_options(
+                &args.llm_provider,
+                args.llm_base_url.as_deref(),
+                args.llm_model.as_deref(),
+                None,
+                args.llm_api_key_env.as_deref(),
+                60,
+                0,
+                0,
+                args.allow_insecure_http,
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let fast_tier = omega_agent::resolve_cli_fast_tier_options(
+                &args.fast_llm_provider,
+                args.fast_llm_base_url.as_deref(),
+                args.fast_llm_model.as_deref(),
+                args.fast_llm_api_key_env.as_deref(),
+                60,
+                0,
+                0,
+                args.allow_insecure_http,
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if let (Some(ref mut primary), Some(fast)) = (&mut llm, fast_tier) {
+                primary.fast_tier = Some(fast);
+            }
+            let report = omega_agent::run_repo_fix_react(
+                &args.repo,
+                &omega_agent::ReactFixOptions {
+                    objective: args.goal.clone(),
+                    test_command: normalize_test_command(&args.test_cmd),
+                    max_turns: args.max_turns,
+                    max_write_actions: args.max_writes,
+                    repo_subdir: args.repo_subdir.clone(),
+                    create_branch: args.branch.clone(),
+                    commit_message: args.commit_message.clone(),
+                    max_tokens: args.max_tokens,
+                    max_cost_micros: args.max_cost_micros,
+                    base: RepoFixOptions {
+                        level,
+                        memory_path: None,
+                        llm,
+                        skip_verifier: false,
+                        sandbox: sandbox_cfg,
+                    },
+                    ..omega_agent::ReactFixOptions::default()
+                },
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
     }
     Ok(())
 }

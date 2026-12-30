@@ -220,3 +220,52 @@ fn omega_agent_cli_pr_create_dry_run_smoke() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn omega_agent_cli_repo_config_smoke() {
+    let bin = env!("CARGO_BIN_EXE_omega-agent");
+    let unique = format!(
+        "omega-cli-repo-config-smoke-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos()
+    );
+    let root = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(root.join(".agents/skills/rust-lint")).expect("create skill dir");
+    assert!(Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&root)
+        .status()
+        .expect("git init")
+        .success());
+    std::fs::write(root.join("AGENTS.md"), "# Agent Rules\nRun cargo clippy.\n").unwrap();
+    std::fs::write(
+        root.join(".agents/skills/rust-lint/SKILL.md"),
+        "---\nname: rust-lint\ndescription: Clippy and formatting checklist\n---\nRun cargo fmt.\n",
+    )
+    .unwrap();
+
+    let out = Command::new(bin)
+        .args([
+            "repo-config",
+            "--repo",
+            root.to_str().expect("utf8 root"),
+            "--query",
+            "clippy formatting",
+        ])
+        .output()
+        .expect("run omega-agent repo-config");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&out.stdout).expect("parse repo-config JSON");
+    assert_eq!(parsed["instruction_count"], 1);
+    assert_eq!(parsed["skill_count"], 1);
+    assert_eq!(parsed["matched_skills"][0], "rust-lint");
+
+    let _ = std::fs::remove_dir_all(&root);
+}

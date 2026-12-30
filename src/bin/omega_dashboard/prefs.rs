@@ -139,6 +139,21 @@ pub(crate) struct StudioPrefs {
     /// Non-secret Docker image reference used when Docker sandbox is selected.
     #[serde(default)]
     pub sandbox_image: String,
+    /// Execution engine mode (`plan_graph` or `react`).
+    #[serde(default)]
+    pub execution_mode: String,
+    /// Max multi-turn iterations for ReAct mode (`0` means default `8`).
+    #[serde(default)]
+    pub react_max_turns: usize,
+    /// Enable Dual-Model Cascade (local/fast model -> strong Planner escalation).
+    #[serde(default)]
+    pub cascade_enabled: bool,
+    /// Sanitized fast-tier base URL (userinfo and query stripped; never stores secrets).
+    #[serde(default)]
+    pub fast_base_url: String,
+    /// Fast-tier model name (e.g., `qwen2.5-coder:7b`).
+    #[serde(default)]
+    pub fast_model: String,
 }
 
 impl StudioPrefs {
@@ -188,6 +203,8 @@ impl StudioPrefs {
     pub(crate) fn sanitized(&self) -> Self {
         let mut out = self.clone();
         out.base_url = sanitize_base_url(&self.base_url);
+        out.fast_base_url = sanitize_base_url(&self.fast_base_url);
+        out.fast_model = self.fast_model.trim().chars().take(128).collect();
         out.api_key_env_name = sanitize_env_var_name(&self.api_key_env_name);
         out.recent_repos.truncate(MAX_RECENT_REPOS);
         out.mcp_servers = self

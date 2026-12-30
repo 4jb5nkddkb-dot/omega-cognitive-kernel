@@ -260,3 +260,71 @@ fn http_mcp_transport_enforces_https_and_discovers_over_loopback() {
     assert_eq!(out, "sunny 22C");
     server.join().expect("server join");
 }
+
+#[cfg(feature = "http-llm")]
+#[test]
+fn http_mcp_transport_tracks_and_replays_mcp_session_id() {
+    use std::net::TcpListener;
+    use std::sync::{Arc as StdArc, Mutex as StdMutex};
+    use std::thread;
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("addr");
+    let seen_session_headers = StdArc::new(StdMutex::new(Vec::<String>::new()));
+    let seen_clone = StdArc::clone(&seen_session_headers);
+
+    let server = thread::spawn(move || {
+        for idx in 0..3 {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req_str = String::from_utf8_lossy(&buf[..n]).to_string();
+            for line in req_str.lines() {
+                if line.to_ascii_lowercase().starts_with("mcp-session-id:") {
+                    seen_clone.lock().unwrap().push(line.trim().to_string());
+                }
+            }
+            if idx == 0 {
+                let body = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-03-26","capabilities":{}}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-v70-xyz\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            } else if idx == 1 {
+                let resp =
+                    "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+            } else {
+                let body = r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+            let _ = stream.flush();
+        }
+    });
+
+    let transport = HttpMcpTransport::new(
+        "stateful-http",
+        format!("http://{addr}/mcp"),
+        None,
+        10,
+        false,
+    )
+    .expect("transport");
+    let init = transport.initialize_session().expect("initialize session");
+    assert_eq!(init["protocolVersion"], "2025-03-26");
+    assert_eq!(transport.session_id().as_deref(), Some("sess-v70-xyz"));
+
+    let _ = transport
+        .rpc_call("tools/list", json!({}))
+        .expect("tools/list");
+    server.join().expect("server join");
+
+    let headers = seen_session_headers.lock().unwrap();
+    assert!(headers.len() >= 2);
+    assert!(headers.iter().all(|h| h.contains("sess-v70-xyz")));
+}

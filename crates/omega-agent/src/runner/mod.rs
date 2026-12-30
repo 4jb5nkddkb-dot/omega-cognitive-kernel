@@ -10,6 +10,7 @@ mod git_workflow;
 mod github_pr;
 mod goal;
 mod mcp_bridge;
+mod react;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +23,11 @@ pub use goal::{run_repo_fix_goal, run_repo_fix_goal_with_hooks};
 pub use mcp_bridge::{
     build_mcp_bridge, discover_mcp_tools, discover_mcp_tools_json, McpDiscoverOptions,
     McpDiscoveredToolReport, McpDiscoveryReport, McpServerAttachment,
+};
+pub use react::{
+    run_repo_fix_react, run_repo_fix_react_with_hooks, run_repo_fix_react_with_router,
+    ReactFixOptions, ReactRunOutcome, ReactRunReport, ReactTurnRecord, DEFAULT_REACT_MAX_TURNS,
+    DEFAULT_REACT_MAX_WRITES, MAX_REACT_TURNS, MAX_REACT_WRITES,
 };
 
 use crate::autonomy::{ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy};
@@ -48,6 +54,59 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Default per-request HTTP timeout in seconds for [`RepoFixLlmOptions`].
 pub const DEFAULT_RUNNER_LLM_TIMEOUT_SECS: u64 = 60;
 
+/// Secondary HTTP LLM endpoint used for Dual-Model Cascade routing (`v7.0`, e.g., a fast
+/// local Ollama model paired with a frontier cloud Planner backend).
+#[derive(Clone)]
+pub struct LlmTierEndpoint {
+    /// Base URL for the secondary LLM endpoint (e.g. `http://127.0.0.1:11434/v1`).
+    pub base_url: String,
+    /// Model identifier for this tier (e.g. `qwen2.5-coder:7b`).
+    pub model: String,
+    /// Wire protocol spoken by this endpoint.
+    pub protocol: LlmApiProtocol,
+    /// Optional API key (redacted in `Debug`).
+    pub api_key: Option<String>,
+    /// HTTP timeout per completion call in seconds.
+    pub timeout_secs: u64,
+    /// Cost per 1,000 prompt tokens in micro-USD.
+    pub input_cost_micros_per_1k: u64,
+    /// Cost per 1,000 completion tokens in micro-USD.
+    pub output_cost_micros_per_1k: u64,
+    /// Allow plaintext `http://` to non-loopback hosts (default `false`).
+    pub allow_insecure_http: bool,
+}
+
+impl std::fmt::Debug for LlmTierEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmTierEndpoint")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .field("protocol", &self.protocol)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[REDACTED]"))
+            .field("timeout_secs", &self.timeout_secs)
+            .field("input_cost_micros_per_1k", &self.input_cost_micros_per_1k)
+            .field("output_cost_micros_per_1k", &self.output_cost_micros_per_1k)
+            .field("allow_insecure_http", &self.allow_insecure_http)
+            .finish()
+    }
+}
+
+impl LlmTierEndpoint {
+    /// Creates a secondary tier endpoint with safe defaults (`OpenAiCompatible`, 60s timeout).
+    pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            model: model.into(),
+            protocol: LlmApiProtocol::OpenAiCompatible,
+            api_key: None,
+            timeout_secs: DEFAULT_RUNNER_LLM_TIMEOUT_SECS,
+            input_cost_micros_per_1k: 0,
+            output_cost_micros_per_1k: 0,
+            allow_insecure_http: false,
+        }
+    }
+}
+
 /// Multi-protocol HTTP LLM routing options for repository fix runs
 /// (OpenAI-compatible / Ollama, Anthropic Messages API, and Google Gemini API).
 #[derive(Clone)]
@@ -71,6 +130,10 @@ pub struct RepoFixLlmOptions {
     pub output_cost_micros_per_1k: u64,
     /// Allow plaintext `http://` to non-loopback hosts (default `false`).
     pub allow_insecure_http: bool,
+    /// Optional lightweight/local fast-tier endpoint for Dual-Model Cascade (`v7.0`).
+    /// When set, `ReasoningRole::Fast` routes to `fast_tier` first with automatic
+    /// failover/escalation to the primary `Planner` model.
+    pub fast_tier: Option<LlmTierEndpoint>,
 }
 
 impl std::fmt::Debug for RepoFixLlmOptions {
@@ -85,6 +148,7 @@ impl std::fmt::Debug for RepoFixLlmOptions {
             .field("input_cost_micros_per_1k", &self.input_cost_micros_per_1k)
             .field("output_cost_micros_per_1k", &self.output_cost_micros_per_1k)
             .field("allow_insecure_http", &self.allow_insecure_http)
+            .field("fast_tier", &self.fast_tier)
             .finish()
     }
 }
@@ -103,12 +167,19 @@ impl RepoFixLlmOptions {
             input_cost_micros_per_1k: 0,
             output_cost_micros_per_1k: 0,
             allow_insecure_http: false,
+            fast_tier: None,
         }
     }
 
     /// Sets the wire protocol ([`LlmApiProtocol`]).
     pub fn with_protocol(mut self, protocol: LlmApiProtocol) -> Self {
         self.protocol = protocol;
+        self
+    }
+
+    /// Attaches a secondary lightweight/local endpoint for Dual-Model Cascade (`ReasoningRole::Fast`).
+    pub fn with_fast_tier(mut self, fast_tier: LlmTierEndpoint) -> Self {
+        self.fast_tier = Some(fast_tier);
         self
     }
 }
@@ -712,6 +783,7 @@ pub fn resolve_cli_llm_options(
                 input_cost_micros_per_1k: llm_input_cost_micros_per_1k,
                 output_cost_micros_per_1k: llm_output_cost_micros_per_1k,
                 allow_insecure_http,
+                fast_tier: None,
             }))
         }
         (None, Some(model)) if explicit_provider => {
@@ -733,6 +805,7 @@ pub fn resolve_cli_llm_options(
                 input_cost_micros_per_1k: llm_input_cost_micros_per_1k,
                 output_cost_micros_per_1k: llm_output_cost_micros_per_1k,
                 allow_insecure_http,
+                fast_tier: None,
             }))
         }
         (Some(_), None) => Err(OmegaError::Config(
@@ -746,6 +819,45 @@ pub fn resolve_cli_llm_options(
         )),
         (None, None) => Ok(None),
     }
+}
+
+/// Resolves optional secondary fast-tier CLI flags (`--fast-llm-*`) into an [`LlmTierEndpoint`]
+/// for Dual-Model Cascade routing (`v7.0`).
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_cli_fast_tier_options(
+    fast_provider: &str,
+    fast_base_url: Option<&str>,
+    fast_model: Option<&str>,
+    fast_api_key_env: Option<&str>,
+    timeout_secs: u64,
+    input_cost_micros_per_1k: u64,
+    output_cost_micros_per_1k: u64,
+    allow_insecure_http: bool,
+) -> Result<Option<LlmTierEndpoint>> {
+    let Some(resolved) = resolve_cli_llm_options(
+        fast_provider,
+        fast_base_url,
+        fast_model,
+        None,
+        fast_api_key_env,
+        timeout_secs,
+        input_cost_micros_per_1k,
+        output_cost_micros_per_1k,
+        allow_insecure_http,
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(LlmTierEndpoint {
+        base_url: resolved.base_url,
+        model: resolved.model,
+        protocol: resolved.protocol,
+        api_key: resolved.api_key,
+        timeout_secs: resolved.timeout_secs,
+        input_cost_micros_per_1k: resolved.input_cost_micros_per_1k,
+        output_cost_micros_per_1k: resolved.output_cost_micros_per_1k,
+        allow_insecure_http: resolved.allow_insecure_http,
+    }))
 }
 
 pub(super) fn build_reasoning_router(llm: Option<&RepoFixLlmOptions>) -> Result<ReasoningRouter> {
@@ -779,6 +891,27 @@ pub(super) fn build_reasoning_router_with_hooks(
         }
         let planner_backend = Arc::new(OpenAiCompatibleBackend::new(planner_cfg)?);
         router.register_backend(ReasoningRole::Planner, Arc::clone(&planner_backend) as _);
+
+        // Dual-Model Cascade: if a lightweight/local `fast_tier` is configured, register it
+        // first on `ReasoningRole::Fast` and register the strong primary Planner as automatic
+        // failover fallback.
+        if let Some(ref fast) = llm.fast_tier {
+            let mut fast_cfg = OpenAiCompatibleConfig::new(&fast.base_url, &fast.model)
+                .with_protocol(fast.protocol)
+                .with_api_key(fast.api_key.clone())
+                .with_timeout_secs(fast.timeout_secs)
+                .with_pricing_micros_per_1k(
+                    fast.input_cost_micros_per_1k,
+                    fast.output_cost_micros_per_1k,
+                )
+                .with_allow_insecure_http(fast.allow_insecure_http)
+                .with_backend_name(format!("fast:{}", fast.model));
+            if let Some(ref on_token) = hooks.on_token {
+                fast_cfg = fast_cfg.with_stream_callback(Arc::clone(on_token));
+            }
+            let fast_backend = Arc::new(OpenAiCompatibleBackend::new(fast_cfg)?);
+            router.register_backend(ReasoningRole::Fast, fast_backend);
+        }
         router.register_backend(ReasoningRole::Fast, planner_backend);
 
         let verifier_model = llm

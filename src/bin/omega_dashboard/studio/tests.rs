@@ -497,3 +497,31 @@ fn studio_live_token_stream_cap_cjk_safe_and_telemetry_hud_parsing() {
     // Budget usage updates must not clobber the active phase label.
     assert_eq!(studio.live_phase, "goal:planning");
 }
+
+#[test]
+fn studio_v7_cascade_prefs_roundtrip_and_sanitizes_fast_url() {
+    let mut studio = StudioPanelState::default();
+    studio.v7_cascade.execution_mode = super::v7_cascade::StudioExecutionMode::ReactMultiTurn;
+    studio.v7_cascade.react_max_turns = 12;
+    studio.v7_cascade.cascade_enabled = true;
+    studio.v7_cascade.fast_base_url = "https://user:secret@fast.example.com/v1?api_key=leak".into();
+    studio.v7_cascade.fast_model = "qwen2.5-coder:7b".into();
+
+    let exported = studio.export_prefs(&crate::prefs::StudioPrefs::default());
+    assert_eq!(exported.execution_mode, "react");
+    assert_eq!(exported.react_max_turns, 12);
+    assert!(exported.cascade_enabled);
+    assert_eq!(exported.fast_base_url, "https://fast.example.com/v1");
+    assert!(!exported.fast_base_url.contains("secret"));
+    assert!(!exported.fast_base_url.contains("leak"));
+
+    let mut restored = StudioPanelState::default();
+    restored.apply_prefs(&exported);
+    assert_eq!(
+        restored.v7_cascade.execution_mode,
+        super::v7_cascade::StudioExecutionMode::ReactMultiTurn
+    );
+    assert_eq!(restored.v7_cascade.react_max_turns, 12);
+    assert!(restored.v7_cascade.cascade_enabled);
+    assert_eq!(restored.v7_cascade.fast_model, "qwen2.5-coder:7b");
+}
