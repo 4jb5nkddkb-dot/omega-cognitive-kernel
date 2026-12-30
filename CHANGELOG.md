@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [6.9.0] - 2026-12-30
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v6.9.0.md).
+
+### Zero-Dependency Multi-Language Repo Map & Symbol Index — Phase 1 (`#588`)
+- **Multi-Language Symbol Indexer (`crates/omega-agent/src/repo_map.rs`):** Added zero-dependency top-level symbol and signature extraction across **Rust**, **Python** (preserving type annotations), **JavaScript/TypeScript**, and **Go** with IDF-filtered cross-file inbound reference ranking, strong `--focus` relevance weighting, strict UTF-8/CJK char-boundary safety, and `GitRepoHandler` containment (`--subdir` traversal fails closed).
+- **Medium/Large Repo `--goal` Exploration (`crates/omega-agent/src/runner/goal/{mod,explore}.rs`):** Automatically injects a 6 KiB goal-focused `RepoMap` into Stage 1 exploration and Stage 2 planning for repositories exceeding `MAX_AUTO_SCAN_FILES`.
+- **Dual CLI & Python SDK Parity:** Added `omega-agent repo-map`, converged `omega-kernel agent repo-map`, and `AgentRuntimeV6.build_repo_map(...)` with PEP 561 `.pyi` stubs.
+
+### Unified Diff Transactional Patches, Bounded SSE Streaming & Agent Studio Live HUD — Phase 2 (`#589`)
+- **Fail-Closed Unified Diff Engine (`crates/omega-agent/src/repo_fix/unified_diff.rs`, `repo_fix/mod.rs`):** Pure-Rust multi-hunk `@@ ... @@` parser/applier preserving `\n`/`\r\n` and trailing-newline semantics, allowing unique strong-anchor relocation on minor LLM line-number drift while failing closed on mismatch, ambiguity, binary patches, NUL bytes, or multi-file diff smuggling; added `RepoFixAction::ApplyUnifiedDiff` (`ReversibleWrite`) with exact byte-level rollback checkpoints and `--goal` Planner `diffs` support.
+- **Multi-Protocol Bounded SSE Streaming (`crates/omega-agent/src/http_llm/{mod,sse,tests}.rs`, `reasoning.rs`, `runner/`):** Modularized `http_llm` into `< 1,000`-line submodules and added `TokenStreamCallback` / `RepoFixRunHooks.on_token` across **OpenAI-compatible**, **Anthropic Messages**, and **Google Gemini** (`:streamGenerateContent?alt=sse`) with a hard `256 KiB` single-line DoS cap (`MAX_SSE_LINE_BYTES`), `4 MiB` total cap, and automatic JSON fallback.
+- **Agent Studio Live Telemetry HUD & SSE Console (`src/bin/omega_dashboard/studio/{mod,ui,tests}.rs`):** Added live Phase, Elapsed, Tokens/Budget, Cost/Budget, and SSE chunk badges plus a rolling UTF-8/CJK-safe `16 KiB` Live LLM Token Output console.
+
+### Fail-Closed GitHub PR Creation, Python Parity & Route A Adversarial Security Suite — Phase 3 (`#590`)
+- **Fail-Closed GitHub PR Creator (`crates/omega-agent/src/runner/github_pr.rs`):** Defaults to `dry_run = true` and `confirmed = false`, requires explicit HITL confirmation (`--confirm` / `confirmed = true`) before invoking `Command::new("gh")` directly with `--flag=value` argv and stdin `--body-file=-`, blocks protected/detached head branches (`main`/`master`/`HEAD`), and validates refs, titles, and bodies.
+- **CLI, GUI Confirmation Modal & Python SDK Parity:** Added `omega-agent pr-create`, `omega-kernel agent pr-create`, Agent Studio's `"Create GitHub PR…"` dry-run HITL confirmation modal (`src/bin/omega_dashboard/studio/pr_modal.rs`), and Python `AgentRuntimeV6.apply_unified_diff(...)` & `AgentRuntimeV6.create_github_pr(...)`.
+- **Adversarial Security Regression Suite (`crates/omega-agent/tests/v69_route_a_security_regression.rs`):** End-to-end adversarial proofs covering unified diff smuggling/symlink/rollback, repo-map escape/CJK bounds, SSE oversized-line/UTF-8 DoS caps, and GitHub PR HITL gating + flag-injection defense.
+
 ## [6.8.0] - 2026-12-30
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v6.8.0.md).
