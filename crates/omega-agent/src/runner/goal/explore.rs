@@ -4,6 +4,7 @@ use crate::reasoning::{
     ReasoningRequest, ReasoningRole, ReasoningRouter, SchemaFieldType, StructuredSchema,
 };
 use crate::repo_fix::{GitRepoHandler, RepoSearchMatch, DEFAULT_MAX_LIST_ENTRIES};
+use crate::repo_map::{build_repo_map_with_handler, RepoMapOptions};
 use omega_core::{OmegaError, Result};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -17,6 +18,8 @@ pub(in crate::runner) const MAX_AUTO_SCAN_FILES: usize = 12;
 const MAX_AUTO_SCAN_TOTAL_BYTES: usize = 32 * 1024;
 /// Maximum bytes read from a single auto-scanned source file.
 const MAX_AUTO_SCAN_SINGLE_FILE_BYTES: usize = 8 * 1024;
+/// Maximum UTF-8 bytes reserved for the compact Repo Map injected into `--goal` prompts.
+const MAX_GOAL_REPO_MAP_BYTES: usize = 6 * 1024;
 /// Maximum search queries executed during Stage 1 exploration.
 const MAX_EXPLORATION_QUERIES: usize = 4;
 /// Maximum matches collected per Stage 1 exploration query.
@@ -33,6 +36,7 @@ struct ExplorationSelection {
 pub(super) struct GoalContext {
     pub(super) files: Vec<(String, String)>,
     pub(super) search_hits: Vec<RepoSearchMatch>,
+    pub(super) repo_map_rendered: String,
 }
 
 pub(super) fn collect_goal_context(
@@ -48,6 +52,7 @@ pub(super) fn collect_goal_context(
         return Ok(GoalContext {
             files,
             search_hits: Vec::new(),
+            repo_map_rendered: String::new(),
         });
     }
 
@@ -56,6 +61,7 @@ pub(super) fn collect_goal_context(
         return Ok(GoalContext {
             files: Vec::new(),
             search_hits: Vec::new(),
+            repo_map_rendered: String::new(),
         });
     }
 
@@ -66,10 +72,33 @@ pub(super) fn collect_goal_context(
         return Ok(GoalContext {
             files,
             search_hits: Vec::new(),
+            repo_map_rendered: String::new(),
         });
     }
 
-    // Medium/large-repo Stage 1 exploration: ask Planner to choose files + search queries.
+    // Medium/large-repo Stage 1 exploration: build a focused symbol Repo Map so the Planner
+    // sees cross-file symbols and definitions before selecting files + search queries.
+    let map_opts = RepoMapOptions {
+        subdir: subdir.map(ToString::to_string),
+        focus_text: Some(format!("{objective}\n{repro_output}")),
+        max_files: 40,
+        max_symbols_per_file: 12,
+        max_bytes: MAX_GOAL_REPO_MAP_BYTES,
+        max_scan_files: DEFAULT_MAX_LIST_ENTRIES,
+    };
+    let repo_map = build_repo_map_with_handler(handler, &map_opts).ok();
+    let repo_map_rendered = repo_map
+        .as_ref()
+        .map(|m| m.rendered.clone())
+        .unwrap_or_default();
+    let repo_map_section = if repo_map_rendered.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nRepository symbol map (ranked by cross-file references & relevance):\n{repo_map_rendered}\n"
+        )
+    };
+
     let file_tree_preview = all_files.join("\n");
     let explore_schema = StructuredSchema::object("goal_exploration_plan")
         .require("inspect_files", SchemaFieldType::Array);
@@ -77,7 +106,7 @@ pub(super) fn collect_goal_context(
         role: ReasoningRole::Planner,
         system_prompt: concat!(
             "You are Stage 1 of a bounded code bug-fixing planner. ",
-            "Given the repository file list, objective, and failing test output, select the most ",
+            "Given the repository symbol map, file list, objective, and failing test output, select the most ",
             "relevant files to inspect and optional literal search queries to run. ",
             "Return ONLY a valid JSON object of the form ",
             "{\"inspect_files\":[\"path/a.py\"],\"search_queries\":[\"symbol_name\"]}. ",
@@ -85,7 +114,7 @@ pub(super) fn collect_goal_context(
         )
         .into(),
         user_prompt: format!(
-            "Objective: {objective}\nTest output:\n{repro_output}\n\nRepository files ({} total):\n{file_tree_preview}\n",
+            "Objective: {objective}\nTest output:\n{repro_output}\n{repo_map_section}\nRepository files ({} total):\n{file_tree_preview}\n",
             all_files.len()
         ),
         repair_feedback: None,
@@ -129,7 +158,17 @@ pub(super) fn collect_goal_context(
         }
     }
 
-    // Backfill remaining slots with deterministic relevance ranking (traceback paths + keywords).
+    // Backfill remaining slots using Repo Map symbol/centrality ranking first, then filename relevance.
+    if let Some(ref map) = repo_map {
+        for entry in &map.entries {
+            if candidate_paths.len() >= MAX_AUTO_SCAN_FILES {
+                break;
+            }
+            if seen.insert(entry.relative_path.clone()) {
+                candidate_paths.push(entry.relative_path.clone());
+            }
+        }
+    }
     for rel in rank_files_by_relevance(&all_files, objective, repro_output) {
         if candidate_paths.len() >= MAX_AUTO_SCAN_FILES {
             break;
@@ -141,7 +180,11 @@ pub(super) fn collect_goal_context(
 
     candidate_paths.truncate(MAX_AUTO_SCAN_FILES);
     let files = load_bounded_files(handler, &candidate_paths, false)?;
-    Ok(GoalContext { files, search_hits })
+    Ok(GoalContext {
+        files,
+        search_hits,
+        repo_map_rendered,
+    })
 }
 
 fn rank_files_by_relevance(

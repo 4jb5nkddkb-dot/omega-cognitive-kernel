@@ -544,3 +544,36 @@ def test_agent_runtime_v6_sandbox_probe_and_fail_closed_validation(tmp_path: Pat
     assert "return x + 2" in (repo / "calc.py").read_text(encoding="utf-8")
 
 
+def test_agent_runtime_v6_build_repo_map_multilang_and_subdir_guard(tmp_path: Path) -> None:
+    runtime = ok.AgentRuntimeV6(state_dir=tmp_path / "state")
+    repo = tmp_path / "repo"
+    _init_buggy_py_repo(repo)
+    (repo / "src").mkdir(exist_ok=True)
+    (repo / "src" / "money.rs").write_text(
+        "pub fn checked_debit(balance: u64, amount: u64) -> Option<u64> { balance.checked_sub(amount) }\n",
+        encoding="utf-8",
+    )
+    (repo / "src" / "ledger.rs").write_text(
+        "use crate::money::checked_debit;\npub fn transfer(a: u64, b: u64) -> Option<u64> { checked_debit(a, b) }\n",
+        encoding="utf-8",
+    )
+
+    repo_map = runtime.build_repo_map(
+        repo,
+        focus_text="Fix checked_debit underflow in money.rs",
+        max_files=10,
+        max_symbols_per_file=8,
+        max_bytes=4096,
+    )
+    assert repo_map["total_files_scanned"] >= 4
+    assert repo_map["files_included"] >= 1
+    assert repo_map["entries"][0]["relative_path"] == "src/money.rs"
+    assert "checked_debit" in repo_map["rendered"]
+    assert len(repo_map["rendered"].encode("utf-8")) <= 4096
+
+    # Subdir traversal fails closed.
+    with pytest.raises(Exception):
+        runtime.build_repo_map(repo, subdir="../outside")
+
+
+

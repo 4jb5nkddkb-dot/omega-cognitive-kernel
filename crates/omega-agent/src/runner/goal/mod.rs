@@ -173,6 +173,7 @@ pub fn run_repo_fix_goal_with_hooks(
     let GoalContext {
         files: scanned_files,
         search_hits,
+        repo_map_rendered,
     } = collect_goal_context(
         &handler,
         &router,
@@ -241,6 +242,11 @@ pub fn run_repo_fix_goal_with_hooks(
         .map(|(rel, content)| format!("--- FILE: {rel} ---\n{content}"))
         .collect::<Vec<_>>()
         .join("\n\n");
+    let repo_map_block = if repo_map_rendered.is_empty() {
+        String::new()
+    } else {
+        format!("\nRepository symbol map:\n{repo_map_rendered}\n")
+    };
     let search_block = if search_hits.is_empty() {
         String::new()
     } else {
@@ -297,7 +303,7 @@ pub fn run_repo_fix_goal_with_hooks(
         )
         .into(),
         user_prompt: format!(
-            "Objective: {}\nTest command: {}\n{repro_status}\nTest output:\n{repro_output}\n{follow_up_block}{constraints_block}{search_block}{mcp_block}\nRepository source files:\n{files_block}\n",
+            "Objective: {}\nTest command: {}\n{repro_status}\nTest output:\n{repro_output}\n{follow_up_block}{constraints_block}{repo_map_block}{search_block}{mcp_block}\nRepository source files:\n{files_block}\n",
             goal_opts.objective,
             goal_opts.test_command.join(" "),
         ),

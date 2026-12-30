@@ -169,6 +169,30 @@ pub(crate) enum AgentAction {
     },
     /// Probe available OS/container hard-sandbox backends (`bwrap`, `seatbelt`, `docker`) on this host.
     SandboxProbe,
+    /// Build and print a ranked multi-language repository symbol map (`Rust`, `Python`, `JS/TS`, `Go`).
+    RepoMap {
+        /// Path to the target Git repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Optional repository-relative subdirectory scope (e.g., monorepo package path).
+        #[arg(long)]
+        subdir: Option<String>,
+        /// Optional focus text (objective or error message) to boost matching files & symbols.
+        #[arg(long)]
+        focus: Option<String>,
+        /// Maximum ranked files included in the map.
+        #[arg(long, default_value_t = 32)]
+        max_files: usize,
+        /// Maximum symbols shown per file.
+        #[arg(long, default_value_t = 16)]
+        max_symbols: usize,
+        /// Maximum UTF-8 bytes in the rendered map.
+        #[arg(long, default_value_t = 8192)]
+        max_bytes: usize,
+        /// Emit structured JSON instead of compact text output.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, clap::Args)]
