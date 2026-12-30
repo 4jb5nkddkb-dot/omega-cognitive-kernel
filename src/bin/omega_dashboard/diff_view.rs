@@ -444,7 +444,7 @@ pub(crate) fn render_diff_viewer(
             theme::ACCENT_RED,
             Color32::from_rgb(48, 22, 26),
         );
-        if ui.small_button("↻ Refresh Diff").clicked() {
+        if ui.small_button("Refresh Diff").clicked() {
             refresh_clicked = true;
         }
     });

@@ -58,7 +58,7 @@ impl AgentPanelState {
                     }
                 }
                 if ui
-                    .add_enabled(!self.is_hitl_running(), egui::Button::new("↻ Refresh"))
+                    .add_enabled(!self.is_hitl_running(), egui::Button::new("Refresh"))
                     .clicked()
                 {
                     self.reload();
@@ -147,7 +147,7 @@ impl AgentPanelState {
                     ui.horizontal(|ui| {
                         ui.label(
                             RichText::new(format!(
-                                "⚠ HITL Approval Required ({} node waiting — fail-closed)",
+                                "! HITL Approval Required ({} node waiting — fail-closed)",
                                 pending_hitl.len()
                             ))
                             .strong()
@@ -208,7 +208,7 @@ impl AgentPanelState {
                                 .add_enabled(
                                     !busy,
                                     egui::Button::new(
-                                        RichText::new("✕ Deny (Fail-Closed)")
+                                        RichText::new("× Deny (Fail-Closed)")
                                             .color(theme::ACCENT_RED),
                                     ),
                                 )
@@ -604,7 +604,7 @@ fn render_node_inspector(
             } else {
                 ui.horizontal_wrapped(|ui| {
                     for dep in &node.depends_on {
-                        if ui.small_button(format!("↳ {dep}")).clicked() {
+                        if ui.small_button(format!("-> {dep}")).clicked() {
                             dep_jump = Some(dep.clone());
                         }
                     }

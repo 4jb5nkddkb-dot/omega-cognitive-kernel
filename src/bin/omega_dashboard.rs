@@ -412,11 +412,11 @@ impl eframe::App for DashboardApp {
                     self.section = NavSection::Studio;
                 }
                 let plan_label = if hitl_running {
-                    "◈  Plan & HITL  (resuming)".into()
+                    "•  Plan & HITL  (resuming)".into()
                 } else if waiting_hitl > 0 {
-                    format!("◈  Plan & HITL  [{waiting_hitl}]")
+                    format!("•  Plan & HITL  [{waiting_hitl}]")
                 } else {
-                    "◈  Plan & HITL".into()
+                    "•  Plan & HITL".into()
                 };
                 if nav_button_accent(
                     ui,
@@ -435,7 +435,7 @@ impl eframe::App for DashboardApp {
                 if nav_button(
                     ui,
                     self.section == NavSection::MemorySkills,
-                    "✦  Memory & Skills",
+                    "•  Memory & Skills",
                 ) {
                     self.section = NavSection::MemorySkills;
                 }
@@ -451,11 +451,11 @@ impl eframe::App for DashboardApp {
                 if nav_button(
                     ui,
                     self.section == NavSection::KernelLab,
-                    "⚗  Kernel Lab (Sim)",
+                    "•  Kernel Lab (Sim)",
                 ) {
                     self.section = NavSection::KernelLab;
                 }
-                if nav_button(ui, self.section == NavSection::Settings, "⚙  Settings") {
+                if nav_button(ui, self.section == NavSection::Settings, "•  Settings") {
                     self.section = NavSection::Settings;
                 }
 

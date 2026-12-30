@@ -412,3 +412,185 @@ fn github_pr_create_enforces_hitl_confirmation_blocks_protected_refs_and_neutral
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn failed_later_write_node_rolls_back_all_upstream_writes_cleanly_in_lifo_order() {
+    use omega_agent::{
+        AutonomyLevel, AutonomyPolicy, GoalSpec, InMemoryPlanStore, PlanExecutor, PlanGraph,
+        PlanRunOutcome, ReasoningRouter,
+    };
+    use std::sync::Arc;
+
+    let tmp = make_temp_dir("omega-v691-transitive-write-rollback");
+    let repo = tmp.join("repo");
+    init_test_repo(&repo);
+    let orig = "def add(x):\n    return x + 2\n";
+    assert_eq!(fs::read_to_string(repo.join("app.py")).unwrap(), orig);
+
+    let handler = Arc::new(GitRepoHandler::new(&repo).expect("handler"));
+    let goal = GoalSpec {
+        goal_id: "v691-rollback-chain".into(),
+        objective: "Verify multi-write failure unwinds earlier writes".into(),
+        success_criteria: vec!["clean rollback".into()],
+        max_steps: 10,
+        max_replans: 0,
+        autonomy_level: AutonomyLevel::L2BoundedReversible,
+    };
+    let mut patch_1 = node_for(
+        "patch_1",
+        &RepoFixAction::ApplySearchReplace {
+            relative_path: "app.py".into(),
+            search: "x + 2".into(),
+            replace: "x + 3".into(),
+        },
+    );
+    patch_1.allowed_mutated_keys = vec!["file.sha256:app.py".into(), "repo.dirty_files".into()];
+
+    let mut patch_2 = node_for(
+        "patch_2",
+        &RepoFixAction::ApplySearchReplace {
+            relative_path: "app.py".into(),
+            search: "x + 3".into(),
+            replace: "x + 4".into(),
+        },
+    );
+    patch_2.depends_on = vec!["patch_1".into()];
+    patch_2.allowed_mutated_keys = vec!["file.sha256:app.py".into(), "repo.dirty_files".into()];
+
+    let mut bad_diff = node_for(
+        "diff",
+        &RepoFixAction::ApplyUnifiedDiff {
+            relative_path: "app.py".into(),
+            unified_diff: "@@ -1,2 +1,2 @@\n def add(x):\n-    return x + 999\n+    return x + 1\n"
+                .into(),
+        },
+    );
+    bad_diff.depends_on = vec!["patch_2".into()];
+    bad_diff.allowed_mutated_keys = vec!["file.sha256:app.py".into(), "repo.dirty_files".into()];
+
+    let graph = PlanGraph::new(goal, vec![patch_1, patch_2, bad_diff]).expect("valid graph");
+    let store = Arc::new(InMemoryPlanStore::new());
+    let mut executor = PlanExecutor::new(
+        store,
+        handler,
+        Arc::new(ReasoningRouter::new()),
+        AutonomyPolicy::default(),
+    );
+    let report = executor.run(graph).expect("execute chain");
+    assert!(matches!(report.outcome, PlanRunOutcome::Failed { .. }));
+    // All 3 write checkpoints (diff -> patch_2 -> patch_1) must be unwound in LIFO order.
+    assert_eq!(report.rollbacks_performed, 3);
+    assert_eq!(
+        fs::read_to_string(repo.join("app.py")).unwrap(),
+        orig,
+        "working tree file must be restored byte-for-byte after multi-write failure"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[cfg(feature = "http-llm")]
+#[test]
+fn goal_mode_deduplicates_same_file_diff_when_patches_already_target_same_file() {
+    use omega_agent::{
+        run_repo_fix_goal_with_hooks, AutonomyLevel, GoalFixOptions, PlanRunOutcome,
+        RepoFixLlmOptions, RepoFixOptions, RepoFixRunHooks, SandboxConfig,
+    };
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+    use std::time::Duration;
+
+    let tmp = make_temp_dir("omega-v691-dedup-diff");
+    let repo = tmp.join("repo");
+    init_test_repo(&repo);
+    fs::write(
+        repo.join("test_app.py"),
+        "import unittest\nfrom app import add\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(4), 5)\n\nif __name__ == '__main__':\n    unittest.main()\n",
+    )
+    .unwrap();
+    git_ok(&repo, &["add", "."]);
+    git_ok(&repo, &["commit", "-q", "-m", "add test"]);
+
+    // Mock small LLM that emits BOTH `patches` AND a redundant `diffs` for the same file `app.py`.
+    let plan_content = serde_json::json!({
+        "summary": "Fix add(x) off-by-one",
+        "patches": [{
+            "relative_path": "app.py",
+            "search": "return x + 2",
+            "replace": "return x + 1"
+        }],
+        "diffs": [{
+            "relative_path": "app.py",
+            "unified_diff": "@@ -1,2 +1,2 @@\n def add(x):\n-    return x + 2\n+    return x + 1\n"
+        }]
+    })
+    .to_string();
+    let resp_body = serde_json::json!({
+        "choices": [{"message": {"role": "assistant", "content": plan_content}}],
+        "usage": {"prompt_tokens": 50, "completion_tokens": 30, "total_tokens": 80}
+    })
+    .to_string();
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock");
+    let addr = listener.local_addr().unwrap();
+    let srv = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf);
+        let http = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+            resp_body.len()
+        );
+        let _ = stream.write_all(http.as_bytes());
+        let _ = stream.flush();
+    });
+
+    let events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let events_cb = Arc::clone(&events);
+    let hooks = RepoFixRunHooks {
+        cancel_flag: None,
+        on_progress: Some(Arc::new(move |entry| {
+            events_cb.lock().unwrap().push(entry.event.clone());
+        })),
+        on_token: None,
+    };
+
+    let report = run_repo_fix_goal_with_hooks(
+        &repo,
+        &tmp.join("state.json"),
+        &GoalFixOptions {
+            objective: "Fix add off-by-one".into(),
+            test_command: vec!["python3".into(), "-B".into(), "test_app.py".into()],
+            target_files: vec!["app.py".into()],
+            max_replans: 0,
+            base: RepoFixOptions {
+                level: AutonomyLevel::L2BoundedReversible,
+                memory_path: None,
+                llm: Some(RepoFixLlmOptions::new(
+                    format!("http://{addr}/v1"),
+                    "mock-small",
+                )),
+                skip_verifier: true,
+                sandbox: SandboxConfig::host(),
+            },
+            ..Default::default()
+        },
+        &hooks,
+    )
+    .expect("goal dedup run");
+    srv.join().expect("join mock");
+
+    assert_eq!(report.outcome, PlanRunOutcome::Completed);
+    assert!(events.lock().unwrap().iter().any(|e| e == "dedup_diff"));
+    assert_eq!(
+        fs::read_to_string(repo.join("app.py")).unwrap(),
+        "def add(x):\n    return x + 1\n"
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
