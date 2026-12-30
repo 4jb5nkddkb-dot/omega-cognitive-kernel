@@ -347,9 +347,10 @@ fn probe_seatbelt() -> bool {
 }
 
 fn probe_docker() -> bool {
-    // Bounded probe: check `docker info` with a short timeout so an unresponsive daemon never hangs.
+    // Bounded probe: use lightweight `docker version` RPC (much faster than `docker info`, which
+    // scans storage drivers/plugins and can exceed 3s under concurrent CI load) with an 8s cap.
     let Ok(mut child) = Command::new("docker")
-        .args(["info", "--format", "{{.ServerVersion}}"])
+        .args(["version", "--format", "{{.Server.Version}}"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -357,7 +358,7 @@ fn probe_docker() -> bool {
     else {
         return false;
     };
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(8);
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
