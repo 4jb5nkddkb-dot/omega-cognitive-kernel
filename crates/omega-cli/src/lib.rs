@@ -13,6 +13,10 @@ use omega_core::AutonomyLevel;
 use std::path::Path;
 
 pub use omega_agent::reasoning::LlmApiProtocol;
+pub use omega_agent::repo_map::{
+    build_repo_map, RepoFileSummary, RepoMap, RepoMapOptions, RepoSymbol, RepoSymbolKind,
+    DEFAULT_REPO_MAP_MAX_BYTES, DEFAULT_REPO_MAP_MAX_FILES, DEFAULT_REPO_MAP_MAX_SYMBOLS_PER_FILE,
+};
 pub use omega_agent::runner::{
     build_pr_summary_markdown, collect_follow_up_context, init_git_repository,
     resolve_cli_llm_options, resolve_llm_protocol, GoalFixOptions, McpDiscoverOptions,

@@ -2,6 +2,7 @@
 //! business logic directly to [`omega_agent::runner`].
 
 use anyhow::{bail, Result};
+use omega_agent::repo_map::{build_repo_map, RepoMapOptions};
 use omega_agent::runner::{
     build_pr_summary_markdown, collect_follow_up_context, consolidate_memory_file,
     deny_repo_fix_hitl, discover_mcp_tools_json, evaluate_autonomy, inspect_repo_world_json,
@@ -327,6 +328,33 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 "{}",
                 probe_sandboxes_json().map_err(|e| anyhow::anyhow!("{e}"))?
             );
+        }
+        AgentAction::RepoMap {
+            repo,
+            subdir,
+            focus,
+            max_files,
+            max_symbols,
+            max_bytes,
+            json,
+        } => {
+            let map = build_repo_map(
+                repo,
+                &RepoMapOptions {
+                    subdir: subdir.clone(),
+                    focus_text: focus.clone(),
+                    max_files: *max_files,
+                    max_symbols_per_file: *max_symbols,
+                    max_bytes: *max_bytes,
+                    ..RepoMapOptions::default()
+                },
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if *json {
+                println!("{}", serde_json::to_string_pretty(&map)?);
+            } else {
+                print!("{}", map.rendered);
+            }
         }
     }
     Ok(())

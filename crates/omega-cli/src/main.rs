@@ -3,13 +3,14 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use omega_cli::{
-    build_pr_summary_markdown, collect_follow_up_context, consolidate_memory_file,
+    build_pr_summary_markdown, build_repo_map, collect_follow_up_context, consolidate_memory_file,
     deny_repo_fix_hitl, discover_mcp_tools_json, evaluate_autonomy, inspect_repo_world_json,
     normalize_test_command, parse_autonomy_level, parse_risk_tier, probe_sandboxes_json,
     render_top_view, render_v6_contract_json, resolve_cli_llm_options, resume_repo_fix_hitl,
     run_repo_fix_goal, run_repo_fix_plan_with_options, start_collab_server, validate_plan_file,
-    GoalFixOptions, McpDiscoverOptions, McpServerAttachment, RepoFixOptions, SandboxConfig,
-    SandboxMode, DEFAULT_SANDBOX_DOCKER_IMAGE,
+    GoalFixOptions, McpDiscoverOptions, McpServerAttachment, RepoFixOptions, RepoMapOptions,
+    SandboxConfig, SandboxMode, DEFAULT_REPO_MAP_MAX_BYTES, DEFAULT_REPO_MAP_MAX_FILES,
+    DEFAULT_REPO_MAP_MAX_SYMBOLS_PER_FILE, DEFAULT_SANDBOX_DOCKER_IMAGE,
 };
 use omega_core::AutonomyLevel;
 use std::path::PathBuf;
@@ -194,6 +195,30 @@ enum Command {
     },
     /// Probe available OS/container hard-sandbox backends (`bwrap`, `seatbelt`, `docker`) on this host.
     SandboxProbe,
+    /// Build and print a ranked multi-language repository symbol map (`Rust`, `Python`, `JS/TS`, `Go`).
+    RepoMap {
+        /// Path to the target Git repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Optional repository-relative subdirectory scope (e.g., monorepo package path).
+        #[arg(long)]
+        subdir: Option<String>,
+        /// Optional focus text (objective or error message) to boost matching files & symbols.
+        #[arg(long)]
+        focus: Option<String>,
+        /// Maximum ranked files included in the map.
+        #[arg(long, default_value_t = DEFAULT_REPO_MAP_MAX_FILES)]
+        max_files: usize,
+        /// Maximum symbols shown per file.
+        #[arg(long, default_value_t = DEFAULT_REPO_MAP_MAX_SYMBOLS_PER_FILE)]
+        max_symbols: usize,
+        /// Maximum UTF-8 bytes in the rendered map.
+        #[arg(long, default_value_t = DEFAULT_REPO_MAP_MAX_BYTES)]
+        max_bytes: usize,
+        /// Emit structured JSON instead of compact text output.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -592,6 +617,33 @@ fn main() -> Result<()> {
         }
         Command::SandboxProbe => {
             println!("{}", probe_sandboxes_json()?);
+        }
+        Command::RepoMap {
+            repo,
+            subdir,
+            focus,
+            max_files,
+            max_symbols,
+            max_bytes,
+            json,
+        } => {
+            let map = build_repo_map(
+                &repo,
+                &RepoMapOptions {
+                    subdir,
+                    focus_text: focus,
+                    max_files,
+                    max_symbols_per_file: max_symbols,
+                    max_bytes,
+                    ..RepoMapOptions::default()
+                },
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&map)?);
+            } else {
+                print!("{}", map.rendered);
+            }
         }
     }
     Ok(())

@@ -62,3 +62,71 @@ fn omega_agent_cli_contract_and_autonomy_check_smoke() {
     let banner: Value = serde_json::from_slice(&collab_ok.stdout).expect("parse banner JSON");
     assert_eq!(banner["status"], "listening");
 }
+
+#[test]
+fn omega_agent_cli_repo_map_smoke() {
+    let bin = env!("CARGO_BIN_EXE_omega-agent");
+    let unique = format!(
+        "omega-cli-repo-map-smoke-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos()
+    );
+    let root = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(root.join("src")).expect("create temp src dir");
+    let git_init = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&root)
+        .status()
+        .expect("git init temp repo");
+    assert!(git_init.success());
+    std::fs::write(
+        root.join("src/engine.rs"),
+        "pub struct ComputeEngine;\npub fn compute_score(x: i32) -> i32 { x + 1 }\n",
+    )
+    .expect("write engine.rs");
+    std::fs::write(
+        root.join("src/app.py"),
+        "from engine import compute_score\n\ndef run_pipeline():\n    return compute_score(41)\n",
+    )
+    .expect("write app.py");
+
+    let map_out = Command::new(bin)
+        .args([
+            "repo-map",
+            "--repo",
+            root.to_str().expect("utf8 root"),
+            "--focus",
+            "compute_score",
+            "--json",
+        ])
+        .output()
+        .expect("run omega-agent repo-map --json");
+    assert!(
+        map_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&map_out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&map_out.stdout).expect("parse repo-map JSON");
+    assert_eq!(parsed["total_files_scanned"], 2);
+    let rendered = parsed["rendered"].as_str().expect("rendered string");
+    assert!(rendered.contains("src/engine.rs"));
+    assert!(rendered.contains("compute_score"));
+
+    // Path traversal via --subdir must fail closed.
+    let escape_out = Command::new(bin)
+        .args([
+            "repo-map",
+            "--repo",
+            root.to_str().expect("utf8 root"),
+            "--subdir",
+            "../outside",
+        ])
+        .output()
+        .expect("run omega-agent repo-map with escaping subdir");
+    assert!(!escape_out.status.success());
+
+    let _ = std::fs::remove_dir_all(&root);
+}

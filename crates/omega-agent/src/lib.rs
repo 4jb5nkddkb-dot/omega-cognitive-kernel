@@ -57,6 +57,8 @@ pub mod planner;
 pub mod reasoning;
 /// Real Git repository bug-fixing handler (`v6.0` North Star Benchmark).
 pub mod repo_fix;
+/// Zero-dependency multi-language repository symbol index and compact Repo Map (`v6.9.0`).
+pub mod repo_map;
 /// Shared CLI/SDK runner, native `--goal` PlanGraph generator, and HITL resume helpers.
 pub mod runner;
 /// Pluggable OS and container hard-sandbox execution layer (`Bubblewrap`, `Seatbelt`, `Docker`).
@@ -113,6 +115,11 @@ pub use repo_fix::{
     validate_safe_new_branch_name, GitRepoHandler, RepoFixAction, RepoSearchMatch,
     DEFAULT_MAX_INSPECT_BYTES, DEFAULT_MAX_LIST_ENTRIES, DEFAULT_MAX_SEARCH_MATCHES,
     MAX_CREATE_FILE_BYTES,
+};
+pub use repo_map::{
+    build_repo_map, build_repo_map_with_handler, RepoFileSummary, RepoMap, RepoMapOptions,
+    RepoSymbol, RepoSymbolKind, DEFAULT_REPO_MAP_MAX_BYTES, DEFAULT_REPO_MAP_MAX_FILES,
+    DEFAULT_REPO_MAP_MAX_SCAN_FILES, DEFAULT_REPO_MAP_MAX_SYMBOLS_PER_FILE,
 };
 pub use runner::{
     build_mcp_bridge, build_pr_summary_markdown, collect_follow_up_context,

@@ -1,13 +1,15 @@
 use crate::error::{PyResult, PythonBindingError};
 use omega_cognitive_kernel::agent::{
-    audit_synthesized_source, build_pr_summary_markdown, build_repo_bugfix_plan,
+    audit_synthesized_source, build_pr_summary_markdown, build_repo_bugfix_plan, build_repo_map,
     collect_follow_up_context, deny_repo_fix_hitl, discover_mcp_tools, init_git_repository,
     probe_available_sandboxes, render_top_view, ActionRiskTier, AutonomyContext, AutonomyLease,
     AutonomyPolicy, CommandSandbox, CompositePerception, GitRepoHandler, HashedNgramEmbedder,
     HybridMemoryStore, McpDiscoverOptions, NegativeConstraint, PlanExecutor, PlanFileStore,
     PlanGraph, PlanRunReport, PlanStore, ReasoningBackend, ReasoningRequest, ReasoningResponse,
-    ReasoningRole, ReasoningRouter, RegisteredTool, RepoFixAction, RepoPerceptionAdapter,
-    SandboxConfig, SandboxMode, ToolRegistry, WorldState, DEFAULT_MIN_SENSOR_CONFIDENCE,
+    ReasoningRole, ReasoningRouter, RegisteredTool, RepoFixAction, RepoMapOptions,
+    RepoPerceptionAdapter, SandboxConfig, SandboxMode, ToolRegistry, WorldState,
+    DEFAULT_MIN_SENSOR_CONFIDENCE, DEFAULT_REPO_MAP_MAX_BYTES, DEFAULT_REPO_MAP_MAX_FILES,
+    DEFAULT_REPO_MAP_MAX_SYMBOLS_PER_FILE,
 };
 use omega_cognitive_kernel::contracts::AutonomyLevel;
 use omega_cognitive_kernel::error::OmegaError;
@@ -832,6 +834,34 @@ impl AgentRuntimeV6 {
     pub fn probe_available_sandboxes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let report = py.detach(probe_available_sandboxes);
         let value = serde_json::to_value(&report)?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Builds a ranked, byte-bounded multi-language repository symbol map (`Rust`, `Python`,
+    /// `JS/TS`, `Go`) for `repo_root` and returns the structured map dict (including `rendered`).
+    #[pyo3(signature = (repo_root, subdir = None, focus_text = None, max_files = DEFAULT_REPO_MAP_MAX_FILES, max_symbols_per_file = DEFAULT_REPO_MAP_MAX_SYMBOLS_PER_FILE, max_bytes = DEFAULT_REPO_MAP_MAX_BYTES))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_repo_map(
+        &self,
+        py: Python<'_>,
+        repo_root: PathBuf,
+        subdir: Option<String>,
+        focus_text: Option<String>,
+        max_files: usize,
+        max_symbols_per_file: usize,
+        max_bytes: usize,
+    ) -> PyResult<Py<PyAny>> {
+        let opts = RepoMapOptions {
+            subdir,
+            focus_text,
+            max_files,
+            max_symbols_per_file,
+            max_bytes,
+            ..RepoMapOptions::default()
+        };
+        let map =
+            py.detach(move || build_repo_map(&repo_root, &opts).map_err(PythonBindingError::from))?;
+        let value = serde_json::to_value(&map)?;
         json_value_to_py(py, &value)
     }
 }
