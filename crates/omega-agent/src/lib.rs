@@ -36,6 +36,8 @@
 pub mod autonomy;
 /// Authenticated HTTP + SSE human-agent collaboration protocol (`v6.0` Phase 4).
 pub mod collab;
+/// Verifiable coding & safety evaluation harness and leaderboard comparator (`v7.0` Route 2).
+pub mod eval;
 /// End-to-end bounded autonomous `PlanGraph` executor with checkpoint rollback & replanning.
 pub mod executor;
 /// Optional OpenAI-compatible HTTP reasoning backend (OpenAI / Ollama / vLLM / DeepSeek).
@@ -74,6 +76,13 @@ pub use autonomy::{
 pub use collab::{
     CollabEvent, CollabHub, CollabServer, CollabServerConfig, CollabServerHandle, CollabSnapshot,
     GuidanceMessage,
+};
+pub use eval::{
+    builtin_eval_suite, compare_eval_reports, load_eval_report_file, render_eval_report_markdown,
+    render_leaderboard_markdown, run_eval_suite, run_eval_suite_with_hooks, EvalEngineMode,
+    EvalLeaderboardReport, EvalLeaderboardRow, EvalRunOptions, EvalSuiteReport, EvalSuiteSpec,
+    EvalSuiteSummary, EvalTaskCategory, EvalTaskResult, EvalTaskSpec, MAX_EVAL_FILE_BYTES,
+    MAX_EVAL_SUITE_BYTES, MAX_EVAL_TASKS,
 };
 pub use executor::{
     encode_json_intent, NodeActionHandler, NodeExecutionResult, PlanExecutionTraceEntry,

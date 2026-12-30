@@ -245,4 +245,113 @@ impl AgentRuntimeV7 {
         let value = serde_json::to_value(&report)?;
         json_value_to_py(py, &value)
     }
+
+    /// Returns the built-in 6-task `v7.0` coding & safety benchmark suite as a dictionary.
+    pub fn builtin_eval_suite(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let suite = omega_cognitive_kernel::agent::builtin_eval_suite();
+        let value = serde_json::to_value(&suite)?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Runs a verifiable coding & safety benchmark suite (`offline_reference=True` for zero-key
+    /// self-check, or against live HTTP / Dual-Model Cascade endpoints).
+    #[pyo3(signature = (suite_json = None, label = "python-eval".to_string(), engine = "react".to_string(), offline_reference = true, llm_provider = "auto".to_string(), llm_base_url = None, llm_model = None, llm_api_key_env = None, fast_llm_provider = "auto".to_string(), fast_llm_base_url = None, fast_llm_model = None, fast_llm_api_key_env = None, sandbox_mode = "host".to_string(), allow_insecure_http = false))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_eval_suite(
+        &self,
+        py: Python<'_>,
+        suite_json: Option<String>,
+        label: String,
+        engine: String,
+        offline_reference: bool,
+        llm_provider: String,
+        llm_base_url: Option<String>,
+        llm_model: Option<String>,
+        llm_api_key_env: Option<String>,
+        fast_llm_provider: String,
+        fast_llm_base_url: Option<String>,
+        fast_llm_model: Option<String>,
+        fast_llm_api_key_env: Option<String>,
+        sandbox_mode: String,
+        allow_insecure_http: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let suite = match suite_json {
+            Some(raw) => {
+                let parsed: omega_cognitive_kernel::agent::EvalSuiteSpec =
+                    serde_json::from_str(&raw)?;
+                parsed.validate().map_err(PythonBindingError::from)?;
+                parsed
+            }
+            None => omega_cognitive_kernel::agent::builtin_eval_suite(),
+        };
+        let eng = omega_cognitive_kernel::agent::EvalEngineMode::parse(&engine)
+            .map_err(PythonBindingError::from)?;
+        let mode = SandboxMode::parse(&sandbox_mode).map_err(PythonBindingError::from)?;
+        let llm = if offline_reference {
+            None
+        } else {
+            let mut primary = resolve_cli_llm_options(
+                &llm_provider,
+                llm_base_url.as_deref(),
+                llm_model.as_deref(),
+                None,
+                llm_api_key_env.as_deref(),
+                60,
+                0,
+                0,
+                allow_insecure_http,
+            )
+            .map_err(PythonBindingError::from)?;
+            let fast = resolve_cli_fast_tier_options(
+                &fast_llm_provider,
+                fast_llm_base_url.as_deref(),
+                fast_llm_model.as_deref(),
+                fast_llm_api_key_env.as_deref(),
+                60,
+                0,
+                0,
+                allow_insecure_http,
+            )
+            .map_err(PythonBindingError::from)?;
+            if let (Some(ref mut p), Some(f)) = (&mut primary, fast) {
+                p.fast_tier = Some(f);
+            }
+            primary
+        };
+        let opts = omega_cognitive_kernel::agent::EvalRunOptions {
+            label,
+            engine: eng,
+            llm,
+            sandbox: SandboxConfig {
+                mode,
+                ..SandboxConfig::default()
+            },
+            offline_reference,
+            max_tokens_per_task: None,
+            max_cost_micros_per_task: None,
+        };
+        let report = py.detach(move || {
+            omega_cognitive_kernel::agent::run_eval_suite(&suite, &opts)
+                .map_err(PythonBindingError::from)
+        })?;
+        let value = serde_json::to_value(&report)?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Compares multiple serialized `EvalSuiteReport` JSON strings into a ranked leaderboard
+    /// dictionary containing `rows` and ready-to-paste `markdown`.
+    pub fn compare_eval_reports(
+        &self,
+        py: Python<'_>,
+        reports_json: Vec<String>,
+    ) -> PyResult<Py<PyAny>> {
+        let mut parsed = Vec::with_capacity(reports_json.len());
+        for raw in reports_json {
+            let rep: omega_cognitive_kernel::agent::EvalSuiteReport = serde_json::from_str(&raw)?;
+            parsed.push(rep);
+        }
+        let board = omega_cognitive_kernel::agent::compare_eval_reports(&parsed);
+        let value = serde_json::to_value(&board)?;
+        json_value_to_py(py, &value)
+    }
 }
