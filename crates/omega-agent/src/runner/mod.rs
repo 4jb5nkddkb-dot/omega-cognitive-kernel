@@ -181,13 +181,15 @@ pub struct GoalFixOptions {
     pub base: RepoFixOptions,
 }
 
-/// Optional live progress and operator cancellation hooks for repository fix runs.
+/// Optional live progress, token streaming, and operator cancellation hooks for repository fix runs.
 #[derive(Clone, Default)]
 pub struct RepoFixRunHooks {
     /// Shared KillSwitch cancellation flag; setting to `true` halts execution fail-closed.
     pub cancel_flag: Option<Arc<AtomicBool>>,
     /// Optional live progress callback invoked as planning stages and DAG steps execute.
     pub on_progress: Option<ProgressCallback>,
+    /// Optional token-level LLM streaming callback invoked as Planner deltas arrive over SSE.
+    pub on_token: Option<crate::reasoning::TokenStreamCallback>,
 }
 
 impl RepoFixRunHooks {
@@ -657,7 +659,8 @@ fn collect_watched_files(graph: &PlanGraph) -> Vec<String> {
     for node in graph.nodes.values() {
         if let Ok(
             RepoFixAction::InspectFile { relative_path, .. }
-            | RepoFixAction::ApplySearchReplace { relative_path, .. },
+            | RepoFixAction::ApplySearchReplace { relative_path, .. }
+            | RepoFixAction::ApplyUnifiedDiff { relative_path, .. },
         ) = RepoFixAction::from_intent_json(&node.intent)
         {
             watched_set.insert(relative_path);
@@ -741,6 +744,13 @@ pub fn resolve_cli_llm_options(
 }
 
 pub(super) fn build_reasoning_router(llm: Option<&RepoFixLlmOptions>) -> Result<ReasoningRouter> {
+    build_reasoning_router_with_hooks(llm, &RepoFixRunHooks::default())
+}
+
+pub(super) fn build_reasoning_router_with_hooks(
+    llm: Option<&RepoFixLlmOptions>,
+    hooks: &RepoFixRunHooks,
+) -> Result<ReasoningRouter> {
     #[cfg_attr(not(feature = "http-llm"), allow(unused_mut))]
     let mut router = ReasoningRouter::new();
     let Some(llm) = llm else {
@@ -752,13 +762,16 @@ pub(super) fn build_reasoning_router(llm: Option<&RepoFixLlmOptions>) -> Result<
         use crate::http_llm::{OpenAiCompatibleBackend, OpenAiCompatibleConfig};
         use crate::reasoning::ReasoningRole;
 
-        let planner_cfg = OpenAiCompatibleConfig::new(&llm.base_url, &llm.model)
+        let mut planner_cfg = OpenAiCompatibleConfig::new(&llm.base_url, &llm.model)
             .with_protocol(llm.protocol)
             .with_api_key(llm.api_key.clone())
             .with_timeout_secs(llm.timeout_secs)
             .with_pricing_micros_per_1k(llm.input_cost_micros_per_1k, llm.output_cost_micros_per_1k)
             .with_allow_insecure_http(llm.allow_insecure_http)
             .with_backend_name(format!("planner:{}", llm.model));
+        if let Some(ref on_token) = hooks.on_token {
+            planner_cfg = planner_cfg.with_stream_callback(Arc::clone(on_token));
+        }
         let planner_backend = Arc::new(OpenAiCompatibleBackend::new(planner_cfg)?);
         router.register_backend(ReasoningRole::Planner, Arc::clone(&planner_backend) as _);
         router.register_backend(ReasoningRole::Fast, planner_backend);
@@ -782,7 +795,7 @@ pub(super) fn build_reasoning_router(llm: Option<&RepoFixLlmOptions>) -> Result<
 
     #[cfg(not(feature = "http-llm"))]
     {
-        let _ = llm;
+        let _ = (llm, hooks);
         Err(OmegaError::Config(
             "HTTP LLM routing requires building with the `http-llm` (or `ureq`) feature enabled"
                 .into(),

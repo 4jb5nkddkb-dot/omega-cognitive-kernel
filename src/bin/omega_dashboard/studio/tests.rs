@@ -464,3 +464,36 @@ fn studio_sandbox_prefs_roundtrip_and_rejects_unsafe_docker_image() {
 
     let _ = fs::remove_dir_all(&work);
 }
+
+#[test]
+fn studio_live_token_stream_cap_cjk_safe_and_telemetry_hud_parsing() {
+    let mut studio = StudioPanelState::default();
+    assert_eq!(studio.live_phase, "idle");
+
+    // Push > 16 KiB of multi-byte CJK chunks and verify valid UTF-8 rolling tail cap.
+    let cjk_chunk = "修复统一差异补丁中文字节边界测试".repeat(30);
+    for _ in 0..20 {
+        studio.push_live_token_chunk(&cjk_chunk);
+    }
+    assert_eq!(studio.live_stream_chunks, 20);
+    assert!(studio.live_token_stream.len() <= MAX_LIVE_TOKEN_STREAM_BYTES);
+    assert!(studio.live_token_stream.ends_with("边界测试"));
+
+    // Telemetry ingestion updates phase and live token/cost counters cleanly.
+    studio.ingest_live_progress_telemetry(&PlanExecutionTraceEntry {
+        node_id: "goal".into(),
+        event: "planning".into(),
+        detail: "calling LLM planner".into(),
+    });
+    assert_eq!(studio.live_phase, "goal:planning");
+
+    studio.ingest_live_progress_telemetry(&PlanExecutionTraceEntry {
+        node_id: "budget".into(),
+        event: "usage".into(),
+        detail: "tokens=1234, cost=$0.0456".into(),
+    });
+    assert_eq!(studio.live_tokens_reported, 1234);
+    assert_eq!(studio.live_cost_micros_reported, 45_600);
+    // Budget usage updates must not clobber the active phase label.
+    assert_eq!(studio.live_phase, "goal:planning");
+}

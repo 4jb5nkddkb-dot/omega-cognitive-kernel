@@ -647,6 +647,7 @@ for line in sys.stdin:
                     .push(entry.detail.clone());
             }
         })),
+        on_token: None,
     };
 
     let goal_opts = GoalFixOptions {

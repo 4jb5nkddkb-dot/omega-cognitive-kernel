@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+/// Optional callback invoked incrementally as LLM response text deltas arrive (`v6.9`).
+pub type TokenStreamCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Logical reasoning tier routed by [`ReasoningRouter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
