@@ -730,6 +730,7 @@ mod http_goal_tests {
                     cancel_on_plan_ready.store(true, Ordering::SeqCst);
                 }
             })),
+            on_token: None,
         };
 
         let opts = GoalFixOptions {
@@ -867,6 +868,7 @@ for line in sys.stdin:
                     .unwrap()
                     .push(format!("{}:{}", entry.node_id, entry.event));
             })),
+            on_token: None,
         };
 
         let opts = GoalFixOptions {
@@ -1104,6 +1106,108 @@ for line in sys.stdin:
             !matches!(budget_report.outcome, PlanRunOutcome::Completed),
             "run must not complete when token budget is exhausted before replan"
         );
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn goal_mode_applies_unified_diff_and_streams_tokens_live() {
+        let tmp = make_temp_dir("omega-goal-unified-diff-stream");
+        let repo = tmp.join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repository(&repo).unwrap();
+        fs::write(
+            repo.join("calc.py"),
+            "def add_one(x):\n    return x + 2\n\ndef mul_two(x):\n    return x * 3\n",
+        )
+        .unwrap();
+        fs::write(
+            repo.join("test_calc.py"),
+            "import unittest\nfrom calc import add_one, mul_two\n\nclass T(unittest.TestCase):\n    def test_both(self):\n        self.assertEqual(add_one(4), 5)\n        self.assertEqual(mul_two(4), 8)\n\nif __name__ == '__main__':\n    unittest.main()\n",
+        )
+        .unwrap();
+
+        let plan_json = serde_json::json!({
+            "summary": "Fix add_one and mul_two via multi-hunk unified diff",
+            "diffs": [{
+                "relative_path": "calc.py",
+                "unified_diff": concat!(
+                    "@@ -1,2 +1,2 @@\n",
+                    " def add_one(x):\n",
+                    "-    return x + 2\n",
+                    "+    return x + 1\n",
+                    "@@ -4,2 +4,2 @@\n",
+                    " def mul_two(x):\n",
+                    "-    return x * 3\n",
+                    "+    return x * 2\n",
+                )
+            }]
+        })
+        .to_string();
+
+        // Spawn a loopback server returning real SSE token deltas!
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind sse mock");
+        let addr = listener.local_addr().unwrap();
+        let mid = plan_json.len() / 2;
+        let part1 = plan_json[..mid].to_string();
+        let part2 = plan_json[mid..].to_string();
+        let srv = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let c1 = serde_json::json!({"choices":[{"delta":{"content": part1}}]}).to_string();
+            let c2 = serde_json::json!({"choices":[{"delta":{"content": part2}}]}).to_string();
+            let c3 = serde_json::json!({"choices":[],"usage":{"prompt_tokens":90,"completion_tokens":35,"total_tokens":125}}).to_string();
+            let sse_body = format!("data: {c1}\n\ndata: {c2}\n\ndata: {c3}\n\ndata: [DONE]\n\n");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse_body}",
+                sse_body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let streamed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let streamed_cb = Arc::clone(&streamed);
+        let hooks = RepoFixRunHooks {
+            cancel_flag: None,
+            on_progress: None,
+            on_token: Some(Arc::new(move |delta| {
+                streamed_cb.lock().unwrap().push(delta.to_string());
+            })),
+        };
+
+        let opts = GoalFixOptions {
+            objective: "Fix add_one and mul_two".into(),
+            test_command: vec!["python3".into(), "test_calc.py".into()],
+            target_files: vec!["calc.py".into()],
+            max_replans: 0,
+            base: RepoFixOptions {
+                level: AutonomyLevel::L2BoundedReversible,
+                memory_path: None,
+                llm: Some(RepoFixLlmOptions::new(
+                    format!("http://{addr}/v1"),
+                    "mock-sse-coder",
+                )),
+                skip_verifier: true,
+                sandbox: crate::sandbox::SandboxConfig::host(),
+            },
+            ..Default::default()
+        };
+
+        let report = run_repo_fix_goal_with_hooks(&repo, &tmp.join("state.json"), &opts, &hooks)
+            .expect("goal unified diff + sse run");
+        srv.join().expect("join sse mock");
+
+        assert_eq!(report.outcome, PlanRunOutcome::Completed);
+        assert_eq!(report.reasoning_ledger.total_tokens, 125);
+        assert_eq!(streamed.lock().unwrap().len(), 2);
+        let fixed = fs::read_to_string(repo.join("calc.py")).unwrap();
+        assert!(fixed.contains("return x + 1"));
+        assert!(fixed.contains("return x * 2"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

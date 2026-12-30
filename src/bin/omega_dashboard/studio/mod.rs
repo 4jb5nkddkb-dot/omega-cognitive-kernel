@@ -137,12 +137,16 @@ pub(crate) struct StudioRunFinished {
     pub result: Result<PlanRunReport, String>,
 }
 
+/// Hard byte cap retained in the rolling live LLM token stream console (`16 KiB`).
+const MAX_LIVE_TOKEN_STREAM_BYTES: usize = 16 * 1024;
+
 pub(crate) struct StudioJob {
     pub started_at: Instant,
     pub goal_preview: String,
     pub cancel_requested: bool,
     cancel_flag: Arc<AtomicBool>,
     progress_rx: Receiver<PlanExecutionTraceEntry>,
+    token_rx: Receiver<String>,
     rx: Receiver<StudioRunFinished>,
 }
 
@@ -195,6 +199,11 @@ pub(crate) struct StudioPanelState {
     pub pr_summary_markdown: Option<String>,
     pub active_job: Option<StudioJob>,
     pub live_log: Vec<PlanExecutionTraceEntry>,
+    pub live_token_stream: String,
+    pub live_stream_chunks: usize,
+    pub live_tokens_reported: u64,
+    pub live_cost_micros_reported: u64,
+    pub live_phase: String,
     pub last_report: Option<PlanRunReport>,
     pub last_elapsed: Option<Duration>,
     pub last_error: Option<String>,
@@ -251,6 +260,11 @@ impl Default for StudioPanelState {
             pr_summary_markdown: None,
             active_job: None,
             live_log: Vec::new(),
+            live_token_stream: String::new(),
+            live_stream_chunks: 0,
+            live_tokens_reported: 0,
+            live_cost_micros_reported: 0,
+            live_phase: "idle".into(),
             last_report: None,
             last_elapsed: None,
             last_error: None,
@@ -712,12 +726,18 @@ impl StudioPanelState {
     ) {
         let (tx, rx) = mpsc::channel();
         let (prog_tx, progress_rx) = mpsc::channel();
+        let (token_tx, token_rx) = mpsc::channel::<String>();
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel_flag);
         let started_at = Instant::now();
         let goal_preview = opts.objective.clone();
 
         self.live_log.clear();
+        self.live_token_stream.clear();
+        self.live_stream_chunks = 0;
+        self.live_tokens_reported = 0;
+        self.live_cost_micros_reported = 0;
+        self.live_phase = "starting".into();
         self.push_live_entry(PlanExecutionTraceEntry {
             node_id: "studio".into(),
             event: "started".into(),
@@ -730,6 +750,9 @@ impl StudioPanelState {
                 cancel_flag: Some(worker_cancel),
                 on_progress: Some(Arc::new(move |entry| {
                     let _ = prog_tx.send(entry.clone());
+                })),
+                on_token: Some(Arc::new(move |delta| {
+                    let _ = token_tx.send(delta.to_string());
                 })),
             };
             let result = run_repo_fix_goal_with_hooks(&repo_root, &state_path, &opts, &hooks)
@@ -750,8 +773,49 @@ impl StudioPanelState {
             cancel_requested: false,
             cancel_flag,
             progress_rx,
+            token_rx,
             rx,
         });
+    }
+
+    /// Appends a streamed LLM token delta into the bounded UTF-8 rolling tail buffer.
+    pub(crate) fn push_live_token_chunk(&mut self, chunk: &str) {
+        if chunk.is_empty() {
+            return;
+        }
+        self.live_stream_chunks = self.live_stream_chunks.saturating_add(1);
+        self.live_token_stream.push_str(chunk);
+        if self.live_token_stream.len() > MAX_LIVE_TOKEN_STREAM_BYTES {
+            let mut cut = self.live_token_stream.len() - MAX_LIVE_TOKEN_STREAM_BYTES;
+            while cut < self.live_token_stream.len()
+                && !self.live_token_stream.is_char_boundary(cut)
+            {
+                cut += 1;
+            }
+            self.live_token_stream.drain(..cut);
+        }
+    }
+
+    /// Extracts active phase and live token/cost usage counters from structured trace events.
+    pub(crate) fn ingest_live_progress_telemetry(&mut self, ev: &PlanExecutionTraceEntry) {
+        if ev.node_id == "budget" && ev.event == "usage" {
+            for part in ev.detail.split(',') {
+                let trimmed = part.trim();
+                if let Some(toks) = trimmed.strip_prefix("tokens=") {
+                    if let Ok(parsed) = toks.trim().parse::<u64>() {
+                        self.live_tokens_reported = parsed;
+                    }
+                } else if let Some(cost_s) = trimmed.strip_prefix("cost=$") {
+                    if let Ok(dollars) = cost_s.trim().parse::<f64>() {
+                        if dollars.is_finite() && dollars >= 0.0 {
+                            self.live_cost_micros_reported = (dollars * 1_000_000.0).round() as u64;
+                        }
+                    }
+                }
+            }
+        } else {
+            self.live_phase = format!("{}:{}", ev.node_id, ev.event);
+        }
     }
 
     pub(crate) fn start_background_run(&mut self) -> Result<(), String> {
@@ -794,14 +858,22 @@ impl StudioPanelState {
     }
 
     pub(crate) fn poll_job(&mut self) -> Option<(PathBuf, PathBuf, PlanRunReport)> {
-        // Drain any newly streamed progress events first so the live console updates immediately.
+        // Drain newly streamed progress events and LLM token deltas so the HUD stays real-time.
         let mut drained = Vec::new();
+        let mut token_chunks = Vec::new();
         if let Some(ref job) = self.active_job {
             while let Ok(ev) = job.progress_rx.try_recv() {
                 drained.push(ev);
             }
+            while let Ok(chunk) = job.token_rx.try_recv() {
+                token_chunks.push(chunk);
+            }
+        }
+        for chunk in token_chunks {
+            self.push_live_token_chunk(&chunk);
         }
         for ev in drained {
+            self.ingest_live_progress_telemetry(&ev);
             self.last_status = format!("[{}] {} — {}", ev.event, ev.node_id, ev.detail);
             self.push_live_entry(ev);
         }
@@ -813,6 +885,7 @@ impl StudioPanelState {
                 Err(TryRecvError::Empty) => return None,
                 Err(TryRecvError::Disconnected) => {
                     self.active_job = None;
+                    self.live_phase = "disconnected".into();
                     self.last_error = Some("Background worker thread exited unexpectedly.".into());
                     self.last_status = "Run failed (worker disconnected).".into();
                     return None;
@@ -820,10 +893,14 @@ impl StudioPanelState {
             }
         };
 
-        // Drain any final progress entries emitted just before completion.
+        // Drain any final progress entries & token deltas emitted just before completion.
         if let Some(job) = self.active_job.take() {
             while let Ok(ev) = job.progress_rx.try_recv() {
+                self.ingest_live_progress_telemetry(&ev);
                 self.push_live_entry(ev);
+            }
+            while let Ok(chunk) = job.token_rx.try_recv() {
+                self.push_live_token_chunk(&chunk);
             }
         }
         let done = finished?;
@@ -833,6 +910,9 @@ impl StudioPanelState {
         match done.result {
             Ok(report) => {
                 self.last_error = None;
+                self.live_tokens_reported = report.reasoning_ledger.total_tokens;
+                self.live_cost_micros_reported = report.reasoning_ledger.total_cost_micros;
+                self.live_phase = short_outcome(&report.outcome).to_string();
                 self.last_status = format!(
                     "Finished in {:.1}s — {} (steps={}, rollbacks={}, replans={}, tokens={})",
                     done.elapsed.as_secs_f64(),
@@ -847,6 +927,7 @@ impl StudioPanelState {
                 Some((done.repo_root, done.state_path, report))
             }
             Err(err) => {
+                self.live_phase = "failed".into();
                 self.last_error = Some(err);
                 self.last_status = format!("Run failed after {:.1}s.", done.elapsed.as_secs_f64());
                 None

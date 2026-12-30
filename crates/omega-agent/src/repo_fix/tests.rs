@@ -153,3 +153,55 @@ fn git_commit_local_stages_only_explicit_paths_and_rolls_back_cleanly() {
 
     let _ = fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn apply_unified_diff_applies_atomically_and_rolls_back_exact_bytes() {
+    let repo = temp_git_repo("omega-unified-diff");
+    let orig = "def f(x):\n    return x + 2\n";
+    let handler = GitRepoHandler::new(&repo).expect("open repo");
+
+    // Path traversal must fail closed with ExecutionBlocked.
+    let escape = node_for(
+        "escape_diff",
+        &RepoFixAction::ApplyUnifiedDiff {
+            relative_path: "../outside.py".into(),
+            unified_diff: "@@ -1,1 +1,1 @@\n-a\n+b\n".into(),
+        },
+    );
+    assert!(handler.execute_node(&escape).is_err());
+
+    // Mismatched context fails cleanly without mutating the file.
+    let bad_hunk = node_for(
+        "bad_diff",
+        &RepoFixAction::ApplyUnifiedDiff {
+            relative_path: "calc.py".into(),
+            unified_diff: "@@ -1,2 +1,2 @@\n def f(x):\n-    return x + 999\n+    return x + 1\n"
+                .into(),
+        },
+    );
+    let bad_res = handler.execute_node(&bad_hunk).expect("run bad diff");
+    assert!(!bad_res.succeeded);
+    assert_eq!(fs::read_to_string(repo.join("calc.py")).unwrap(), orig);
+
+    // Valid unified diff applies cleanly and rolls back byte-for-byte via checkpoint.
+    let good = node_for(
+        "good_diff",
+        &RepoFixAction::ApplyUnifiedDiff {
+            relative_path: "calc.py".into(),
+            unified_diff: "@@ -1,2 +1,2 @@\n def f(x):\n-    return x + 2\n+    return x + 1\n"
+                .into(),
+        },
+    );
+    let ckpt = handler.capture_checkpoint(&good).expect("capture ckpt");
+    let res = handler.execute_node(&good).expect("apply valid diff");
+    assert!(res.succeeded, "expected success, got: {}", res.summary);
+    assert_eq!(
+        fs::read_to_string(repo.join("calc.py")).unwrap(),
+        "def f(x):\n    return x + 1\n"
+    );
+
+    handler.rollback_checkpoint(ckpt).expect("rollback diff");
+    assert_eq!(fs::read_to_string(repo.join("calc.py")).unwrap(), orig);
+
+    let _ = fs::remove_dir_all(&repo);
+}

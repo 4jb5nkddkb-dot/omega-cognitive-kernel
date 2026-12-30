@@ -14,8 +14,13 @@ mod fs_ops;
 mod git;
 #[cfg(test)]
 mod tests;
+pub mod unified_diff;
 
 pub use git::{default_isolated_branch_name, validate_safe_git_ref, validate_safe_new_branch_name};
+pub use unified_diff::{
+    apply_unified_diff, parse_unified_diff, UnifiedDiffResult, MAX_UNIFIED_DIFF_BYTES,
+    MAX_UNIFIED_DIFF_HUNKS,
+};
 
 use crate::autonomy::ActionRiskTier;
 use crate::executor::{NodeActionHandler, NodeExecutionResult};
@@ -117,6 +122,13 @@ pub enum RepoFixAction {
         /// Replacement text.
         replace: String,
     },
+    /// Apply a reversible strict unified diff (`@@ ... @@`) patch to an existing file inside `repo_root`.
+    ApplyUnifiedDiff {
+        /// Repository-relative path to patch.
+        relative_path: String,
+        /// Standard single-file unified diff payload (bounded by [`MAX_UNIFIED_DIFF_BYTES`]).
+        unified_diff: String,
+    },
     /// Run the repository's verification test command (postcondition requires exit status 0).
     RunTests {
         /// Direct argv vector (`program`, `arg1`, ...).
@@ -178,6 +190,7 @@ impl RepoFixAction {
             Self::CreateBranch { .. }
             | Self::CreateFile { .. }
             | Self::ApplySearchReplace { .. }
+            | Self::ApplyUnifiedDiff { .. }
             | Self::GitCommitLocal { .. } => ActionRiskTier::ReversibleWrite,
             Self::GitPush { .. } => ActionRiskTier::Destructive,
         }
@@ -368,7 +381,8 @@ impl NodeActionHandler for GitRepoHandler {
             }
             Ok(RepoFixAction::InspectFile { relative_path, .. })
             | Ok(RepoFixAction::CreateFile { relative_path, .. })
-            | Ok(RepoFixAction::ApplySearchReplace { relative_path, .. }) => {
+            | Ok(RepoFixAction::ApplySearchReplace { relative_path, .. })
+            | Ok(RepoFixAction::ApplyUnifiedDiff { relative_path, .. }) => {
                 format!("repo/{relative_path}")
             }
             Ok(RepoFixAction::ListFiles {
@@ -405,7 +419,8 @@ impl NodeActionHandler for GitRepoHandler {
                     created_branch: Some(branch_name),
                 }
             }
-            RepoFixAction::ApplySearchReplace { relative_path, .. } => {
+            RepoFixAction::ApplySearchReplace { relative_path, .. }
+            | RepoFixAction::ApplyUnifiedDiff { relative_path, .. } => {
                 let path = self.resolve_safe_path(&relative_path)?;
                 let original_bytes = match fs::read(&path) {
                     Ok(bytes) => Some(bytes),
@@ -650,6 +665,33 @@ impl NodeActionHandler for GitRepoHandler {
                     "patched '{relative_path}' ({} -> {} bytes)",
                     content.len(),
                     updated.len()
+                )))
+            }
+            RepoFixAction::ApplyUnifiedDiff {
+                relative_path,
+                unified_diff,
+            } => {
+                let path = self.resolve_safe_path(&relative_path)?;
+                let content = fs::read_to_string(&path).map_err(|err| {
+                    OmegaError::ExecutionBlocked(format!(
+                        "failed to read '{relative_path}' as UTF-8: {err}"
+                    ))
+                })?;
+                let applied = match unified_diff::apply_unified_diff(&content, &unified_diff) {
+                    Ok(res) => res,
+                    Err(err) => {
+                        return Ok(NodeExecutionResult::failed(
+                            "unified diff rejected",
+                            format!("ApplyUnifiedDiff failed on '{relative_path}': {err}"),
+                        ));
+                    }
+                };
+                fs::write(&path, applied.content.as_bytes()).map_err(|err| {
+                    OmegaError::Persist(format!("failed to write patched '{relative_path}': {err}"))
+                })?;
+                Ok(NodeExecutionResult::verified(format!(
+                    "applied unified diff to '{relative_path}' ({} hunk(s), +{} -{} lines)",
+                    applied.hunks_applied, applied.lines_added, applied.lines_removed
                 )))
             }
             RepoFixAction::RunTests { test_command } => {

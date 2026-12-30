@@ -15,6 +15,12 @@ pub(super) struct ProposedPatch {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+pub(super) struct ProposedDiff {
+    pub(super) relative_path: String,
+    pub(super) unified_diff: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 pub(super) struct ProposedCreate {
     pub(super) relative_path: String,
     pub(super) content: String,
@@ -28,6 +34,7 @@ pub(super) fn build_goal_plan_graph(
     inspect_files: &[String],
     creates: &[ProposedCreate],
     patches: &[ProposedPatch],
+    diffs: &[ProposedDiff],
     test_command: &[String],
     max_replans: u32,
     create_branch: Option<&str>,
@@ -169,6 +176,38 @@ pub(super) fn build_goal_plan_graph(
             expected_state_predicate: None,
             allowed_mutated_keys: vec![
                 format!("file.sha256:{}", patch.relative_path),
+                "repo.dirty_files".into(),
+            ],
+            status: PlanNodeStatus::Pending,
+            attempts: 0,
+        });
+        prev_deps = vec![nid];
+    }
+
+    for (idx, diff) in diffs.iter().enumerate() {
+        touched_paths.insert(diff.relative_path.clone());
+        let nid = if diffs.len() == 1 {
+            "diff".to_string()
+        } else {
+            format!("diff_{}", idx + 1)
+        };
+        nodes.push(PlanNode {
+            node_id: nid.clone(),
+            depends_on: prev_deps,
+            intent: RepoFixAction::ApplyUnifiedDiff {
+                relative_path: diff.relative_path.clone(),
+                unified_diff: diff.unified_diff.clone(),
+            }
+            .to_intent_json()?,
+            expected_postcondition: format!(
+                "reversible unified diff applied to {}",
+                diff.relative_path
+            ),
+            risk_tier: ActionRiskTier::ReversibleWrite,
+            rollback_checkpoint_id: None,
+            expected_state_predicate: None,
+            allowed_mutated_keys: vec![
+                format!("file.sha256:{}", diff.relative_path),
                 "repo.dirty_files".into(),
             ],
             status: PlanNodeStatus::Pending,

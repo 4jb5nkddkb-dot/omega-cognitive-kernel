@@ -1,4 +1,4 @@
-//! Multi-protocol HTTP [`ReasoningBackend`] for `omega-cognitive-agent` (`v6.1`–`v6.3`).
+//! Multi-protocol HTTP [`ReasoningBackend`] for `omega-cognitive-agent` (`v6.1`–`v6.9`).
 //!
 //! Natively supports three wire protocols over workspace-locked `ureq` + `rustls` (zero new deps):
 //! - **OpenAI-compatible** (`/v1/chat/completions` — OpenAI, Ollama, vLLM, DeepSeek, OpenRouter)
@@ -9,10 +9,21 @@
 //! - Fail-closed transport policy: HTTPS required for non-loopback hosts unless
 //!   `allow_insecure_http` is explicitly enabled; zero HTTP redirects (`max_redirects(0)`)
 //! - API keys are sent strictly in HTTP headers (never in URL query strings) and redacted in `Debug`
-//! - Bounded response reads (`4 MiB` cap) and retryable `429`/`5xx`/transport exponential backoff
+//! - Bounded response reads (`4 MiB` total cap, `256 KiB` single SSE line cap) and retryable
+//!   `429`/`5xx`/transport exponential backoff
+//! - Optional token-level SSE streaming via [`OpenAiCompatibleConfig::with_stream_callback`]
+//!   with transparent fallback when a server returns `application/json`
 //! - Accurate token and micro-USD cost accounting via each provider's usage payload
 
-use crate::reasoning::{LlmApiProtocol, ReasoningBackend, ReasoningRequest, ReasoningResponse};
+mod sse;
+#[cfg(test)]
+mod tests;
+
+pub use sse::MAX_SSE_LINE_BYTES;
+
+use crate::reasoning::{
+    LlmApiProtocol, ReasoningBackend, ReasoningRequest, ReasoningResponse, TokenStreamCallback,
+};
 use omega_core::{OmegaError, Result};
 use serde_json::{json, Value};
 use std::fmt;
@@ -71,6 +82,8 @@ pub struct OpenAiCompatibleConfig {
     pub output_cost_micros_per_1k: u64,
     /// Explicitly allow plaintext `http://` to non-loopback hosts (default `false`, fail-closed).
     pub allow_insecure_http: bool,
+    /// Optional token-level streaming callback; when set, enables SSE streaming with automatic JSON fallback.
+    pub stream_callback: Option<TokenStreamCallback>,
 }
 
 /// Ergonomic alias for multi-protocol HTTP LLM configuration (`v6.3`).
@@ -89,6 +102,7 @@ impl fmt::Debug for OpenAiCompatibleConfig {
             .field("temperature", &self.temperature)
             .field("max_tokens", &self.max_tokens)
             .field("allow_insecure_http", &self.allow_insecure_http)
+            .field("streaming_enabled", &self.stream_callback.is_some())
             .finish()
     }
 }
@@ -111,6 +125,7 @@ impl OpenAiCompatibleConfig {
             input_cost_micros_per_1k: 0,
             output_cost_micros_per_1k: 0,
             allow_insecure_http: false,
+            stream_callback: None,
         }
     }
 
@@ -182,6 +197,13 @@ impl OpenAiCompatibleConfig {
         self.allow_insecure_http = allow;
         self
     }
+
+    /// Attaches a token-level streaming callback, enabling bounded SSE streaming with
+    /// automatic fallback to standard JSON responses when a server ignores `stream: true`.
+    pub fn with_stream_callback(mut self, callback: TokenStreamCallback) -> Self {
+        self.stream_callback = Some(callback);
+        self
+    }
 }
 
 /// Real multi-protocol HTTP [`ReasoningBackend`] supporting OpenAI-compatible,
@@ -247,6 +269,15 @@ impl OpenAiCompatibleBackend {
         self.config.protocol
     }
 
+    fn effective_endpoint_url(&self, streaming: bool) -> String {
+        if streaming && self.config.protocol == LlmApiProtocol::GoogleGemini {
+            if let Some(prefix) = self.endpoint_url.strip_suffix(":generateContent") {
+                return format!("{prefix}:streamGenerateContent?alt=sse");
+            }
+        }
+        self.endpoint_url.clone()
+    }
+
     fn is_retryable_error(err: &ureq::Error) -> bool {
         match err {
             ureq::Error::StatusCode(code) => matches!(*code, 429 | 500 | 502 | 503 | 504 | 529),
@@ -255,15 +286,15 @@ impl OpenAiCompatibleBackend {
         }
     }
 
-    fn build_request_payload(&self, request: &ReasoningRequest) -> Value {
+    fn build_request_payload(&self, request: &ReasoningRequest, streaming: bool) -> Value {
         match self.config.protocol {
-            LlmApiProtocol::OpenAiCompatible => self.build_openai_payload(request),
-            LlmApiProtocol::AnthropicMessages => self.build_anthropic_payload(request),
+            LlmApiProtocol::OpenAiCompatible => self.build_openai_payload(request, streaming),
+            LlmApiProtocol::AnthropicMessages => self.build_anthropic_payload(request, streaming),
             LlmApiProtocol::GoogleGemini => self.build_gemini_payload(request),
         }
     }
 
-    fn build_openai_payload(&self, request: &ReasoningRequest) -> Value {
+    fn build_openai_payload(&self, request: &ReasoningRequest, streaming: bool) -> Value {
         let mut messages = vec![
             json!({
                 "role": "system",
@@ -284,8 +315,11 @@ impl OpenAiCompatibleBackend {
         let mut payload = json!({
             "model": self.config.model,
             "messages": messages,
-            "stream": false,
+            "stream": streaming,
         });
+        if streaming {
+            payload["stream_options"] = json!({ "include_usage": true });
+        }
         if let Some(temp) = self.config.temperature {
             if temp.is_finite() {
                 payload["temperature"] = json!(temp);
@@ -297,7 +331,7 @@ impl OpenAiCompatibleBackend {
         payload
     }
 
-    fn build_anthropic_payload(&self, request: &ReasoningRequest) -> Value {
+    fn build_anthropic_payload(&self, request: &ReasoningRequest, streaming: bool) -> Value {
         let user_text =
             combine_user_and_repair(&request.user_prompt, request.repair_feedback.as_deref());
         let max_tokens = self
@@ -316,6 +350,9 @@ impl OpenAiCompatibleBackend {
                 }
             ],
         });
+        if streaming {
+            payload["stream"] = json!(true);
+        }
         if let Some(temp) = self.config.temperature {
             if temp.is_finite() {
                 payload["temperature"] = json!(temp);
@@ -445,7 +482,9 @@ impl ReasoningBackend for OpenAiCompatibleBackend {
 
     fn complete(&self, request: &ReasoningRequest) -> Result<ReasoningResponse> {
         ensure_ring_tls_provider();
-        let payload = self.build_request_payload(request);
+        let streaming = self.config.stream_callback.is_some();
+        let target_url = self.effective_endpoint_url(streaming);
+        let payload = self.build_request_payload(request, streaming);
         let body_str = serde_json::to_string(&payload).map_err(|err| {
             OmegaError::Config(format!("failed to serialize LLM request payload: {err}"))
         })?;
@@ -457,12 +496,18 @@ impl ReasoningBackend for OpenAiCompatibleBackend {
             .build()
             .new_agent();
 
+        let accept_header = if streaming {
+            "text/event-stream, application/json"
+        } else {
+            "application/json"
+        };
+
         let mut attempt = 0u32;
         let mut response = loop {
             let mut req = agent
-                .post(&self.endpoint_url)
+                .post(&target_url)
                 .header("Content-Type", "application/json")
-                .header("Accept", "application/json");
+                .header("Accept", accept_header);
             match self.config.protocol {
                 LlmApiProtocol::OpenAiCompatible => {
                     if let Some(key) = &self.config.api_key {
@@ -499,11 +544,33 @@ impl ReasoningBackend for OpenAiCompatibleBackend {
                     }
                     return Err(OmegaError::ExecutionBlocked(format!(
                         "{} request to '{}' failed: {err}",
-                        self.config.protocol, self.endpoint_url
+                        self.config.protocol, target_url
                     )));
                 }
             }
         };
+
+        let is_sse = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .map(|ct| ct.to_ascii_lowercase().contains("text/event-stream"))
+            .unwrap_or(false);
+
+        if streaming && is_sse {
+            let acc = sse::read_sse_response(
+                response.body_mut().as_reader(),
+                self.config.protocol,
+                MAX_LLM_RESPONSE_BYTES,
+                self.config.stream_callback.as_ref(),
+            )?;
+            let cost_micros = self.compute_cost_micros(acc.prompt_tokens, acc.completion_tokens);
+            return Ok(ReasoningResponse {
+                content: acc.content,
+                tokens_used: acc.total_tokens,
+                cost_micros,
+            });
+        }
 
         let raw_text = response
             .body_mut()
@@ -524,7 +591,13 @@ impl ReasoningBackend for OpenAiCompatibleBackend {
             ))
         })?;
 
-        self.decode_provider_response(&raw)
+        let decoded = self.decode_provider_response(&raw)?;
+        if let Some(ref cb) = self.config.stream_callback {
+            if !decoded.content.is_empty() {
+                cb(&decoded.content);
+            }
+        }
+        Ok(decoded)
     }
 }
 
@@ -683,268 +756,4 @@ fn extract_host(authority: &str) -> &str {
 fn is_loopback_host(host: &str) -> bool {
     let lower = host.to_ascii_lowercase();
     lower == "localhost" || lower == "127.0.0.1" || lower == "::1"
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::reasoning::{ReasoningRole, ReasoningRouter, SchemaFieldType, StructuredSchema};
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::sync::{Arc, Mutex};
-    use std::thread;
-
-    fn spawn_mock_http_server(
-        responses: Vec<(u16, String)>,
-        base_suffix: &str,
-    ) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let addr = listener.local_addr().expect("local addr");
-        let recorded = Arc::new(Mutex::new(Vec::new()));
-        let recorded_clone = Arc::clone(&recorded);
-
-        let handle = thread::spawn(move || {
-            for (status, body) in responses {
-                let (mut stream, _) = listener.accept().expect("accept client");
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .expect("set timeout");
-                let mut raw = Vec::new();
-                let mut buf = [0u8; 4096];
-                let mut expected_total: Option<usize> = None;
-                loop {
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
-                    raw.extend_from_slice(&buf[..n]);
-                    if expected_total.is_none() {
-                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                            let header_str = String::from_utf8_lossy(&raw[..pos]);
-                            let content_len = header_str
-                                .lines()
-                                .find_map(|line| {
-                                    let (k, v) = line.split_once(':')?;
-                                    if k.eq_ignore_ascii_case("content-length") {
-                                        v.trim().parse::<usize>().ok()
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .unwrap_or(0);
-                            expected_total = Some(pos + 4 + content_len);
-                        }
-                    }
-                    if let Some(total) = expected_total {
-                        if raw.len() >= total {
-                            break;
-                        }
-                    }
-                }
-                recorded_clone
-                    .lock()
-                    .unwrap()
-                    .push(String::from_utf8_lossy(&raw).into_owned());
-                let reason = match status {
-                    200 => "OK",
-                    503 => "Service Unavailable",
-                    _ => "Error",
-                };
-                let http_resp = format!(
-                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(http_resp.as_bytes());
-                let _ = stream.flush();
-            }
-        });
-
-        (format!("http://{addr}{base_suffix}"), recorded, handle)
-    }
-
-    #[test]
-    fn rejects_plaintext_non_loopback_by_default_and_redacts_api_key_in_debug() {
-        let cfg = OpenAiCompatibleConfig::new("http://api.example.com/v1", "gpt-4o-mini")
-            .with_api_key(Some("sk-super-secret-value".into()));
-        let debug_str = format!("{cfg:?}");
-        assert!(!debug_str.contains("sk-super-secret-value"));
-        assert!(debug_str.contains("[REDACTED]"));
-
-        let err = OpenAiCompatibleBackend::new(cfg.clone())
-            .expect_err("non-loopback http:// must fail closed");
-        assert!(err.to_string().contains("loopback"));
-
-        let allowed = OpenAiCompatibleBackend::new(cfg.with_allow_insecure_http(true))
-            .expect("explicit opt-in should allow http");
-        assert_eq!(
-            allowed.endpoint_url(),
-            "http://api.example.com/v1/chat/completions"
-        );
-    }
-
-    #[test]
-    fn real_loopback_http_roundtrip_retries_503_and_repairs_schema_with_token_accounting() {
-        let responses = vec![
-            (503, r#"{"error":"overloaded"}"#.to_string()),
-            (
-                200,
-                json!({
-                    "choices": [{"message": {"role": "assistant", "content": "not valid json"}}],
-                    "usage": {"prompt_tokens": 200, "completion_tokens": 50, "total_tokens": 250}
-                })
-                .to_string(),
-            ),
-            (
-                200,
-                json!({
-                    "choices": [{"message": {"role": "assistant", "content": r#"```json
-{"approved": true, "reason": "patch verified"}
-```"#}}],
-                    "usage": {"prompt_tokens": 300, "completion_tokens": 100, "total_tokens": 400}
-                })
-                .to_string(),
-            ),
-        ];
-
-        let (base_url, recorded, server) = spawn_mock_http_server(responses, "/v1");
-        let cfg = OpenAiCompatibleConfig::new(base_url, "qwen2.5-coder:7b")
-            .with_api_key(Some("test-token-123".into()))
-            .with_retries(1, 0)
-            .with_pricing_micros_per_1k(1_000, 2_000);
-        let backend = Arc::new(OpenAiCompatibleBackend::new(cfg).expect("backend"));
-
-        let mut router = ReasoningRouter::new().with_max_schema_repairs(2);
-        router.register_backend(ReasoningRole::Verifier, backend);
-
-        let schema = StructuredSchema::object("verification_verdict")
-            .require("approved", SchemaFieldType::Bool)
-            .require("reason", SchemaFieldType::NonEmptyString);
-        let req = ReasoningRequest {
-            role: ReasoningRole::Verifier,
-            system_prompt: "verify".into(),
-            user_prompt: "check patch".into(),
-            repair_feedback: None,
-        };
-
-        let (parsed, cost_micros) = router
-            .complete_structured(&req, &schema)
-            .expect("retry + schema repair should succeed over HTTP");
-        assert_eq!(parsed["approved"], true);
-        assert_eq!(parsed["reason"], "patch verified");
-        assert_eq!(cost_micros, 800);
-
-        let ledger = router.ledger();
-        assert_eq!(ledger.total_tokens, 650);
-        assert_eq!(ledger.schema_repair_retries, 1);
-
-        server.join().expect("server thread");
-        let requests = recorded.lock().unwrap();
-        assert_eq!(requests.len(), 3);
-        assert!(requests[0]
-            .to_ascii_lowercase()
-            .contains("authorization: bearer test-token-123"));
-        assert!(requests[2].contains("Previous output violated JSON schema"));
-    }
-
-    #[test]
-    fn anthropic_messages_loopback_roundtrip_sends_headers_and_tracks_usage() {
-        let resp = json!({
-            "id": "msg_123",
-            "type": "message",
-            "role": "assistant",
-            "content": [
-                {"type": "text", "text": r#"{"approved": true, "#},
-                {"type": "text", "text": r#""reason": "claude verified"}"#}
-            ],
-            "usage": {"input_tokens": 400, "output_tokens": 100}
-        })
-        .to_string();
-
-        let (base_url, recorded, server) = spawn_mock_http_server(vec![(200, resp)], "");
-        let cfg = HttpLlmConfig::new(base_url, "claude-sonnet-4-5")
-            .with_protocol(LlmApiProtocol::AnthropicMessages)
-            .with_api_key(Some("sk-ant-secret".into()))
-            .with_pricing_micros_per_1k(3_000, 15_000);
-        let backend = HttpLlmBackend::new(cfg).expect("anthropic backend");
-        assert!(backend.endpoint_url().ends_with("/v1/messages"));
-
-        let out = backend
-            .complete(&ReasoningRequest {
-                role: ReasoningRole::Verifier,
-                system_prompt: "be strict".into(),
-                user_prompt: "verify fix".into(),
-                repair_feedback: None,
-            })
-            .expect("anthropic roundtrip");
-        assert_eq!(out.tokens_used, 500);
-        // 400*3000/1000 = 1200; 100*15000/1000 = 1500 => 2700
-        assert_eq!(out.cost_micros, 2_700);
-        let parsed: Value = serde_json::from_str(&out.content).expect("valid JSON");
-        assert_eq!(parsed["approved"], true);
-        assert_eq!(parsed["reason"], "claude verified");
-
-        server.join().expect("server");
-        let reqs = recorded.lock().unwrap();
-        let lower = reqs[0].to_ascii_lowercase();
-        assert!(lower.starts_with("post /v1/messages "));
-        assert!(lower.contains("x-api-key: sk-ant-secret"));
-        assert!(lower.contains("anthropic-version: 2023-06-01"));
-        assert!(reqs[0].contains("\"system\":\"be strict\""));
-        assert!(reqs[0].contains("\"max_tokens\":4096"));
-    }
-
-    #[test]
-    fn google_gemini_loopback_roundtrip_sends_header_key_and_rejects_model_traversal() {
-        // Model path traversal must fail closed before any network call.
-        let evil = HttpLlmConfig::gemini("../v1/evil?key=leak");
-        assert!(HttpLlmBackend::new(evil).is_err());
-
-        let resp = json!({
-            "candidates": [{
-                "content": {
-                    "role": "model",
-                    "parts": [{"text": r#"{"approved": true, "reason": "gemini verified"}"#}]
-                }
-            }],
-            "usageMetadata": {
-                "promptTokenCount": 500,
-                "candidatesTokenCount": 125,
-                "totalTokenCount": 625
-            }
-        })
-        .to_string();
-
-        let (base_url, recorded, server) = spawn_mock_http_server(vec![(200, resp)], "");
-        let cfg = HttpLlmConfig::new(base_url, "models/gemini-2.5-pro")
-            .with_protocol(LlmApiProtocol::GoogleGemini)
-            .with_api_key(Some("AIza-test-secret".into()))
-            .with_pricing_micros_per_1k(2_000, 8_000);
-        let backend = HttpLlmBackend::new(cfg).expect("gemini backend");
-        assert!(backend
-            .endpoint_url()
-            .ends_with("/v1beta/models/gemini-2.5-pro:generateContent"));
-        assert!(!backend.endpoint_url().contains("AIza-test-secret"));
-
-        let out = backend
-            .complete(&ReasoningRequest {
-                role: ReasoningRole::Planner,
-                system_prompt: "plan concisely".into(),
-                user_prompt: "fix bug".into(),
-                repair_feedback: Some("ensure valid json".into()),
-            })
-            .expect("gemini roundtrip");
-        assert_eq!(out.tokens_used, 625);
-        // 500*2000/1000 = 1000; 125*8000/1000 = 1000 => 2000
-        assert_eq!(out.cost_micros, 2_000);
-        let parsed: Value = serde_json::from_str(&out.content).expect("valid JSON");
-        assert_eq!(parsed["reason"], "gemini verified");
-
-        server.join().expect("server");
-        let reqs = recorded.lock().unwrap();
-        let lower = reqs[0].to_ascii_lowercase();
-        assert!(lower.starts_with("post /v1beta/models/gemini-2.5-pro:generatecontent "));
-        assert!(lower.contains("x-goog-api-key: aiza-test-secret"));
-        assert!(reqs[0].contains("\"systemInstruction\""));
-        assert!(reqs[0].contains("ensure valid json"));
-    }
 }

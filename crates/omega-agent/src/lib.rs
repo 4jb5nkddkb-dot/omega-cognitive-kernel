@@ -80,7 +80,7 @@ pub use executor::{
 #[cfg(feature = "http-llm")]
 pub use http_llm::{
     HttpLlmBackend, HttpLlmConfig, OpenAiCompatibleBackend, OpenAiCompatibleConfig,
-    DEFAULT_HTTP_LLM_MAX_RETRIES, DEFAULT_HTTP_LLM_TIMEOUT_SECS,
+    DEFAULT_HTTP_LLM_MAX_RETRIES, DEFAULT_HTTP_LLM_TIMEOUT_SECS, MAX_SSE_LINE_BYTES,
 };
 #[cfg(feature = "http-llm")]
 pub use mcp::HttpMcpTransport;
@@ -108,13 +108,15 @@ pub use plan_store::{InMemoryPlanStore, PlanFileStore, PlanStore};
 pub use planner::{GoalSpec, PlanGraph, PlanNode, PlanNodeStatus, PlanPatch};
 pub use reasoning::{
     LlmApiProtocol, ReasoningBackend, ReasoningLedger, ReasoningRequest, ReasoningResponse,
-    ReasoningRole, ReasoningRouter, SchemaFieldType, StructuredSchema, VerificationVerdict,
+    ReasoningRole, ReasoningRouter, SchemaFieldType, StructuredSchema, TokenStreamCallback,
+    VerificationVerdict,
 };
 pub use repo_fix::{
-    build_repo_bugfix_plan, default_isolated_branch_name, validate_safe_git_ref,
-    validate_safe_new_branch_name, GitRepoHandler, RepoFixAction, RepoSearchMatch,
-    DEFAULT_MAX_INSPECT_BYTES, DEFAULT_MAX_LIST_ENTRIES, DEFAULT_MAX_SEARCH_MATCHES,
-    MAX_CREATE_FILE_BYTES,
+    apply_unified_diff, build_repo_bugfix_plan, default_isolated_branch_name, parse_unified_diff,
+    validate_safe_git_ref, validate_safe_new_branch_name, GitRepoHandler, RepoFixAction,
+    RepoSearchMatch, UnifiedDiffResult, DEFAULT_MAX_INSPECT_BYTES, DEFAULT_MAX_LIST_ENTRIES,
+    DEFAULT_MAX_SEARCH_MATCHES, MAX_CREATE_FILE_BYTES, MAX_UNIFIED_DIFF_BYTES,
+    MAX_UNIFIED_DIFF_HUNKS,
 };
 pub use repo_map::{
     build_repo_map, build_repo_map_with_handler, RepoFileSummary, RepoMap, RepoMapOptions,

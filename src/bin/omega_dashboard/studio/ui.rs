@@ -610,11 +610,14 @@ impl StudioPanelState {
                     self.cancel_active_run();
                 }
 
-                // Live Streaming Console Card.
-                if self.is_running() || !self.live_log.is_empty() {
+                // Live Streaming Console & Real-Time Telemetry HUD Card (v6.9).
+                if self.is_running()
+                    || !self.live_log.is_empty()
+                    || !self.live_token_stream.is_empty()
+                {
                     ui.add_space(8.0);
                     theme::card_frame().show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(
                                 RichText::new(format!(
                                     "Live Execution Stream ({} events)",
@@ -624,8 +627,65 @@ impl StudioPanelState {
                                 .size(13.5)
                                 .color(ACCENT_CYAN),
                             );
+                            let elapsed_secs = self
+                                .active_job
+                                .as_ref()
+                                .map(|j| j.started_at.elapsed().as_secs_f64())
+                                .or_else(|| self.last_elapsed.map(|d| d.as_secs_f64()))
+                                .unwrap_or(0.0);
+                            let tok_label = if self.max_tokens_budget > 0 {
+                                format!(
+                                    "Tokens: {}/{}",
+                                    self.live_tokens_reported, self.max_tokens_budget
+                                )
+                            } else {
+                                format!("Tokens: {}", self.live_tokens_reported)
+                            };
+                            let cost_usd = self.live_cost_micros_reported as f64 / 1_000_000.0;
+                            let cost_label = if self.max_cost_cents > 0 {
+                                format!(
+                                    "Cost: ${cost_usd:.4}/${:.2}",
+                                    self.max_cost_cents as f64 / 100.0
+                                )
+                            } else {
+                                format!("Cost: ${cost_usd:.4}")
+                            };
+                            theme::pill_badge(
+                                ui,
+                                &format!("Phase: {}", self.live_phase),
+                                ACCENT_BLUE,
+                                Color32::from_rgb(20, 34, 58),
+                            );
+                            theme::pill_badge(
+                                ui,
+                                &format!("{elapsed_secs:.1}s"),
+                                ACCENT_CYAN,
+                                Color32::from_rgb(16, 40, 48),
+                            );
+                            theme::pill_badge(
+                                ui,
+                                &tok_label,
+                                TEXT_PRIMARY,
+                                Color32::from_rgb(26, 30, 42),
+                            );
+                            theme::pill_badge(
+                                ui,
+                                &cost_label,
+                                TEXT_PRIMARY,
+                                Color32::from_rgb(26, 30, 42),
+                            );
+                            if self.live_stream_chunks > 0 {
+                                theme::pill_badge(
+                                    ui,
+                                    &format!("SSE: {} chunks", self.live_stream_chunks),
+                                    Color32::from_rgb(130, 235, 175),
+                                    Color32::from_rgb(18, 46, 32),
+                                );
+                            }
                             if !self.is_running() && ui.small_button("Clear log").clicked() {
                                 self.live_log.clear();
+                                self.live_token_stream.clear();
+                                self.live_stream_chunks = 0;
                             }
                         });
                         ui.add_space(4.0);
@@ -664,6 +724,38 @@ impl StudioPanelState {
                                         }
                                     });
                             });
+                        if !self.live_token_stream.is_empty() {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("Live LLM Token Output (SSE)")
+                                    .small()
+                                    .strong()
+                                    .color(TEXT_MUTED),
+                            );
+                            egui::Frame::NONE
+                                .fill(Color32::from_rgb(10, 13, 20))
+                                .stroke(egui::Stroke::new(1.0, theme::BORDER_SUBTLE))
+                                .corner_radius(egui::CornerRadius::same(6))
+                                .inner_margin(egui::Margin::same(8))
+                                .show(ui, |ui| {
+                                    ui.set_min_width(ui.available_width());
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("studio_live_token_stream_scroll")
+                                        .max_height(110.0)
+                                        .stick_to_bottom(true)
+                                        .show(ui, |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&self.live_token_stream)
+                                                        .monospace()
+                                                        .small()
+                                                        .color(Color32::from_rgb(188, 224, 210)),
+                                                )
+                                                .wrap(),
+                                            );
+                                        });
+                                });
+                        }
                     });
                 }
 
