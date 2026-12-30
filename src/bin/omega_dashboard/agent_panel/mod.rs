@@ -8,8 +8,8 @@
 use crate::diff_view::{self, RepoDiffSnapshot};
 use omega_cognitive_kernel::agent::{
     deny_repo_fix_hitl, inspect_repo_world_json, render_plan_dag_ascii, resume_repo_fix_hitl,
-    PlanExecutionTraceEntry, PlanFileStore, PlanGraph, PlanNodeStatus, PlanRunReport, PlanStore,
-    RepoFixOptions,
+    PlanExecutionTraceEntry, PlanFileStore, PlanGraph, PlanNodeStatus, PlanRunOutcome,
+    PlanRunReport, PlanStore, RepoFixOptions,
 };
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -46,6 +46,13 @@ struct HitlJobHandle {
     rx: Receiver<Result<PlanRunReport, String>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HitlBannerKind {
+    Success,
+    Warning,
+    Error,
+}
+
 pub(crate) struct AgentPanelState {
     pub state_path_input: String,
     pub repo_root_input: String,
@@ -63,6 +70,7 @@ pub(crate) struct AgentPanelState {
     pub last_trace: Vec<PlanExecutionTraceEntry>,
     pub activity_log: Vec<String>,
     pub last_error: Option<String>,
+    pub last_hitl_banner: Option<(HitlBannerKind, String)>,
     pub last_status: String,
     hitl_job: Option<HitlJobHandle>,
 }
@@ -86,6 +94,7 @@ impl Default for AgentPanelState {
             last_trace: Vec::new(),
             activity_log: Vec::new(),
             last_error: None,
+            last_hitl_banner: None,
             last_status: "Select a v6 PlanGraph state JSON file to inspect.".into(),
             hitl_job: None,
         }
@@ -132,6 +141,7 @@ impl AgentPanelState {
         self.repo_root_input = repo_root.display().to_string();
         self.state_path_input = state_path.display().to_string();
         self.selected_diff_file = None;
+        self.last_hitl_banner = None;
         self.reload();
         if self.waiting_hitl_count() > 0 || !self.diff_snapshot.files.is_empty() {
             self.inspector_tab = InspectorTab::DiffReview;
@@ -291,13 +301,42 @@ impl AgentPanelState {
                         entry.node_id, entry.event, entry.detail
                     ));
                 }
+                let banner = match &report.outcome {
+                    PlanRunOutcome::Completed => (
+                        HitlBannerKind::Success,
+                        format!("✓ Approved '{node_id}' — Completed (all steps verified)."),
+                    ),
+                    PlanRunOutcome::PausedForHitl {
+                        node_id: next_id,
+                        reason,
+                    } => (
+                        HitlBannerKind::Warning,
+                        format!("Approved '{node_id}' — paused at next HITL gate '{next_id}': {reason}"),
+                    ),
+                    PlanRunOutcome::Halted {
+                        node_id: halted_id,
+                        reason,
+                    } => (
+                        HitlBannerKind::Error,
+                        format!("! Approved '{node_id}', but execution halted at '{halted_id}': {reason}"),
+                    ),
+                    PlanRunOutcome::Failed {
+                        node_id: failed_id,
+                        reason,
+                    } => (
+                        HitlBannerKind::Error,
+                        format!("! Approved '{node_id}', but '{failed_id}' failed: {reason}"),
+                    ),
+                };
                 self.last_trace = report.trace;
-                self.last_status = format!("Approved '{node_id}' -> {outcome_summary}");
                 self.reload();
+                self.last_status = format!("Approved '{node_id}' -> {outcome_summary}");
+                self.last_hitl_banner = Some(banner);
             }
             Err(err) => {
                 let msg = format!("Approve '{node_id}' failed: {err}");
                 self.push_log(format!("[ERROR] {msg}"));
+                self.last_hitl_banner = Some((HitlBannerKind::Error, format!("! {msg}")));
                 self.last_error = Some(msg);
             }
         }
@@ -323,6 +362,7 @@ impl AgentPanelState {
 
         match spawn_res {
             Ok(_) => {
+                self.last_hitl_banner = None;
                 self.last_status = format!("Approving '{target_node}' & resuming in background…");
                 self.push_log(format!(
                     "[HITL] started async approve & resume for {target_node}"
@@ -398,12 +438,17 @@ impl AgentPanelState {
                 let outcome_summary = format_outcome(&report.outcome);
                 self.push_log(format!("[DENY] node={node_id} -> {outcome_summary}"));
                 self.last_trace = report.trace;
-                self.last_status = format!("Denied '{node_id}' (fail-closed)");
                 self.reload();
+                self.last_status = format!("Denied '{node_id}' (fail-closed)");
+                self.last_hitl_banner = Some((
+                    HitlBannerKind::Warning,
+                    format!("× Denied '{node_id}' (fail-closed) — downstream nodes frozen."),
+                ));
             }
             Err(err) => {
                 let msg = format!("Deny '{node_id}' failed: {err}");
                 self.push_log(format!("[ERROR] {msg}"));
+                self.last_hitl_banner = Some((HitlBannerKind::Error, format!("! {msg}")));
                 self.last_error = Some(msg);
             }
         }
