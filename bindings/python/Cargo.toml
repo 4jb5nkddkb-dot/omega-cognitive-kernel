@@ -2,7 +2,7 @@
 
 [package]
 name = "omega-cognitive-kernel-python"
-version = "8.0.0"
+version = "8.1.0"
 edition = "2021"
 rust-version = "1.89"
 description = "Python bindings for omega-cognitive-kernel"
