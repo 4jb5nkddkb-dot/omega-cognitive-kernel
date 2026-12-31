@@ -395,6 +395,8 @@ impl CollabServer {
 
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_flag = shutdown.clone();
+        let mut config = config;
+        config.bind_addr = local_addr.to_string();
         let cfg = Arc::new(config);
         let active_conns = Arc::new(AtomicUsize::new(0));
 

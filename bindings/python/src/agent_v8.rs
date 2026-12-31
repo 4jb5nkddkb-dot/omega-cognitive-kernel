@@ -6,8 +6,10 @@
 use crate::agent_v7::json_value_to_py;
 use crate::error::{PyResult, PythonBindingError};
 use omega_cognitive_kernel::agent::{
-    parse_autonomy_level, FleetExecutionOutput, FleetJobEngine, FleetJobExecutor, FleetJobPriority,
-    FleetJobSpec, FleetJobStore, FleetScheduler, FleetSchedulerConfig,
+    parse_autonomy_level, FederatedAgentRegistry, FederatedDispatchRequest,
+    FederatedGovernancePolicy, FederatedPeerSpec, FleetExecutionOutput, FleetJobEngine,
+    FleetJobExecutor, FleetJobPriority, FleetJobSpec, FleetJobStore, FleetScheduler,
+    FleetSchedulerConfig,
 };
 use omega_cognitive_kernel::contracts::AutonomyLevel;
 use omega_cognitive_kernel::error::OmegaError;
@@ -22,20 +24,37 @@ use std::sync::Arc;
 #[pyclass]
 pub struct AgentRuntimeV8 {
     store: Arc<FleetJobStore>,
+    federation: Arc<FederatedAgentRegistry>,
     default_level: AutonomyLevel,
     kill_switch: Arc<AtomicBool>,
 }
 
 #[pymethods]
 impl AgentRuntimeV8 {
-    /// Opens or creates a durable `FleetJobStore` at `store_path`.
+    /// Opens or creates a durable `FleetJobStore` at `store_path` with a Federated A2A registry.
     #[new]
-    #[pyo3(signature = (store_path, autonomy_level = "l2_bounded_reversible"))]
-    pub fn new(store_path: PathBuf, autonomy_level: &str) -> PyResult<Self> {
+    #[pyo3(signature = (
+        store_path,
+        autonomy_level = "l2_bounded_reversible",
+        require_multi_role_audit = false,
+        require_hard_sandbox = false
+    ))]
+    pub fn new(
+        store_path: PathBuf,
+        autonomy_level: &str,
+        require_multi_role_audit: bool,
+        require_hard_sandbox: bool,
+    ) -> PyResult<Self> {
         let level = parse_autonomy_level(autonomy_level).map_err(PythonBindingError::from)?;
         let store = Arc::new(FleetJobStore::open(&store_path).map_err(PythonBindingError::from)?);
+        let federation = Arc::new(FederatedAgentRegistry::new(FederatedGovernancePolicy {
+            require_multi_role_audit,
+            require_hard_sandbox,
+            ..FederatedGovernancePolicy::default()
+        }));
         Ok(Self {
             store,
+            federation,
             default_level: level,
             kill_switch: Arc::new(AtomicBool::new(false)),
         })
@@ -275,5 +294,121 @@ impl AgentRuntimeV8 {
         })?;
         let val: Value = serde_json::to_value(&report)?;
         json_value_to_py(py, &val)
+    }
+
+    /// Registers a remote federated A2A peer (env-var token name only; rejects raw secrets fail-closed).
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        peer_id,
+        base_url,
+        bearer_token_env = None,
+        priority = 100,
+        timeout_secs = 15,
+        allow_insecure_http = false
+    ))]
+    pub fn federation_register_peer(
+        &self,
+        py: Python<'_>,
+        peer_id: String,
+        base_url: String,
+        bearer_token_env: Option<String>,
+        priority: u32,
+        timeout_secs: u64,
+        allow_insecure_http: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let reg = Arc::clone(&self.federation);
+        let rec = py.detach(move || {
+            reg.register_peer(FederatedPeerSpec {
+                peer_id,
+                base_url,
+                bearer_token_env,
+                timeout_secs,
+                allow_insecure_http,
+                priority,
+            })
+            .map_err(PythonBindingError::from)
+        })?;
+        let val = serde_json::to_value(&rec)?;
+        json_value_to_py(py, &val)
+    }
+
+    /// Removes a federated peer by ID.
+    pub fn federation_remove_peer(&self, peer_id: &str) -> bool {
+        self.federation.remove_peer(peer_id)
+    }
+
+    /// Lists all registered federated peers ordered by priority descending.
+    pub fn federation_list_peers(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let reg = Arc::clone(&self.federation);
+        let peers = py.detach(move || reg.list_peers());
+        let val = serde_json::to_value(&peers)?;
+        json_value_to_py(py, &val)
+    }
+
+    /// Discovers one registered peer's `/.well-known/agent.json` and verifies governance policy.
+    pub fn federation_discover_peer(&self, py: Python<'_>, peer_id: String) -> PyResult<Py<PyAny>> {
+        let reg = Arc::clone(&self.federation);
+        let rec = py.detach(move || {
+            reg.discover_peer(&peer_id)
+                .map_err(PythonBindingError::from)
+        })?;
+        let val = serde_json::to_value(&rec)?;
+        json_value_to_py(py, &val)
+    }
+
+    /// Discovers all registered peers and verifies governance policy fail-closed.
+    pub fn federation_discover_all(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let reg = Arc::clone(&self.federation);
+        let recs = py.detach(move || reg.discover_all().map_err(PythonBindingError::from))?;
+        let val = serde_json::to_value(&recs)?;
+        json_value_to_py(py, &val)
+    }
+
+    /// Dispatches a skill-routed A2A `tasks/send` request with SHA-256 chain verification & failover.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        task_id,
+        prompt,
+        skill_id = None,
+        session_id = None,
+        preferred_peer_id = None,
+        allow_failover = true
+    ))]
+    pub fn federation_dispatch(
+        &self,
+        py: Python<'_>,
+        task_id: String,
+        prompt: String,
+        skill_id: Option<String>,
+        session_id: Option<String>,
+        preferred_peer_id: Option<String>,
+        allow_failover: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let reg = Arc::clone(&self.federation);
+        let rep = py.detach(move || {
+            reg.dispatch_task(&FederatedDispatchRequest {
+                task_id,
+                skill_id,
+                prompt,
+                session_id,
+                preferred_peer_id,
+                allow_failover,
+            })
+            .map_err(PythonBindingError::from)
+        })?;
+        let val = serde_json::to_value(&rep)?;
+        json_value_to_py(py, &val)
+    }
+
+    /// Saves peer specifications (never raw tokens) atomically (`0o600` on Unix).
+    pub fn federation_save_peers(&self, py: Python<'_>, path: PathBuf) -> PyResult<()> {
+        let reg = Arc::clone(&self.federation);
+        py.detach(move || reg.save_peers_file(&path).map_err(PythonBindingError::from))
+    }
+
+    /// Loads and validates peer specifications from disk fail-closed.
+    pub fn federation_load_peers(&self, py: Python<'_>, path: PathBuf) -> PyResult<usize> {
+        let reg = Arc::clone(&self.federation);
+        py.detach(move || reg.load_peers_file(&path).map_err(PythonBindingError::from))
     }
 }

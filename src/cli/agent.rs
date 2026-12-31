@@ -760,6 +760,104 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 }
             }
         }
+        AgentAction::Federation(args) => {
+            use crate::cli::args::FederationSubAction;
+            let max_autonomy_level = match args.max_autonomy {
+                Some(ref raw) => {
+                    Some(parse_autonomy_level(raw).map_err(|e| anyhow::anyhow!("{e}"))?)
+                }
+                None => None,
+            };
+            let policy = omega_agent::FederatedGovernancePolicy {
+                require_multi_role_audit: args.require_multi_role,
+                require_hard_sandbox: args.require_hard_sandbox,
+                max_autonomy_level,
+                allow_insecure_http: args.allow_insecure_http,
+                ..omega_agent::FederatedGovernancePolicy::default()
+            };
+            let registry = omega_agent::FederatedAgentRegistry::new(policy);
+            registry
+                .load_peers_file(&args.peers_file)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            match &args.action {
+                FederationSubAction::AddPeer {
+                    id,
+                    url,
+                    token_env,
+                    priority,
+                    timeout_secs,
+                } => {
+                    let rec = registry
+                        .register_peer(omega_agent::FederatedPeerSpec {
+                            peer_id: id.clone(),
+                            base_url: url.clone(),
+                            bearer_token_env: token_env.clone(),
+                            timeout_secs: *timeout_secs,
+                            allow_insecure_http: args.allow_insecure_http,
+                            priority: *priority,
+                        })
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    registry
+                        .save_peers_file(&args.peers_file)
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    println!("{}", serde_json::to_string_pretty(&rec)?);
+                }
+                FederationSubAction::List => {
+                    println!("{}", serde_json::to_string_pretty(&registry.list_peers())?);
+                }
+                FederationSubAction::Discover { id, url } => {
+                    if let Some(one_shot_url) = url {
+                        registry
+                            .register_peer(omega_agent::FederatedPeerSpec {
+                                peer_id: "adhoc-peer".into(),
+                                base_url: one_shot_url.clone(),
+                                bearer_token_env: None,
+                                timeout_secs: 15,
+                                allow_insecure_http: args.allow_insecure_http,
+                                priority: 100,
+                            })
+                            .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        let rec = registry
+                            .discover_peer("adhoc-peer")
+                            .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        println!("{}", serde_json::to_string_pretty(&rec)?);
+                    } else if let Some(peer_id) = id {
+                        let rec = registry
+                            .discover_peer(peer_id)
+                            .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        println!("{}", serde_json::to_string_pretty(&rec)?);
+                    } else {
+                        let all = registry
+                            .discover_all()
+                            .map_err(|e| anyhow::anyhow!("{e}"))?;
+                        println!("{}", serde_json::to_string_pretty(&all)?);
+                    }
+                }
+                FederationSubAction::Dispatch {
+                    task_id,
+                    prompt,
+                    skill,
+                    peer,
+                    session_id,
+                    no_failover,
+                } => {
+                    let _ = registry
+                        .discover_all()
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let report = registry
+                        .dispatch_task(&omega_agent::FederatedDispatchRequest {
+                            task_id: task_id.clone(),
+                            skill_id: skill.clone(),
+                            prompt: prompt.clone(),
+                            session_id: session_id.clone(),
+                            preferred_peer_id: peer.clone(),
+                            allow_failover: !*no_failover,
+                        })
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                }
+            }
+        }
     }
     Ok(())
 }
