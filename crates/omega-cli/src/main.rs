@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod eval_cmd;
+mod federation_cmd;
 mod fleet_cmd;
 mod v7_cmd;
 
@@ -286,6 +287,8 @@ enum Command {
     CiAutofix(Box<v7_cmd::CiAutofixCliArgs>),
     /// Manage the durable multi-repository autonomous fleet queue & bounded concurrent scheduler (`v8.0`).
     Fleet(Box<fleet_cmd::FleetCliArgs>),
+    /// Discover, governance-verify, and route tasks across federated A2A `v0.2.5` peer agents (`v8.0`).
+    Federation(Box<federation_cmd::FederationCliArgs>),
 }
 
 #[derive(Debug, clap::Args)]
@@ -909,6 +912,9 @@ fn main() -> Result<()> {
         }
         Command::Fleet(args) => {
             fleet_cmd::handle_fleet_cli(*args)?;
+        }
+        Command::Federation(args) => {
+            federation_cmd::handle_federation_cli(*args)?;
         }
     }
     Ok(())

@@ -50,6 +50,8 @@ pub mod diagnostics;
 pub mod eval;
 /// End-to-end bounded autonomous `PlanGraph` executor with checkpoint rollback & replanning.
 pub mod executor;
+/// Federated A2A `v0.2.5` multi-agent discovery, governance verification & skill router (`v8.0` Phase 2).
+pub mod federation;
 /// Durable multi-repository job queue & bounded concurrent fleet scheduler (`v8.0` Phase 1).
 pub mod fleet;
 /// Optional OpenAI-compatible HTTP reasoning backend (OpenAI / Ollama / vLLM / DeepSeek).
@@ -126,6 +128,14 @@ pub use eval::{
 pub use executor::{
     encode_json_intent, NodeActionHandler, NodeExecutionResult, PlanExecutionTraceEntry,
     PlanExecutor, PlanRunOutcome, PlanRunReport, ProgressCallback,
+};
+#[cfg(feature = "http-llm")]
+pub use federation::HttpFederatedTransport;
+pub use federation::{
+    FederatedAgentRegistry, FederatedDispatchAttempt, FederatedDispatchReport,
+    FederatedDispatchRequest, FederatedGovernancePolicy, FederatedPeerHealth, FederatedPeerRecord,
+    FederatedPeerSpec, FederatedTransport, MAX_FEDERATED_PEERS, MAX_FEDERATION_RESPONSE_BYTES,
+    MAX_FEDERATION_STORE_BYTES,
 };
 pub use fleet::{
     FleetBatchReport, FleetExecutionOutput, FleetJobEngine, FleetJobExecutor, FleetJobPriority,

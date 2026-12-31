@@ -115,3 +115,50 @@ def test_agent_runtime_v8_kill_switch_and_budget_fail_closed(tmp_path: Path) -> 
     assert rep2["completed_jobs"] == 1
     assert rep2["blocked_jobs"] == 1
     assert rt.fleet_recover() == 0
+
+
+def test_agent_runtime_v8_federation_registry_and_policy_hygiene(tmp_path: Path) -> None:
+    store = tmp_path / "fleet_fed.json"
+    peers_file = tmp_path / "federation_peers.json"
+
+    rt = okp.AgentRuntimeV8(str(store), require_multi_role_audit=True)
+    rec = rt.federation_register_peer(
+        "peer-primary",
+        "https://agent-a.example.com",
+        bearer_token_env="OMEGA_PEER_A_TOKEN",
+        priority=200,
+    )
+    assert rec["spec"]["peer_id"] == "peer-primary"
+    assert rec["health"] == "unknown"
+
+    rt.federation_register_peer(
+        "peer-backup",
+        "http://127.0.0.1:18788",
+        bearer_token_env="OMEGA_PEER_B_TOKEN",
+        priority=100,
+    )
+    peers = rt.federation_list_peers()
+    assert [p["spec"]["peer_id"] for p in peers] == ["peer-primary", "peer-backup"]
+
+    # Raw secret in bearer_token_env fails closed.
+    with pytest.raises(RuntimeError, match="bearer_token_env"):
+        rt.federation_register_peer(
+            "peer-leak",
+            "https://leak.example.com",
+            bearer_token_env="sk-live-secret-123",
+        )
+
+    # Non-loopback plaintext HTTP fails closed.
+    with pytest.raises(RuntimeError, match="plaintext http://"):
+        rt.federation_register_peer("peer-http", "http://remote.example.com:8787")
+
+    # Save & reload into a fresh AgentRuntimeV8 preserves env-var names cleanly.
+    rt.federation_save_peers(str(peers_file))
+    rt2 = okp.AgentRuntimeV8(str(tmp_path / "fleet_fed_2.json"))
+    assert rt2.federation_load_peers(str(peers_file)) == 2
+    assert rt2.federation_remove_peer("peer-backup") is True
+    assert len(rt2.federation_list_peers()) == 1
+
+    # Dispatching with zero healthy discovered peers fails closed.
+    with pytest.raises(RuntimeError, match="no healthy governance-compliant federated peer"):
+        rt2.federation_dispatch("fed-1", "Check repo", skill_id="multi_role_audit")

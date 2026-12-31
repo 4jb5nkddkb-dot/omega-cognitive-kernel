@@ -142,6 +142,8 @@ pub(crate) enum AgentAction {
     CiAutofix(Box<CiAutofixArgs>),
     /// Manage the durable multi-repository autonomous fleet queue & bounded concurrent scheduler (`v8.0`).
     Fleet(Box<FleetArgs>),
+    /// Discover, governance-verify, and route tasks across federated A2A `v0.2.5` peer agents (`v8.0`).
+    Federation(Box<FederationArgs>),
 }
 
 #[derive(Debug, clap::Args)]
@@ -671,5 +673,81 @@ pub(crate) enum FleetSubAction {
         /// Allow plaintext `http://` to non-loopback hosts.
         #[arg(long)]
         allow_insecure_http: bool,
+    },
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct FederationArgs {
+    /// Path to persisted federated peer registry JSON (stores env-var names only, never raw tokens).
+    #[arg(long, default_value = ".omega-fleet/federation_peers.json")]
+    pub(crate) peers_file: PathBuf,
+    /// Require remote peers to advertise `governance.multiRoleAudit == true`.
+    #[arg(long)]
+    pub(crate) require_multi_role: bool,
+    /// Require remote peers to advertise `governance.hardSandboxAvailable == true`.
+    #[arg(long)]
+    pub(crate) require_hard_sandbox: bool,
+    /// Optional maximum remote peer autonomy level ceiling (e.g., `l2_bounded_reversible`).
+    #[arg(long)]
+    pub(crate) max_autonomy: Option<String>,
+    /// Allow plaintext `http://` for non-loopback peers (default fail-closed `false`).
+    #[arg(long)]
+    pub(crate) allow_insecure_http: bool,
+    /// Federation action to perform.
+    #[command(subcommand)]
+    pub(crate) action: FederationSubAction,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum FederationSubAction {
+    /// Register a remote A2A peer into the local peers registry (env-var token name only).
+    AddPeer {
+        /// Unique ASCII peer identifier (`[A-Za-z0-9._-]`).
+        #[arg(long)]
+        id: String,
+        /// Remote peer base URL (`https://...` or loopback `http://127.0.0.1:<port>`).
+        #[arg(long)]
+        url: String,
+        /// Optional UPPER_SNAKE_CASE environment variable name supplying the Bearer token.
+        #[arg(long)]
+        token_env: Option<String>,
+        /// Routing priority (higher wins).
+        #[arg(long, default_value_t = 100)]
+        priority: u32,
+        /// Per-request HTTP timeout in seconds (`2..=60`).
+        #[arg(long, default_value_t = 15)]
+        timeout_secs: u64,
+    },
+    /// List all registered federated peers from the registry file.
+    List,
+    /// Discover remote `/.well-known/agent.json` cards and evaluate governance policy fail-closed.
+    Discover {
+        /// Optional single peer ID to discover (discovers all registered peers when omitted).
+        #[arg(long)]
+        id: Option<String>,
+        /// Optional one-shot peer URL to probe directly without registering.
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Dispatch a skill-routed A2A `tasks/send` job across compliant peers with SHA-256 verification & failover.
+    Dispatch {
+        /// Unique ASCII task ID (`[A-Za-z0-9._-]`).
+        #[arg(long)]
+        task_id: String,
+        /// Natural-language task prompt.
+        #[arg(long)]
+        prompt: String,
+        /// Optional required A2A skill ID or tag (e.g. `multi_role_audit`, `repo_fix_react`).
+        #[arg(long)]
+        skill: Option<String>,
+        /// Optional preferred peer ID tried first.
+        #[arg(long)]
+        peer: Option<String>,
+        /// Optional logical session identifier.
+        #[arg(long)]
+        session_id: Option<String>,
+        /// Disable automatic failover to backup compliant peers.
+        #[arg(long)]
+        no_failover: bool,
     },
 }

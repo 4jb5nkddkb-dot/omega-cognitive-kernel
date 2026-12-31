@@ -469,3 +469,88 @@ fn omega_agent_cli_fleet_lifecycle_smoke() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn omega_agent_cli_federation_registry_smoke() {
+    let bin = env!("CARGO_BIN_EXE_omega-agent");
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("omega_cli_fed_smoke_{unique}"));
+    std::fs::create_dir_all(&root).expect("mkdir root");
+    let peers_path = root.join("peers.json");
+    let peers_str = peers_path.to_str().expect("utf8");
+
+    // 1. Add compliant loopback peer with env-var token name.
+    let add = Command::new(bin)
+        .args([
+            "federation",
+            "--peers-file",
+            peers_str,
+            "add-peer",
+            "--id",
+            "node-alpha",
+            "--url",
+            "http://127.0.0.1:18787",
+            "--token-env",
+            "OMEGA_ALPHA_TOKEN",
+            "--priority",
+            "150",
+        ])
+        .output()
+        .expect("run omega-agent federation add-peer");
+    assert!(
+        add.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let add_json: Value = serde_json::from_slice(&add.stdout).expect("parse add-peer json");
+    assert_eq!(add_json["spec"]["peer_id"], "node-alpha");
+    assert_eq!(add_json["health"], "unknown");
+
+    // 2. List registered peers.
+    let list_out = Command::new(bin)
+        .args(["federation", "--peers-file", peers_str, "list"])
+        .output()
+        .expect("run omega-agent federation list");
+    assert!(list_out.status.success());
+    let list_json: Value = serde_json::from_slice(&list_out.stdout).expect("parse list json");
+    assert_eq!(list_json.as_array().unwrap().len(), 1);
+
+    // 3. Reject raw secret in --token-env fail-closed.
+    let bad_tok = Command::new(bin)
+        .args([
+            "federation",
+            "--peers-file",
+            peers_str,
+            "add-peer",
+            "--id",
+            "node-leak",
+            "--url",
+            "https://peer.example.com",
+            "--token-env",
+            "sk-raw-secret-token",
+        ])
+        .output()
+        .expect("run federation add-peer raw secret");
+    assert!(!bad_tok.status.success());
+
+    // 4. Reject non-loopback plaintext HTTP fail-closed.
+    let bad_url = Command::new(bin)
+        .args([
+            "federation",
+            "--peers-file",
+            peers_str,
+            "add-peer",
+            "--id",
+            "node-insecure",
+            "--url",
+            "http://remote.example.com:8787",
+        ])
+        .output()
+        .expect("run federation add-peer insecure http");
+    assert!(!bad_url.status.success());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
