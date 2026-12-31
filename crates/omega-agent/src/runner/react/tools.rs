@@ -6,6 +6,7 @@ use super::{
 };
 use crate::autonomy::{ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy};
 use crate::diagnostics::{find_symbol_references, run_structured_diagnostics};
+use crate::lsp::{lsp_query_definition, lsp_query_references, LspSemanticBackend};
 use crate::repo_config::truncate_utf8_boundary;
 use crate::repo_fix::{apply_unified_diff, GitRepoHandler, MAX_CREATE_FILE_BYTES};
 use crate::repo_map::{build_repo_map_with_handler, RepoMapOptions};
@@ -229,6 +230,121 @@ pub(super) fn execute_react_tool(
                 Err(e) => Ok(("error", format!("symbol_refs error: {e}"))),
             }
         }
+        "lsp_definition" => {
+            let rel = args
+                .get("relative_path")
+                .or_else(|| args.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let line_1based = args.get("line").and_then(Value::as_u64).unwrap_or(1);
+            let character = args.get("character").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let zero_line = line_1based.saturating_sub(1) as u32;
+            match lsp_query_definition(
+                handler,
+                rel,
+                zero_line,
+                character,
+                opts.lsp_server_override.clone(),
+            ) {
+                Ok((backend, locs)) if locs.is_empty() => Ok((
+                    "ok",
+                    format!(
+                        "[{}] no definition found at {rel}:{line_1based}:{character}",
+                        if backend == LspSemanticBackend::LspLive {
+                            "LSP"
+                        } else {
+                            "FALLBACK"
+                        }
+                    ),
+                )),
+                Ok((backend, locs)) => {
+                    let tag = if backend == LspSemanticBackend::LspLive {
+                        "LSP"
+                    } else {
+                        "FALLBACK"
+                    };
+                    let rendered = locs
+                        .into_iter()
+                        .map(|l| {
+                            format!(
+                                "[{tag}] {}:{}:{}: {}",
+                                l.relative_path,
+                                l.range.start.line + 1,
+                                l.range.start.character,
+                                l.preview.unwrap_or_default()
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    Ok((
+                        "ok",
+                        truncate_utf8_boundary(&rendered, MAX_REACT_OBSERVATION_BYTES).to_string(),
+                    ))
+                }
+                Err(e) => Ok(("error", format!("lsp_definition error: {e}"))),
+            }
+        }
+        "lsp_references" => {
+            let rel = args
+                .get("relative_path")
+                .or_else(|| args.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let line_1based = args.get("line").and_then(Value::as_u64).unwrap_or(1);
+            let character = args.get("character").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let include_decl = args
+                .get("include_declaration")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let zero_line = line_1based.saturating_sub(1) as u32;
+            match lsp_query_references(
+                handler,
+                rel,
+                zero_line,
+                character,
+                include_decl,
+                opts.lsp_server_override.clone(),
+            ) {
+                Ok((backend, locs)) if locs.is_empty() => Ok((
+                    "ok",
+                    format!(
+                        "[{}] no references found at {rel}:{line_1based}:{character}",
+                        if backend == LspSemanticBackend::LspLive {
+                            "LSP"
+                        } else {
+                            "FALLBACK"
+                        }
+                    ),
+                )),
+                Ok((backend, locs)) => {
+                    let tag = if backend == LspSemanticBackend::LspLive {
+                        "LSP"
+                    } else {
+                        "FALLBACK"
+                    };
+                    let rendered = locs
+                        .into_iter()
+                        .map(|l| {
+                            format!(
+                                "[{tag}] {}:{}:{}: {}",
+                                l.relative_path,
+                                l.range.start.line + 1,
+                                l.range.start.character,
+                                l.preview.unwrap_or_default()
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    Ok((
+                        "ok",
+                        truncate_utf8_boundary(&rendered, MAX_REACT_OBSERVATION_BYTES).to_string(),
+                    ))
+                }
+                Err(e) => Ok(("error", format!("lsp_references error: {e}"))),
+            }
+        }
         "apply_patch" => {
             check_write_budget(*write_actions_applied, max_writes)?;
             check_autonomy(policy, ActionRiskTier::ReversibleWrite, "apply_patch", in_hard_sandbox)?;
@@ -359,7 +475,7 @@ pub(super) fn execute_react_tool(
         other => Ok((
             "error",
             format!(
-                "unknown tool '{other}'. Allowed tools: read_file, search_repo, symbol_refs, list_files, repo_map, run_test, run_diagnostics, apply_patch, apply_diff, create_file, finish"
+                "unknown tool '{other}'. Allowed tools: read_file, search_repo, symbol_refs, lsp_definition, lsp_references, list_files, repo_map, run_test, run_diagnostics, apply_patch, apply_diff, create_file, finish"
             ),
         )),
     }
@@ -376,13 +492,15 @@ fn check_write_budget(applied: usize, max_writes: usize) -> Result<()> {
 
 pub(super) fn react_system_prompt() -> &'static str {
     concat!(
-        "You are Omega v7.1, a bounded, fail-closed multi-turn coding agent. ",
+        "You are Omega v9.0, a bounded, fail-closed multi-turn coding agent. ",
         "On EVERY turn return ONLY a valid JSON object: ",
         "{\"thought\":\"short reasoning\",\"tool\":\"<tool_name>\",\"args\":{...}}. ",
         "Available tools:\n",
         "- read_file: {\"relative_path\":\"...\",\"start_line\":1,\"end_line\":120}\n",
         "- search_repo: {\"query\":\"...\",\"max_matches\":15}\n",
         "- symbol_refs: {\"symbol\":\"identifier_name\",\"max_matches\":20}\n",
+        "- lsp_definition: {\"relative_path\":\"...\",\"line\":1,\"character\":0}\n",
+        "- lsp_references: {\"relative_path\":\"...\",\"line\":1,\"character\":0,\"include_declaration\":true}\n",
         "- list_files: {\"subdir\":\"optional\"}\n",
         "- repo_map: {\"focus_query\":\"optional\"}\n",
         "- run_test: {\"argv\":[\"optional override\"]}\n",
@@ -391,7 +509,7 @@ pub(super) fn react_system_prompt() -> &'static str {
         "- apply_diff: {\"relative_path\":\"...\",\"unified_diff\":\"@@ -l,c +l,c @@\\n...\"}\n",
         "- create_file: {\"relative_path\":\"...\",\"content\":\"...\"}\n",
         "- finish: {\"summary\":\"short summary of verified fix\"}\n",
-        "Rules: inspect files/symbols before editing, use run_diagnostics for structured error locations, keep edits minimal, run tests, and call `finish` ONLY after tests pass. ",
+        "Rules: inspect files/symbols before editing, use lsp_definition/lsp_references and run_diagnostics for precise code locations, keep edits minimal, run tests, and call `finish` ONLY after tests pass. ",
         "Never attempt paths outside the repository or inside `.git`."
     )
 }

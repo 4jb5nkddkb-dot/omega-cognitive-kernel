@@ -59,6 +59,8 @@ pub mod fleet;
 /// Optional OpenAI-compatible HTTP reasoning backend (OpenAI / Ollama / vLLM / DeepSeek).
 #[cfg(feature = "http-llm")]
 pub mod http_llm;
+/// Lightweight Stdio LSP 3.17 Semantic Bridge (`goto_definition`, `find_references`, symbols, diagnostics) (`v9.0`).
+pub mod lsp;
 /// Fail-closed Model Context Protocol (MCP) tool ecosystem adapter (`stdio` & HTTP JSON-RPC).
 pub mod mcp;
 /// Hybrid BM25 + vector memory, Alaya v6 `ParameterizedSkill`, and `NegativeConstraint` store.
@@ -155,6 +157,15 @@ pub use fleet::{
 pub use http_llm::{
     HttpLlmBackend, HttpLlmConfig, OpenAiCompatibleBackend, OpenAiCompatibleConfig,
     DEFAULT_HTTP_LLM_MAX_RETRIES, DEFAULT_HTTP_LLM_TIMEOUT_SECS, MAX_SSE_LINE_BYTES,
+};
+pub use lsp::{
+    auto_lsp_server_spec, detect_lsp_server_for_repo, extract_identifier_at,
+    file_uri_to_repo_relative, find_binary_on_path, lsp_query_definition,
+    lsp_query_document_symbols, lsp_query_references, path_to_file_uri, read_lsp_frame,
+    validate_lsp_program, write_lsp_frame, LspDiagnosticItem, LspDocumentSymbol, LspLanguage,
+    LspLocation, LspPosition, LspProbeReport, LspRange, LspSemanticBackend, LspServerSpec,
+    LspStdioClient, ALLOWED_LSP_ENV_VARS, ALLOWED_LSP_SERVERS, DEFAULT_LSP_TIMEOUT_MS,
+    MAX_LSP_MESSAGE_BYTES, MAX_LSP_RESULTS,
 };
 #[cfg(feature = "http-llm")]
 pub use mcp::HttpMcpTransport;

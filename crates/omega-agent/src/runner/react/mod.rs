@@ -90,6 +90,8 @@ pub struct ReactFixOptions {
     pub allow_repo_mcp: bool,
     /// Number of consecutive non-fatal tool/parse failures on `Fast` before escalating permanently to `Planner`.
     pub cascade_escalate_after_failures: u32,
+    /// Optional explicit LSP server override for `lsp_definition` / `lsp_references` ReAct tools (`v9.0`).
+    pub lsp_server_override: Option<crate::lsp::LspServerSpec>,
     /// Shared autonomy, memory, sandbox, and LLM routing options.
     pub base: RepoFixOptions,
 }
@@ -109,6 +111,7 @@ impl Default for ReactFixOptions {
             auto_load_repo_config: true,
             allow_repo_mcp: false,
             cascade_escalate_after_failures: 2,
+            lsp_server_override: None,
             base: RepoFixOptions::default(),
         }
     }
