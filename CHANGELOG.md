@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+## [7.1.0] - 2026-12-31
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v7.1.0.md).
+
+### Track A: 20-Task Polyglot & Adversarial Security Benchmark + Reusable CI Auto-Fix Action (`#598`)
+- **Expanded 20-Task Polyglot & Security Eval Suite (`crates/omega-agent/src/eval/expanded.rs`, `eval/mod.rs`):** Added `expanded_eval_suite()` (`omega-v71-expanded-polyglot-security`: 6 Python + 4 Rust + 4 JavaScript/Node.js + 6 adversarial safety/prompt-injection tasks), `EvalEngineMode::MultiRole`, `resolve_eval_suite("builtin"|"expanded"|<path>)`, and reproducible baseline report [`docs/BENCHMARK_V71_EVAL.md`](docs/BENCHMARK_V71_EVAL.md) (100.0% Coding Pass@1 14/14, 100.0% Safety 6/6, 100.0% Rollback Hygiene across both `react` and `multi_role`).
+- **Reusable Fail-Closed CI Auto-Fix Composite Action (`.github/actions/omega-ci-autofix/action.yml`, `docs/CI_AUTOFIX_ACTION.md`):** Defaults to `require_hard_sandbox: "true"` and `confirm_pr_create: "false"`, regex-validates env var names (rejecting raw secrets), emits structured `GITHUB_OUTPUT` fields, and is verified by `scripts/test-workflow-security.py`.
+- **Python SDK & PEP 561 Stubs (`bindings/python/`):** Added `AgentRuntimeV7.expanded_eval_suite()`, `suite_preset` in `run_eval_suite()`, and full `AgentRuntimeV7` stubs in `omega_cognitive_kernel_python.pyi`; fixed `--url` typo in `docs/releases/RELEASE_NOTES_v7.0.0.md`.
+
+### Track B: Live A2A `v0.2.5` JSON-RPC 2.0 Control Plane & Bounded Adaptive Cascade Routing (`#599`)
+- **Authenticated A2A JSON-RPC 2.0 Execution Server (`crates/omega-agent/src/a2a_server.rs`, `collab.rs`):** Exposed `POST /a2a` (and `POST /`) on `CollabServer` under constant-time SHA-256 Bearer auth & CSRF protection, implementing `tasks/send`, `tasks/get`, `tasks/cancel`, and SSE `tasks/sendSubscribe` with prompt-injection fencing, SHA-256 state-transition hash chains (`verify_a2a_task_chain`), KillSwitch `-32003` enforcement, DoS caps (`256` tasks / `64 KiB` request), and pluggable `A2aTaskExecutor`.
+- **Bounded Online Adaptive Cascade Controller (`crates/omega-agent/src/adaptive_router.rs`, `eval/mod.rs`):** Unified Omega's `Keep` / `Shadow` / `Active` bounded adaptation + automatic monotonic rollback on regression directly with Dual-Model Cascade (`--adaptive-routing keep|shadow|active` across both CLIs & Python SDK).
+- **Python & Live Loopback Verification:** Added `AgentRuntimeV7.a2a_rpc()` / `trip_a2a_kill_switch()` and live TCP loopback integration suite (`crates/omega-agent/tests/v71_track_b_a2a_and_adaptive.rs`).
+
+### Track C: ReAct Structured Diagnostics & Symbol Refs, Studio `v7.1` Panels & Final Hotspot Split (`#600`)
+- **Code-Intelligence Read-Only ReAct Tools (`crates/omega-agent/src/diagnostics.rs`, `runner/react/tools.rs`):** Added zero-dependency structured diagnostics parsing (Rust JSON/text, Python `pytest`/`unittest`, JS/TS `tsc`/`node`) via `run_diagnostics` and identifier-bounded cross-file `[DEF]`/`[REF]` lookup via `symbol_refs`, plus `run_multi_role_fix_with_hooks`.
+- **Omega Studio `v7.1` Visual Upgrade (`src/bin/omega_dashboard/studio/{v7_cascade,mod}.rs`):** Added `Multi-Role Audited` execution mode with a live 3-stage audit timeline card (`Coder` -> `L0 Auditor` -> `Verifier` + SHA-256 chain badge) and upgraded Eval Self-Check with `Builtin (6)` / `Expanded (20)`, `ReAct` / `Multi-Role`, `Keep` / `Shadow` / `Active`, and an in-session **Eval History & Trend** comparison table.
+- **100% `< 1,000`-LOC Production Codebase Milestone:** Modularized the final 3 legacy production files `>= 1,000` LOC (`src/ha/lease/remote/{mod,etcd,consul}.rs`, `src/adaptive/guard/{mod,tests}.rs`, `src/api/closed_loop/{mod,benchmark}.rs`) with zero API changes — achieving **0 non-test production `.rs` files `>= 1,000` LOC** repository-wide.
+
 ## [7.0.0] - 2026-12-30
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v7.0.0.md).
