@@ -329,7 +329,7 @@ fn omega_agent_cli_eval_and_compare_smoke() {
     let board: Value = serde_json::from_slice(&cmp_out.stdout).expect("parse leaderboard JSON");
     assert_eq!(board["rows"].as_array().unwrap().len(), 2);
     let md = std::fs::read_to_string(&board_md).expect("read leaderboard md");
-    assert!(md.contains("# Omega v7.0 Benchmark Leaderboard"));
+    assert!(md.contains("# Omega Benchmark Leaderboard"));
 
     let _ = std::fs::remove_dir_all(&work);
 }
@@ -358,4 +358,114 @@ fn omega_agent_cli_agent_card_smoke() {
         .output()
         .expect("run omega-agent agent-card insecure");
     assert!(!bad.status.success());
+}
+
+#[test]
+fn omega_agent_cli_fleet_lifecycle_smoke() {
+    let bin = env!("CARGO_BIN_EXE_omega-agent");
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("omega_cli_fleet_smoke_{unique}"));
+    let repo_dir = root.join("repo_a");
+    std::fs::create_dir_all(&repo_dir).expect("mkdir repo_a");
+    let store_path = root.join("fleet_jobs.json");
+    let store_str = store_path.to_str().expect("store utf8");
+    let repo_str = repo_dir.to_str().expect("repo utf8");
+
+    // 1. Enqueue
+    let enq = Command::new(bin)
+        .args([
+            "fleet",
+            "--store",
+            store_str,
+            "enqueue",
+            "--id",
+            "job-smoke-1",
+            "--repo",
+            repo_str,
+            "--goal",
+            "Fix smoke unit test",
+            "--test-cmd",
+            "python3 -m unittest",
+            "--priority",
+            "high",
+        ])
+        .output()
+        .expect("run omega-agent fleet enqueue");
+    assert!(
+        enq.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&enq.stderr)
+    );
+    let enq_json: Value = serde_json::from_slice(&enq.stdout).expect("parse enqueue json");
+    assert_eq!(enq_json["spec"]["job_id"], "job-smoke-1");
+    assert_eq!(enq_json["status"], "queued");
+
+    // 2. List & Status
+    let list_out = Command::new(bin)
+        .args(["fleet", "--store", store_str, "list"])
+        .output()
+        .expect("run omega-agent fleet list");
+    assert!(list_out.status.success());
+    let list_json: Value = serde_json::from_slice(&list_out.stdout).expect("parse list json");
+    assert_eq!(list_json.as_array().unwrap().len(), 1);
+
+    let status_out = Command::new(bin)
+        .args(["fleet", "--store", store_str, "status"])
+        .output()
+        .expect("run omega-agent fleet status");
+    assert!(status_out.status.success());
+    let status_json: Value = serde_json::from_slice(&status_out.stdout).expect("parse status json");
+    assert_eq!(status_json["queued"], 1);
+
+    // 3. Cancel & Recover
+    let cancel_out = Command::new(bin)
+        .args([
+            "fleet",
+            "--store",
+            store_str,
+            "cancel",
+            "--id",
+            "job-smoke-1",
+            "--reason",
+            "smoke cancel",
+        ])
+        .output()
+        .expect("run omega-agent fleet cancel");
+    assert!(cancel_out.status.success());
+    let cancel_json: Value = serde_json::from_slice(&cancel_out.stdout).expect("parse cancel json");
+    assert_eq!(cancel_json["status"], "canceled");
+
+    let rec_out = Command::new(bin)
+        .args(["fleet", "--store", store_str, "recover"])
+        .output()
+        .expect("run omega-agent fleet recover");
+    assert!(rec_out.status.success());
+    let rec_json: Value = serde_json::from_slice(&rec_out.stdout).expect("parse recover json");
+    assert_eq!(rec_json["recovered_jobs"], 0);
+    assert_eq!(rec_json["summary"]["canceled"], 1);
+
+    // 4. Reject invalid job ID fail-closed
+    let bad = Command::new(bin)
+        .args([
+            "fleet",
+            "--store",
+            store_str,
+            "enqueue",
+            "--id",
+            "bad/id",
+            "--repo",
+            repo_str,
+            "--goal",
+            "x",
+            "--test-cmd",
+            "pytest",
+        ])
+        .output()
+        .expect("run omega-agent fleet invalid id");
+    assert!(!bad.status.success());
+
+    let _ = std::fs::remove_dir_all(&root);
 }

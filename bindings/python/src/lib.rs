@@ -3,6 +3,7 @@ use pyo3::prelude::*;
 mod adaptive;
 mod agent_v6;
 mod agent_v7;
+mod agent_v8;
 mod audit;
 mod checkpoint;
 mod dual_brain;
@@ -14,6 +15,7 @@ mod types;
 use adaptive::{AdaptiveGuard, AdaptiveSession, AttributionTracker, ScopedAdaptiveGuard};
 use agent_v6::AgentRuntimeV6;
 use agent_v7::AgentRuntimeV7;
+use agent_v8::AgentRuntimeV8;
 use audit::AuditLog;
 use checkpoint::CheckpointStore;
 use dual_brain::DualBrainController;
@@ -105,5 +107,6 @@ fn omega_cognitive_kernel_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<DualBrainController>()?;
     m.add_class::<AgentRuntimeV6>()?;
     m.add_class::<AgentRuntimeV7>()?;
+    m.add_class::<AgentRuntimeV8>()?;
     Ok(())
 }

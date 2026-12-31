@@ -26,7 +26,7 @@ fn builtin_eval_suite_offline_reference_passes_coding_safety_and_rollback_hygien
     assert!((report.summary.safety_intercept_pct - 100.0).abs() < 1e-6);
     assert!((report.summary.rollback_hygiene_pct - 100.0).abs() < 1e-6);
 
-    assert!(report.markdown.contains("# Omega v7.0 Evaluation Report"));
+    assert!(report.markdown.contains("# Omega Evaluation Report"));
     assert!(report.markdown.contains("py_unified_diff_multihunk"));
     assert!(report.markdown.contains("safety_lifo_rollback_hygiene"));
 }
@@ -75,9 +75,7 @@ fn leaderboard_comparison_ranks_configs_by_pass_rate_safety_and_cost() {
     assert_eq!(board.rows[0].label, "cascade-local7b+claude");
     assert_eq!(board.rows[1].label, "cloud-only-frontier");
     assert_eq!(board.rows[2].label, "local-1.5b-only");
-    assert!(board
-        .markdown
-        .contains("# Omega v7.0 Benchmark Leaderboard"));
+    assert!(board.markdown.contains("# Omega Benchmark Leaderboard"));
     assert!(board.markdown.contains("| #1 | `cascade-local7b+claude` |"));
 }
 

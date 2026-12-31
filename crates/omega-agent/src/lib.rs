@@ -50,6 +50,8 @@ pub mod diagnostics;
 pub mod eval;
 /// End-to-end bounded autonomous `PlanGraph` executor with checkpoint rollback & replanning.
 pub mod executor;
+/// Durable multi-repository job queue & bounded concurrent fleet scheduler (`v8.0` Phase 1).
+pub mod fleet;
 /// Optional OpenAI-compatible HTTP reasoning backend (OpenAI / Ollama / vLLM / DeepSeek).
 #[cfg(feature = "http-llm")]
 pub mod http_llm;
@@ -124,6 +126,12 @@ pub use eval::{
 pub use executor::{
     encode_json_intent, NodeActionHandler, NodeExecutionResult, PlanExecutionTraceEntry,
     PlanExecutor, PlanRunOutcome, PlanRunReport, ProgressCallback,
+};
+pub use fleet::{
+    FleetBatchReport, FleetExecutionOutput, FleetJobEngine, FleetJobExecutor, FleetJobPriority,
+    FleetJobRecord, FleetJobSpec, FleetJobStatus, FleetJobStore, FleetQueueSummary, FleetScheduler,
+    FleetSchedulerConfig, MAX_FLEET_CONCURRENCY, MAX_FLEET_JOBS, MAX_FLEET_JOB_RETRIES,
+    MAX_FLEET_STORE_BYTES,
 };
 #[cfg(feature = "http-llm")]
 pub use http_llm::{

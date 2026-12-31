@@ -633,6 +633,133 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
+        AgentAction::Fleet(args) => {
+            use crate::cli::args::FleetSubAction;
+            let store = std::sync::Arc::new(
+                omega_agent::FleetJobStore::open(&args.store)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?,
+            );
+            match &args.action {
+                FleetSubAction::Enqueue {
+                    id,
+                    repo,
+                    goal,
+                    test_cmd,
+                    engine,
+                    level,
+                    priority,
+                    max_turns,
+                    sandbox,
+                    max_tokens,
+                    max_cost_micros,
+                } => {
+                    let spec = omega_agent::FleetJobSpec {
+                        job_id: id.clone(),
+                        repo_root: repo.clone(),
+                        objective: goal.clone(),
+                        test_command: normalize_test_command(test_cmd),
+                        engine: omega_agent::FleetJobEngine::parse(engine)
+                            .map_err(|e| anyhow::anyhow!("{e}"))?,
+                        autonomy_level: parse_autonomy_level(level)
+                            .map_err(|e| anyhow::anyhow!("{e}"))?,
+                        priority: omega_agent::FleetJobPriority::parse(priority)
+                            .map_err(|e| anyhow::anyhow!("{e}"))?,
+                        max_turns: *max_turns,
+                        max_tokens: *max_tokens,
+                        max_cost_micros: *max_cost_micros,
+                        sandbox_mode: sandbox.clone(),
+                        max_retries: 1,
+                    };
+                    let rec = store.enqueue(spec).map_err(|e| anyhow::anyhow!("{e}"))?;
+                    println!("{}", serde_json::to_string_pretty(&rec)?);
+                }
+                FleetSubAction::List => {
+                    println!("{}", serde_json::to_string_pretty(&store.list())?);
+                }
+                FleetSubAction::Status { id } => {
+                    if let Some(job_id) = id {
+                        let rec = store
+                            .get(job_id)
+                            .ok_or_else(|| anyhow::anyhow!("fleet job '{job_id}' not found"))?;
+                        println!("{}", serde_json::to_string_pretty(&rec)?);
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&store.summary())?);
+                    }
+                }
+                FleetSubAction::Cancel { id, reason } => {
+                    let rec = store
+                        .cancel(id, reason)
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    println!("{}", serde_json::to_string_pretty(&rec)?);
+                }
+                FleetSubAction::Recover => {
+                    let recovered = store
+                        .recover_interrupted_jobs()
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "recovered_jobs": recovered,
+                            "summary": store.summary(),
+                        }))?
+                    );
+                }
+                FleetSubAction::RunBatch {
+                    max_concurrency,
+                    max_fleet_tokens,
+                    max_fleet_cost_micros,
+                    llm_provider,
+                    llm_base_url,
+                    llm_model,
+                    llm_api_key_env,
+                    fast_llm_provider,
+                    fast_llm_base_url,
+                    fast_llm_model,
+                    fast_llm_api_key_env,
+                    allow_insecure_http,
+                } => {
+                    let mut llm = resolve_cli_llm_options(
+                        llm_provider,
+                        llm_base_url.as_deref(),
+                        llm_model.as_deref(),
+                        None,
+                        llm_api_key_env.as_deref(),
+                        60,
+                        0,
+                        0,
+                        *allow_insecure_http,
+                    )
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let fast = omega_agent::resolve_cli_fast_tier_options(
+                        fast_llm_provider,
+                        fast_llm_base_url.as_deref(),
+                        fast_llm_model.as_deref(),
+                        fast_llm_api_key_env.as_deref(),
+                        60,
+                        0,
+                        0,
+                        *allow_insecure_http,
+                    )
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    if let (Some(ref mut p), Some(f)) = (&mut llm, fast) {
+                        p.fast_tier = Some(f);
+                    }
+                    let sched = omega_agent::FleetScheduler::new(
+                        store,
+                        omega_agent::FleetSchedulerConfig {
+                            max_concurrency: *max_concurrency,
+                            max_fleet_tokens: *max_fleet_tokens,
+                            max_fleet_cost_micros: *max_fleet_cost_micros,
+                            llm,
+                        },
+                    );
+                    let rep = sched
+                        .run_pending_batch(None)
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                }
+            }
+        }
     }
     Ok(())
 }

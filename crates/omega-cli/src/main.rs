@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod eval_cmd;
+mod fleet_cmd;
 mod v7_cmd;
 
 use anyhow::{bail, Result};
@@ -283,6 +284,8 @@ enum Command {
     MultiRoleFix(Box<v7_cmd::MultiRoleFixCliArgs>),
     /// Run event-driven headless CI / Issue Auto-Fix from a JSON event payload with dry-run PR preview (`v7.0`).
     CiAutofix(Box<v7_cmd::CiAutofixCliArgs>),
+    /// Manage the durable multi-repository autonomous fleet queue & bounded concurrent scheduler (`v8.0`).
+    Fleet(Box<fleet_cmd::FleetCliArgs>),
 }
 
 #[derive(Debug, clap::Args)]
@@ -903,6 +906,9 @@ fn main() -> Result<()> {
         }
         Command::CiAutofix(args) => {
             v7_cmd::handle_ci_autofix_cli(*args)?;
+        }
+        Command::Fleet(args) => {
+            fleet_cmd::handle_fleet_cli(*args)?;
         }
     }
     Ok(())
