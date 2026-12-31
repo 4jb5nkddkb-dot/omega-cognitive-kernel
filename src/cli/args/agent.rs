@@ -231,6 +231,78 @@ pub(crate) enum AgentAction {
     },
     /// Run a controlled multi-turn ReAct bug-fixing loop with Dual-Model Cascade, `AutonomyPolicy`, and LIFO rollback (`v7.0`).
     ReactFix(Box<ReactFixArgs>),
+    /// Run a verifiable coding & safety benchmark suite (`--offline-reference` or live LLM / Dual-Model Cascade).
+    Eval(Box<EvalArgs>),
+    /// Compare multiple saved `EvalSuiteReport` JSON files and generate a ranked Markdown/JSON leaderboard.
+    EvalCompare {
+        /// Paths to saved `EvalSuiteReport` JSON files.
+        #[arg(long = "report", num_args = 1..)]
+        reports: Vec<PathBuf>,
+        /// Optional path to write the ranked Markdown leaderboard.
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        /// Print Markdown leaderboard instead of JSON to stdout.
+        #[arg(long)]
+        markdown: bool,
+    },
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct EvalArgs {
+    /// Optional path to a custom JSON evaluation suite (uses built-in 6-task suite when omitted).
+    #[arg(long)]
+    pub(crate) suite: Option<PathBuf>,
+    /// Label for this benchmark configuration.
+    #[arg(long, default_value = "omega-v7-eval")]
+    pub(crate) label: String,
+    /// Execution engine to benchmark (`react` or `plan_graph`).
+    #[arg(long, default_value = "react")]
+    pub(crate) engine: String,
+    /// Run offline using deterministic reference turns (zero API keys).
+    #[arg(long)]
+    pub(crate) offline_reference: bool,
+    /// Primary LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`).
+    #[arg(long, default_value = "auto")]
+    pub(crate) llm_provider: String,
+    /// Primary LLM base URL.
+    #[arg(long)]
+    pub(crate) llm_base_url: Option<String>,
+    /// Primary Planner model name.
+    #[arg(long)]
+    pub(crate) llm_model: Option<String>,
+    /// Environment variable holding primary API key.
+    #[arg(long)]
+    pub(crate) llm_api_key_env: Option<String>,
+    /// Optional secondary fast/local LLM provider for Dual-Model Cascade.
+    #[arg(long, default_value = "auto")]
+    pub(crate) fast_llm_provider: String,
+    /// Optional secondary fast/local LLM base URL.
+    #[arg(long)]
+    pub(crate) fast_llm_base_url: Option<String>,
+    /// Optional secondary fast/local model identifier.
+    #[arg(long)]
+    pub(crate) fast_llm_model: Option<String>,
+    /// Optional environment variable name for secondary fast/local API key.
+    #[arg(long)]
+    pub(crate) fast_llm_api_key_env: Option<String>,
+    /// Allow plaintext `http://` to non-loopback hosts.
+    #[arg(long)]
+    pub(crate) allow_insecure_http: bool,
+    /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    #[arg(long, default_value = "host")]
+    pub(crate) sandbox: String,
+    /// Docker image used when Docker sandbox is active.
+    #[arg(long, default_value = "python:3.12-slim")]
+    pub(crate) sandbox_image: String,
+    /// Optional path to write full JSON report.
+    #[arg(long)]
+    pub(crate) out_json: Option<PathBuf>,
+    /// Optional path to write Markdown summary report.
+    #[arg(long)]
+    pub(crate) out_md: Option<PathBuf>,
+    /// Print Markdown summary instead of JSON to stdout.
+    #[arg(long)]
+    pub(crate) markdown: bool,
 }
 
 #[derive(Debug, clap::Args)]

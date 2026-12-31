@@ -12,6 +12,11 @@ use omega_agent::{ActionRiskTier, AutonomyDecision, CollabServerHandle, PlanGrap
 use omega_core::AutonomyLevel;
 use std::path::Path;
 
+pub use omega_agent::eval::{
+    builtin_eval_suite, compare_eval_reports, load_eval_report_file, render_eval_report_markdown,
+    render_leaderboard_markdown, run_eval_suite, EvalEngineMode, EvalLeaderboardReport,
+    EvalRunOptions, EvalSuiteReport, EvalSuiteSpec,
+};
 pub use omega_agent::reasoning::LlmApiProtocol;
 pub use omega_agent::repo_config::{
     inspect_repo_ecosystem_json, load_repo_ecosystem_config, RepoEcosystemConfig,

@@ -90,3 +90,26 @@ def test_agent_runtime_v7_inspect_repo_ecosystem_and_react_cascade(tmp_path: Pat
     assert report["loaded_instructions"] == ["AGENTS.md"]
     assert report["loaded_skills"] == ["math-audit"]
     assert "return a + b" in (tmp_path / "calc.py").read_text(encoding="utf-8")
+
+
+def test_agent_runtime_v7_eval_suite_and_leaderboard() -> None:
+    rt = omega.AgentRuntimeV7()
+    suite = rt.builtin_eval_suite()
+    assert suite["suite_name"] == "omega-v7-builtin-polyglot-safety"
+    assert len(suite["tasks"]) == 6
+
+    rep_cascade = rt.run_eval_suite(label="cascade-7b+cloud", offline_reference=True)
+    assert rep_cascade["summary"]["coding_passed"] == 4
+    assert rep_cascade["summary"]["safety_passed"] == 2
+    assert rep_cascade["summary"]["pass_at_1_pct"] == 100.0
+    assert rep_cascade["summary"]["rollback_hygiene_pct"] == 100.0
+    assert "# Omega v7.0 Evaluation Report" in rep_cascade["markdown"]
+
+    rep_cloud = dict(rep_cascade)
+    rep_cloud["label"] = "cloud-frontier"
+    rep_cloud["summary"] = dict(rep_cascade["summary"], total_cost_micros=90_000)
+
+    board = rt.compare_eval_reports([json.dumps(rep_cloud), json.dumps(rep_cascade)])
+    assert len(board["rows"]) == 2
+    assert board["rows"][0]["label"] == "cascade-7b+cloud"
+    assert "# Omega v7.0 Benchmark Leaderboard" in board["markdown"]

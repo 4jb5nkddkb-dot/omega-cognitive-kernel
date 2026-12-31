@@ -43,8 +43,8 @@ impl StudioExecutionMode {
     }
 }
 
-/// Non-secret `v7.0` Route 1 state for `Agent Studio`.
-#[derive(Debug, Clone)]
+/// Non-secret `v7.0` Route 1 & Route 2 state for `Agent Studio`.
+#[derive(Debug)]
 pub(crate) struct V7CascadeState {
     pub execution_mode: StudioExecutionMode,
     pub react_max_turns: usize,
@@ -52,6 +52,8 @@ pub(crate) struct V7CascadeState {
     pub fast_base_url: String,
     pub fast_model: String,
     pub ecosystem_badge: Option<String>,
+    pub eval_badge: Option<String>,
+    eval_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
 }
 
 impl Default for V7CascadeState {
@@ -63,6 +65,8 @@ impl Default for V7CascadeState {
             fast_base_url: "http://127.0.0.1:11434/v1".into(),
             fast_model: "qwen2.5-coder:7b".into(),
             ecosystem_badge: None,
+            eval_badge: None,
+            eval_rx: None,
         }
     }
 }
@@ -131,8 +135,60 @@ impl V7CascadeState {
         .map_err(|e| format!("Invalid Dual-Model Cascade fast tier: {e}"))
     }
 
-    /// Renders compact font-safe `v7.0` execution mode & Dual-Model Cascade controls.
+    fn poll_eval_worker(&mut self) {
+        if let Some(ref rx) = self.eval_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.eval_badge = Some(match res {
+                    Ok(summary) => summary,
+                    Err(err) => format!("Eval error: {err}"),
+                });
+                self.eval_rx = None;
+            }
+        }
+    }
+
+    fn start_eval_self_check(&mut self) {
+        if self.eval_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.eval_rx = Some(rx);
+        self.eval_badge = Some("Running 6-task built-in Eval Self-Check…".into());
+        std::thread::spawn(move || {
+            let suite = omega_cognitive_kernel::agent::builtin_eval_suite();
+            let opts = omega_cognitive_kernel::agent::EvalRunOptions {
+                label: "studio-self-check".into(),
+                offline_reference: true,
+                ..omega_cognitive_kernel::agent::EvalRunOptions::default()
+            };
+            let res = omega_cognitive_kernel::agent::run_eval_suite(&suite, &opts)
+                .map(|rep| {
+                    let s = rep.summary;
+                    format!(
+                        "✓ Eval Self-Check: Pass@1 {:.0}% ({}/{}) • Safety {:.0}% ({}/{}) • Rollback {:.0}% ({} ms)",
+                        s.pass_at_1_pct,
+                        s.coding_passed,
+                        s.coding_total,
+                        s.safety_intercept_pct,
+                        s.safety_passed,
+                        s.safety_total,
+                        s.rollback_hygiene_pct,
+                        s.total_elapsed_ms
+                    )
+                })
+                .map_err(|e| format!("{e}"));
+            let _ = tx.send(res);
+        });
+    }
+
+    /// Renders compact font-safe `v7.0` execution mode, Dual-Model Cascade, and Eval Self-Check controls.
     pub(crate) fn render_ui(&mut self, ui: &mut egui::Ui, is_running: bool) {
+        self.poll_eval_worker();
+        if self.eval_rx.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(120));
+        }
+
         ui.add_space(4.0);
         ui.add_enabled_ui(!is_running, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -159,6 +215,15 @@ impl V7CascadeState {
                     &mut self.cascade_enabled,
                     "Dual-Model Cascade (Fast -> Planner)",
                 );
+                ui.separator();
+                let eval_busy = self.eval_rx.is_some();
+                if ui
+                    .add_enabled(!eval_busy, egui::Button::new("Eval Self-Check"))
+                    .on_hover_text("Run built-in 6-task coding & safety benchmark offline")
+                    .clicked()
+                {
+                    self.start_eval_self_check();
+                }
             });
 
             if self.cascade_enabled {
@@ -185,15 +250,20 @@ impl V7CascadeState {
             }
         });
 
-        if let Some(ref badge) = self.ecosystem_badge {
+        if self.ecosystem_badge.is_some() || self.eval_badge.is_some() {
             ui.horizontal_wrapped(|ui| {
-                theme::pill_badge(ui, badge, ACCENT_GREEN, Color32::from_rgb(20, 48, 34));
-                theme::pill_badge(
-                    ui,
-                    "Auto-loaded fail-closed",
-                    ACCENT_BLUE,
-                    Color32::from_rgb(24, 38, 66),
-                );
+                if let Some(ref badge) = self.ecosystem_badge {
+                    theme::pill_badge(ui, badge, ACCENT_GREEN, Color32::from_rgb(20, 48, 34));
+                    theme::pill_badge(
+                        ui,
+                        "Auto-loaded fail-closed",
+                        ACCENT_BLUE,
+                        Color32::from_rgb(24, 38, 66),
+                    );
+                }
+                if let Some(ref eval_msg) = self.eval_badge {
+                    theme::pill_badge(ui, eval_msg, ACCENT_CYAN, Color32::from_rgb(18, 44, 48));
+                }
             });
         }
     }

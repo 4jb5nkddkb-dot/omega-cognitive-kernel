@@ -269,3 +269,67 @@ fn omega_agent_cli_repo_config_smoke() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn omega_agent_cli_eval_and_compare_smoke() {
+    let bin = env!("CARGO_BIN_EXE_omega-agent");
+    let unique = format!(
+        "omega-cli-eval-smoke-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos()
+    );
+    let work = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(&work).expect("create eval work dir");
+    let rep_a = work.join("run_a.json");
+    let rep_b = work.join("run_b.json");
+    let board_md = work.join("leaderboard.md");
+
+    let out_a = Command::new(bin)
+        .args([
+            "eval",
+            "--offline-reference",
+            "--label",
+            "cascade-v7",
+            "--out-json",
+            rep_a.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run omega-agent eval --offline-reference");
+    assert!(
+        out_a.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    let parsed_a: Value = serde_json::from_slice(&out_a.stdout).expect("parse eval JSON");
+    assert_eq!(parsed_a["summary"]["coding_passed"], 4);
+    assert_eq!(parsed_a["summary"]["safety_passed"], 2);
+    assert_eq!(parsed_a["summary"]["pass_at_1_pct"], 100.0);
+
+    // Copy as second config and run eval-compare to generate ranked leaderboard.
+    std::fs::copy(&rep_a, &rep_b).expect("copy report");
+    let cmp_out = Command::new(bin)
+        .args([
+            "eval-compare",
+            "--report",
+            rep_a.to_str().unwrap(),
+            rep_b.to_str().unwrap(),
+            "--out-md",
+            board_md.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run omega-agent eval-compare");
+    assert!(
+        cmp_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&cmp_out.stderr)
+    );
+    let board: Value = serde_json::from_slice(&cmp_out.stdout).expect("parse leaderboard JSON");
+    assert_eq!(board["rows"].as_array().unwrap().len(), 2);
+    let md = std::fs::read_to_string(&board_md).expect("read leaderboard md");
+    assert!(md.contains("# Omega v7.0 Benchmark Leaderboard"));
+
+    let _ = std::fs::remove_dir_all(&work);
+}

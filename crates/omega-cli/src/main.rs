@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+mod eval_cmd;
+
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
 use omega_cli::{
@@ -260,6 +262,20 @@ enum Command {
     },
     /// Run a controlled multi-turn ReAct bug-fixing loop with Dual-Model Cascade, `AutonomyPolicy`, and LIFO rollback (`v7.0`).
     ReactFix(Box<ReactFixArgs>),
+    /// Run a verifiable coding & safety benchmark suite (`--offline-reference` or live LLM / Dual-Model Cascade).
+    Eval(Box<eval_cmd::EvalCliArgs>),
+    /// Compare multiple saved `EvalSuiteReport` JSON files and output a ranked Markdown/JSON leaderboard.
+    EvalCompare {
+        /// Paths to saved `EvalSuiteReport` JSON files.
+        #[arg(long = "report", num_args = 1..)]
+        reports: Vec<PathBuf>,
+        /// Optional path to write the ranked Markdown leaderboard.
+        #[arg(long)]
+        out_md: Option<PathBuf>,
+        /// Print Markdown leaderboard instead of JSON to stdout.
+        #[arg(long)]
+        markdown: bool,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -861,6 +877,16 @@ fn main() -> Result<()> {
             )
             .map_err(|e| anyhow::anyhow!("{e}"))?;
             println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        Command::Eval(args) => {
+            eval_cmd::handle_eval_cli(*args)?;
+        }
+        Command::EvalCompare {
+            reports,
+            out_md,
+            markdown,
+        } => {
+            eval_cmd::handle_eval_compare_cli(&reports, out_md.as_ref(), markdown)?;
         }
     }
     Ok(())

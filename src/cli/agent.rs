@@ -462,6 +462,103 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
+        AgentAction::Eval(args) => {
+            let suite = match args.suite {
+                Some(ref p) => {
+                    omega_agent::EvalSuiteSpec::load_from(p).map_err(|e| anyhow::anyhow!("{e}"))?
+                }
+                None => omega_agent::builtin_eval_suite(),
+            };
+            let engine = omega_agent::EvalEngineMode::parse(&args.engine)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let sandbox_mode =
+                SandboxMode::parse(&args.sandbox).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let sandbox = SandboxConfig {
+                mode: sandbox_mode,
+                docker_image: args.sandbox_image.clone(),
+                ..SandboxConfig::default()
+            };
+            let llm = if args.offline_reference {
+                None
+            } else {
+                let mut primary = resolve_cli_llm_options(
+                    &args.llm_provider,
+                    args.llm_base_url.as_deref(),
+                    args.llm_model.as_deref(),
+                    None,
+                    args.llm_api_key_env.as_deref(),
+                    60,
+                    0,
+                    0,
+                    args.allow_insecure_http,
+                )
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+                let fast = omega_agent::resolve_cli_fast_tier_options(
+                    &args.fast_llm_provider,
+                    args.fast_llm_base_url.as_deref(),
+                    args.fast_llm_model.as_deref(),
+                    args.fast_llm_api_key_env.as_deref(),
+                    60,
+                    0,
+                    0,
+                    args.allow_insecure_http,
+                )
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+                if let (Some(ref mut p), Some(f)) = (&mut primary, fast) {
+                    p.fast_tier = Some(f);
+                }
+                primary
+            };
+            let report = omega_agent::run_eval_suite(
+                &suite,
+                &omega_agent::EvalRunOptions {
+                    label: args.label.clone(),
+                    engine,
+                    llm,
+                    sandbox,
+                    offline_reference: args.offline_reference,
+                    max_tokens_per_task: None,
+                    max_cost_micros_per_task: None,
+                },
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let json_text = serde_json::to_string_pretty(&report)?;
+            if let Some(ref p) = args.out_json {
+                std::fs::write(p, &json_text)?;
+            }
+            if let Some(ref p) = args.out_md {
+                std::fs::write(p, &report.markdown)?;
+            }
+            if args.markdown {
+                print!("{}", report.markdown);
+            } else {
+                println!("{json_text}");
+            }
+        }
+        AgentAction::EvalCompare {
+            reports,
+            out_md,
+            markdown,
+        } => {
+            if reports.is_empty() {
+                bail!("--report requires at least one EvalSuiteReport JSON file");
+            }
+            let mut loaded = Vec::with_capacity(reports.len());
+            for path in reports {
+                loaded.push(
+                    omega_agent::load_eval_report_file(path).map_err(|e| anyhow::anyhow!("{e}"))?,
+                );
+            }
+            let board = omega_agent::compare_eval_reports(&loaded);
+            if let Some(ref p) = out_md {
+                std::fs::write(p, &board.markdown)?;
+            }
+            if *markdown {
+                print!("{}", board.markdown);
+            } else {
+                println!("{}", serde_json::to_string_pretty(&board)?);
+            }
+        }
     }
     Ok(())
 }
