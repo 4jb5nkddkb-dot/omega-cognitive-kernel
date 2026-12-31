@@ -243,3 +243,123 @@ pub fn handle_fleet_cli(args: FleetCliArgs) -> Result<()> {
     }
     Ok(())
 }
+
+/// CLI arguments for `omega-agent tower-serve` (`v8.1` unified 24/7 Control Tower daemon).
+#[derive(Debug, clap::Args)]
+pub struct TowerServeCliArgs {
+    /// Socket address to bind (defaults to loopback `127.0.0.1:8787`).
+    #[arg(long, default_value = "127.0.0.1:8787")]
+    pub bind: String,
+    /// Environment variable name supplying the mandatory Bearer token.
+    #[arg(long, default_value = "OMEGA_COLLAB_TOKEN")]
+    pub token_env: String,
+    /// Path to durable multi-repo fleet job store JSON.
+    #[arg(long, default_value = ".omega-fleet/jobs.json")]
+    pub fleet_store: PathBuf,
+    /// Optional path to persisted federated peers JSON (env-var token names only).
+    #[arg(long)]
+    pub peers_file: Option<PathBuf>,
+    /// Autonomy level (defaults to `l2_bounded_reversible`).
+    #[arg(long, default_value = "l2_bounded_reversible")]
+    pub level: String,
+    /// Max distinct repositories processed concurrently (`1..=8`).
+    #[arg(long, default_value_t = 2)]
+    pub max_concurrency: usize,
+    /// Fleet worker queue polling cadence in milliseconds (`50..=60000`).
+    #[arg(long, default_value_t = 1000)]
+    pub poll_interval_ms: u64,
+    /// Periodic federated A2A peer discovery interval in seconds (`0` disables sweeps).
+    #[arg(long, default_value_t = 30)]
+    pub discover_interval_secs: u64,
+    /// Optional fleet-wide cumulative token budget ceiling.
+    #[arg(long)]
+    pub max_fleet_tokens: Option<u64>,
+    /// Optional fleet-wide cumulative micro-USD cost budget ceiling.
+    #[arg(long)]
+    pub max_fleet_cost_micros: Option<u64>,
+    /// Primary LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`).
+    #[arg(long, default_value = "auto")]
+    pub llm_provider: String,
+    /// Primary LLM base URL.
+    #[arg(long)]
+    pub llm_base_url: Option<String>,
+    /// Primary Planner model name.
+    #[arg(long)]
+    pub llm_model: Option<String>,
+    /// Environment variable holding primary API key.
+    #[arg(long)]
+    pub llm_api_key_env: Option<String>,
+    /// Allow plaintext `http://` to non-loopback hosts.
+    #[arg(long)]
+    pub allow_insecure_http: bool,
+    /// Optional graceful shutdown duration in seconds (for supervised/smoke runs).
+    #[arg(long)]
+    pub max_uptime_secs: Option<u64>,
+}
+
+/// Boots the continuous 24/7 Control Tower daemon (`omega-agent tower-serve`).
+pub fn handle_tower_serve_cli(args: TowerServeCliArgs) -> Result<()> {
+    let token = std::env::var(&args.token_env).map_err(|_| {
+        anyhow::anyhow!("required bearer token env '{}' is not set", args.token_env)
+    })?;
+    let level = parse_autonomy_level(&args.level).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let llm = resolve_cli_llm_options(
+        &args.llm_provider,
+        args.llm_base_url.as_deref(),
+        args.llm_model.as_deref(),
+        None,
+        args.llm_api_key_env.as_deref(),
+        60,
+        0,
+        0,
+        args.allow_insecure_http,
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    let mut cfg =
+        omega_agent::TowerDaemonConfig::loopback(args.bind, token, args.fleet_store.clone());
+    cfg.autonomy_level = level;
+    cfg.peers_file = args.peers_file;
+    cfg.max_concurrency = args.max_concurrency;
+    cfg.poll_interval_ms = args.poll_interval_ms;
+    cfg.discover_interval_secs = args.discover_interval_secs;
+    cfg.max_fleet_tokens = args.max_fleet_tokens;
+    cfg.max_fleet_cost_micros = args.max_fleet_cost_micros;
+    cfg.llm = llm;
+
+    let mut handle = omega_agent::TowerDaemon::start(cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let addr = handle.local_addr().to_string();
+    let banner = serde_json::json!({
+        "status": "listening",
+        "mode": "tower_daemon_v81",
+        "bind_addr": addr,
+        "tower_url": format!("http://{addr}/tower"),
+        "autonomy_level": level.as_str(),
+        "fleet_store": args.fleet_store,
+        "max_concurrency": args.max_concurrency,
+        "routes": [
+            "GET /healthz",
+            "GET /.well-known/agent.json",
+            "GET /tower?refresh=<5..300>",
+            "GET /api/v8/tower/summary",
+            "GET /api/v8/tower/events?since=<seq>",
+            "GET /api/v8/fleet/jobs",
+            "POST /api/v8/fleet/enqueue",
+            "POST /api/v8/fleet/cancel",
+            "POST /api/v8/fleet/kill-switch",
+            "GET /api/v8/federation/peers",
+            "POST /api/v8/federation/peers",
+            "POST /a2a"
+        ]
+    });
+    println!("{}", serde_json::to_string_pretty(&banner)?);
+    if let Some(secs) = args.max_uptime_secs {
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        handle.shutdown();
+    } else {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    }
+    Ok(())
+}

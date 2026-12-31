@@ -289,6 +289,8 @@ enum Command {
     Fleet(Box<fleet_cmd::FleetCliArgs>),
     /// Discover, governance-verify, and route tasks across federated A2A `v0.2.5` peer agents (`v8.0`).
     Federation(Box<federation_cmd::FederationCliArgs>),
+    /// Run the unified 24/7 Control Tower daemon (HTTP `/tower`, `/api/v8/*`, `/a2a`, Fleet workers & Federation discovery) (`v8.1`).
+    TowerServe(Box<fleet_cmd::TowerServeCliArgs>),
 }
 
 #[derive(Debug, clap::Args)]
@@ -915,6 +917,9 @@ fn main() -> Result<()> {
         }
         Command::Federation(args) => {
             federation_cmd::handle_federation_cli(*args)?;
+        }
+        Command::TowerServe(args) => {
+            fleet_cmd::handle_tower_serve_cli(*args)?;
         }
     }
     Ok(())

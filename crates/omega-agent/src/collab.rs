@@ -208,6 +208,10 @@ impl CollabHub {
         );
     }
 
+    pub(crate) fn emit_tower_event(&self, kind: &str, payload: Value) {
+        self.emit_event(kind, payload);
+    }
+
     /// Returns a point-in-time [`CollabSnapshot`].
     pub fn snapshot(&self) -> CollabSnapshot {
         let policy = lock_or_recover(&self.policy);
@@ -841,6 +845,7 @@ fn handle_connection(stream: &mut TcpStream, cfg: &CollabServerConfig, hub: &Col
                 hub,
                 req.method.as_str(),
                 path,
+                query,
                 &req.body,
             ) {
                 return;

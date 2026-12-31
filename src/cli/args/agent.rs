@@ -144,6 +144,8 @@ pub(crate) enum AgentAction {
     Fleet(Box<FleetArgs>),
     /// Discover, governance-verify, and route tasks across federated A2A `v0.2.5` peer agents (`v8.0`).
     Federation(Box<FederationArgs>),
+    /// Run the unified 24/7 Control Tower daemon (HTTP `/tower`, `/api/v8/*`, `/a2a`, Fleet workers & Federation discovery) (`v8.1`).
+    TowerServe(Box<TowerServeArgs>),
 }
 
 #[derive(Debug, clap::Args)]
@@ -750,4 +752,56 @@ pub(crate) enum FederationSubAction {
         #[arg(long)]
         no_failover: bool,
     },
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct TowerServeArgs {
+    /// Socket address to bind (defaults to loopback `127.0.0.1:8787`).
+    #[arg(long, default_value = "127.0.0.1:8787")]
+    pub(crate) bind: String,
+    /// Environment variable name supplying the mandatory Bearer token.
+    #[arg(long, default_value = "OMEGA_COLLAB_TOKEN")]
+    pub(crate) token_env: String,
+    /// Path to durable multi-repo fleet job store JSON.
+    #[arg(long, default_value = ".omega-fleet/jobs.json")]
+    pub(crate) fleet_store: PathBuf,
+    /// Optional path to persisted federated peers JSON (env-var token names only).
+    #[arg(long)]
+    pub(crate) peers_file: Option<PathBuf>,
+    /// Autonomy level (defaults to `l2_bounded_reversible`).
+    #[arg(long, default_value = "l2_bounded_reversible")]
+    pub(crate) level: String,
+    /// Max distinct repositories processed concurrently (`1..=8`).
+    #[arg(long, default_value_t = 2)]
+    pub(crate) max_concurrency: usize,
+    /// Fleet worker queue polling cadence in milliseconds (`50..=60000`).
+    #[arg(long, default_value_t = 1000)]
+    pub(crate) poll_interval_ms: u64,
+    /// Periodic federated A2A peer discovery interval in seconds (`0` disables sweeps).
+    #[arg(long, default_value_t = 30)]
+    pub(crate) discover_interval_secs: u64,
+    /// Optional fleet-wide cumulative token budget ceiling.
+    #[arg(long)]
+    pub(crate) max_fleet_tokens: Option<u64>,
+    /// Optional fleet-wide cumulative micro-USD cost budget ceiling.
+    #[arg(long)]
+    pub(crate) max_fleet_cost_micros: Option<u64>,
+    /// Primary LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`).
+    #[arg(long, default_value = "auto")]
+    pub(crate) llm_provider: String,
+    /// Primary LLM base URL.
+    #[arg(long)]
+    pub(crate) llm_base_url: Option<String>,
+    /// Primary Planner model name.
+    #[arg(long)]
+    pub(crate) llm_model: Option<String>,
+    /// Environment variable holding primary API key.
+    #[arg(long)]
+    pub(crate) llm_api_key_env: Option<String>,
+    /// Allow plaintext `http://` to non-loopback hosts.
+    #[arg(long)]
+    pub(crate) allow_insecure_http: bool,
+    /// Optional graceful shutdown duration in seconds (for supervised/smoke runs).
+    #[arg(long)]
+    pub(crate) max_uptime_secs: Option<u64>,
 }

@@ -17,10 +17,12 @@
 //! - **Tamper-evident responses**: every returned [`A2aTask`] is verified with
 //!   [`verify_a2a_task_chain`]; tampered replies are rejected fail-closed.
 
+pub mod loopback_http;
 #[cfg(test)]
 mod tests;
 pub mod types;
 
+pub use loopback_http::LoopbackFederatedTransport;
 pub use types::{
     FederatedDispatchAttempt, FederatedDispatchReport, FederatedDispatchRequest,
     FederatedGovernancePolicy, FederatedPeerHealth, FederatedPeerRecord, FederatedPeerSpec,
@@ -475,7 +477,7 @@ impl FederatedAgentRegistry {
         )))
     }
 
-    /// Discovers one peer over live HTTP (`http-llm` feature).
+    /// Discovers one peer over live HTTP (`ureq` with `http-llm`, or pure-Rust loopback HTTP).
     pub fn discover_peer(&self, peer_id: &str) -> Result<FederatedPeerRecord> {
         #[cfg(feature = "http-llm")]
         {
@@ -483,14 +485,11 @@ impl FederatedAgentRegistry {
         }
         #[cfg(not(feature = "http-llm"))]
         {
-            let _ = peer_id;
-            Err(OmegaError::Config(
-                "live federated A2A HTTP transport requires the 'http-llm' feature".into(),
-            ))
+            self.discover_peer_with_transport(peer_id, &LoopbackFederatedTransport)
         }
     }
 
-    /// Discovers all peers over live HTTP (`http-llm` feature).
+    /// Discovers all peers over live HTTP (`ureq` with `http-llm`, or pure-Rust loopback HTTP).
     pub fn discover_all(&self) -> Result<Vec<FederatedPeerRecord>> {
         #[cfg(feature = "http-llm")]
         {
@@ -498,13 +497,11 @@ impl FederatedAgentRegistry {
         }
         #[cfg(not(feature = "http-llm"))]
         {
-            Err(OmegaError::Config(
-                "live federated A2A HTTP transport requires the 'http-llm' feature".into(),
-            ))
+            Ok(self.discover_all_with_transport(&LoopbackFederatedTransport))
         }
     }
 
-    /// Dispatches a federated task over live HTTP (`http-llm` feature).
+    /// Dispatches a federated task over live HTTP (`ureq` with `http-llm`, or pure-Rust loopback HTTP).
     pub fn dispatch_task(&self, req: &FederatedDispatchRequest) -> Result<FederatedDispatchReport> {
         #[cfg(feature = "http-llm")]
         {
@@ -512,21 +509,7 @@ impl FederatedAgentRegistry {
         }
         #[cfg(not(feature = "http-llm"))]
         {
-            struct UnsupportedHttpTransport;
-            impl FederatedTransport for UnsupportedHttpTransport {
-                fn fetch_agent_card(&self, _spec: &FederatedPeerSpec) -> Result<A2aAgentCard> {
-                    Err(OmegaError::Config(
-                        "live federated A2A HTTP transport requires the 'http-llm' feature".into(),
-                    ))
-                }
-
-                fn send_a2a_rpc(&self, _spec: &FederatedPeerSpec, _body: &Value) -> Result<Value> {
-                    Err(OmegaError::Config(
-                        "live federated A2A HTTP transport requires the 'http-llm' feature".into(),
-                    ))
-                }
-            }
-            self.dispatch_task_with_transport(req, &UnsupportedHttpTransport)
+            self.dispatch_task_with_transport(req, &LoopbackFederatedTransport)
         }
     }
 

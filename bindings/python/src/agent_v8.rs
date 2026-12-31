@@ -411,4 +411,51 @@ impl AgentRuntimeV8 {
         let reg = Arc::clone(&self.federation);
         py.detach(move || reg.load_peers_file(&path).map_err(PythonBindingError::from))
     }
+
+    /// Returns a unified `v8.1` Control Tower summary dict across Fleet & Federation.
+    pub fn tower_summary(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let hub = omega_cognitive_kernel::agent::CollabHub::new(
+            omega_cognitive_kernel::agent::AutonomyPolicy {
+                level: self.default_level,
+                kill_switch_tripped: self.kill_switch.load(Ordering::SeqCst),
+                ..Default::default()
+            },
+            None,
+        );
+        let tower = Arc::new(
+            omega_cognitive_kernel::agent::ControlTowerState::new(
+                Some(Arc::clone(&self.store)),
+                Some(Arc::clone(&self.federation)),
+            )
+            .with_fleet_kill_switch(Arc::clone(&self.kill_switch)),
+        );
+        hub.attach_control_tower(tower);
+        let val = omega_cognitive_kernel::agent::build_tower_summary_json(&hub);
+        json_value_to_py(py, &val)
+    }
+
+    /// Renders the dark-mode, zero-JS, CSP-hardened HTML Control Tower snapshot.
+    #[pyo3(signature = (refresh_secs = None))]
+    pub fn tower_render_html(&self, refresh_secs: Option<u64>) -> String {
+        let hub = omega_cognitive_kernel::agent::CollabHub::new(
+            omega_cognitive_kernel::agent::AutonomyPolicy {
+                level: self.default_level,
+                kill_switch_tripped: self.kill_switch.load(Ordering::SeqCst),
+                ..Default::default()
+            },
+            None,
+        );
+        let tower = Arc::new(
+            omega_cognitive_kernel::agent::ControlTowerState::new(
+                Some(Arc::clone(&self.store)),
+                Some(Arc::clone(&self.federation)),
+            )
+            .with_fleet_kill_switch(Arc::clone(&self.kill_switch)),
+        );
+        hub.attach_control_tower(tower);
+        omega_cognitive_kernel::agent::control_tower::render_control_tower_html_with_refresh(
+            &hub,
+            refresh_secs,
+        )
+    }
 }

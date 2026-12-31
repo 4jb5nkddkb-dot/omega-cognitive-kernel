@@ -85,6 +85,8 @@ pub mod repo_map;
 pub mod runner;
 /// Pluggable OS and container hard-sandbox execution layer (`Bubblewrap`, `Seatbelt`, `Docker`).
 pub mod sandbox;
+/// Continuous 24/7 Control Tower daemon uniting HTTP console, Fleet workers, and Federation discovery (`v8.1`).
+pub mod tower_daemon;
 /// Explicit incremental `WorldState`, `StateDelta`, `StatePredicate`, and drift attribution.
 pub mod world;
 
@@ -140,8 +142,8 @@ pub use federation::HttpFederatedTransport;
 pub use federation::{
     FederatedAgentRegistry, FederatedDispatchAttempt, FederatedDispatchReport,
     FederatedDispatchRequest, FederatedGovernancePolicy, FederatedPeerHealth, FederatedPeerRecord,
-    FederatedPeerSpec, FederatedTransport, MAX_FEDERATED_PEERS, MAX_FEDERATION_RESPONSE_BYTES,
-    MAX_FEDERATION_STORE_BYTES,
+    FederatedPeerSpec, FederatedTransport, LoopbackFederatedTransport, MAX_FEDERATED_PEERS,
+    MAX_FEDERATION_RESPONSE_BYTES, MAX_FEDERATION_STORE_BYTES,
 };
 pub use fleet::{
     FleetBatchReport, FleetExecutionOutput, FleetJobEngine, FleetJobExecutor, FleetJobPriority,
@@ -229,6 +231,7 @@ pub use sandbox::{
     DEFAULT_SANDBOX_DOCKER_IMAGE, DEFAULT_SANDBOX_MEMORY_MB, DEFAULT_SANDBOX_PIDS_LIMIT,
     DEFAULT_SANDBOX_TIMEOUT_SECS,
 };
+pub use tower_daemon::{TowerDaemon, TowerDaemonConfig, TowerDaemonHandle};
 pub use world::{
     classify_world_drift, DriftCause, FactChange, Modality, PredicateVerdict, StateDelta,
     StatePredicate, WorldDriftReport, WorldFact, WorldObservation, WorldState,

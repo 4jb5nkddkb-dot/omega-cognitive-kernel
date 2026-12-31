@@ -162,3 +162,89 @@ def test_agent_runtime_v8_federation_registry_and_policy_hygiene(tmp_path: Path)
     # Dispatching with zero healthy discovered peers fails closed.
     with pytest.raises(RuntimeError, match="no healthy governance-compliant federated peer"):
         rt2.federation_dispatch("fed-1", "Check repo", skill_id="multi_role_audit")
+
+
+def test_agent_runtime_v8_tower_snapshot_and_live_loopback_discovery(tmp_path: Path) -> None:
+    import http.server
+    import json
+    import threading
+
+    store = tmp_path / "fleet_tower.json"
+    repo = tmp_path / "repo_tower"
+    repo.mkdir()
+
+    rt = okp.AgentRuntimeV8(str(store))
+    rt.fleet_enqueue("job-xss", str(repo), "<script>alert(1)</script>", ["pytest"])
+    summary = rt.tower_summary()
+    assert summary["ok"] is True
+    assert summary["fleet"]["queued"] == 1
+
+    html = rt.tower_render_html(refresh_secs=10)
+    assert '<meta http-equiv="refresh" content="10">' in html
+    assert "<script>" not in html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+
+    # Spin up a tiny loopback HTTP server serving a valid A2A Agent Card to verify
+    # zero-dependency LoopbackFederatedTransport works natively in Python wheels.
+    card_payload = {
+        "protocolVersion": "0.2.5",
+        "name": "Local Python Peer",
+        "description": "Governed local peer",
+        "url": "http://127.0.0.1:0",
+        "version": "8.1.0",
+        "provider": {"organization": "Omega", "url": "https://example.com"},
+        "capabilities": {
+            "streaming": True,
+            "pushNotifications": False,
+            "stateTransitionHistory": True,
+        },
+        "authentication": {"schemes": ["Bearer"]},
+        "defaultInputModes": ["application/json"],
+        "defaultOutputModes": ["application/json"],
+        "skills": [
+            {
+                "id": "multi_role_audit",
+                "name": "Audit",
+                "description": "Audit skill",
+                "tags": ["audit"],
+            }
+        ],
+        "governance": {
+            "autonomyLevel": "l2_bounded_reversible",
+            "hardSandboxAvailable": True,
+            "lifoRollback": True,
+            "forbidUnsafeCode": True,
+            "mcpProtocolVersion": "2025-03-26",
+            "multiRoleAudit": True,
+        },
+    }
+
+    class CardHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/.well-known/agent.json":
+                body = json.dumps(card_payload).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), CardHandler)
+    port = server.server_address[1]
+    card_payload["url"] = f"http://127.0.0.1:{port}"
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        rt.federation_register_peer("py-local", f"http://127.0.0.1:{port}")
+        discovered = rt.federation_discover_peer("py-local")
+        assert discovered["health"] == "healthy"
+        assert discovered["card"]["name"] == "Local Python Peer"
+    finally:
+        server.shutdown()
+        server.server_close()

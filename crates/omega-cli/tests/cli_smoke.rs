@@ -554,3 +554,48 @@ fn omega_agent_cli_federation_registry_smoke() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn omega_agent_cli_tower_serve_smoke() {
+    let bin = env!("CARGO_BIN_EXE_omega-agent");
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("omega_cli_tower_smoke_{unique}"));
+    std::fs::create_dir_all(&root).expect("mkdir root");
+    let store_path = root.join("fleet.json");
+
+    let out = Command::new(bin)
+        .env("OMEGA_TOWER_SMOKE_TOKEN", "omega-tower-smoke-secret")
+        .args([
+            "tower-serve",
+            "--bind",
+            "127.0.0.1:0",
+            "--token-env",
+            "OMEGA_TOWER_SMOKE_TOKEN",
+            "--fleet-store",
+            store_path.to_str().expect("utf8"),
+            "--discover-interval-secs",
+            "0",
+            "--max-uptime-secs",
+            "1",
+        ])
+        .output()
+        .expect("run omega-agent tower-serve");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let banner: Value = serde_json::from_slice(&out.stdout).expect("parse tower banner");
+    assert_eq!(banner["status"], "listening");
+    assert_eq!(banner["mode"], "tower_daemon_v81");
+    assert!(banner["tower_url"].as_str().unwrap().ends_with("/tower"));
+    let routes = banner["routes"].as_array().unwrap();
+    assert!(routes
+        .iter()
+        .any(|r| r == "GET /api/v8/tower/events?since=<seq>"));
+
+    let _ = std::fs::remove_dir_all(&root);
+}
