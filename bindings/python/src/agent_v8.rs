@@ -1,0 +1,279 @@
+//! `AgentRuntimeV8` Python SDK (`v8.0` Phase 1):
+//! - Durable multi-repository autonomous fleet queue (`FleetJobStore`)
+//! - Bounded concurrent `FleetScheduler` with per-repo exclusive locks, global KillSwitch,
+//!   and cumulative fleet token/cost budget caps.
+
+use crate::agent_v7::json_value_to_py;
+use crate::error::{PyResult, PythonBindingError};
+use omega_cognitive_kernel::agent::{
+    parse_autonomy_level, FleetExecutionOutput, FleetJobEngine, FleetJobExecutor, FleetJobPriority,
+    FleetJobSpec, FleetJobStore, FleetScheduler, FleetSchedulerConfig,
+};
+use omega_cognitive_kernel::contracts::AutonomyLevel;
+use omega_cognitive_kernel::error::OmegaError;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+/// High-level `v8.0` Autonomous Fleet & Federated Control Plane facade for Python.
+#[pyclass]
+pub struct AgentRuntimeV8 {
+    store: Arc<FleetJobStore>,
+    default_level: AutonomyLevel,
+    kill_switch: Arc<AtomicBool>,
+}
+
+#[pymethods]
+impl AgentRuntimeV8 {
+    /// Opens or creates a durable `FleetJobStore` at `store_path`.
+    #[new]
+    #[pyo3(signature = (store_path, autonomy_level = "l2_bounded_reversible"))]
+    pub fn new(store_path: PathBuf, autonomy_level: &str) -> PyResult<Self> {
+        let level = parse_autonomy_level(autonomy_level).map_err(PythonBindingError::from)?;
+        let store = Arc::new(FleetJobStore::open(&store_path).map_err(PythonBindingError::from)?);
+        Ok(Self {
+            store,
+            default_level: level,
+            kill_switch: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    /// Returns the configured default autonomy level string.
+    #[getter]
+    pub fn autonomy_level(&self) -> &'static str {
+        self.default_level.as_str()
+    }
+
+    /// Returns `True` when the global Fleet KillSwitch is tripped.
+    #[getter]
+    pub fn kill_switch_tripped(&self) -> bool {
+        self.kill_switch.load(Ordering::SeqCst)
+    }
+
+    /// Trips the global Fleet KillSwitch fail-closed, halting running & queued jobs.
+    pub fn fleet_trip_kill_switch(&self) {
+        self.kill_switch.store(true, Ordering::SeqCst);
+    }
+
+    /// Clears the global Fleet KillSwitch after operator verification.
+    pub fn fleet_reset_kill_switch(&self) {
+        self.kill_switch.store(false, Ordering::SeqCst);
+    }
+
+    /// Enqueues a new repository job into the durable fleet queue.
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (
+        job_id,
+        repo_root,
+        objective,
+        test_command,
+        engine = "multi_role",
+        priority = "normal",
+        max_turns = 8,
+        sandbox_mode = "auto",
+        max_tokens = None,
+        max_cost_micros = None,
+        autonomy_level = None,
+        max_retries = 1
+    ))]
+    pub fn fleet_enqueue(
+        &self,
+        py: Python<'_>,
+        job_id: String,
+        repo_root: PathBuf,
+        objective: String,
+        test_command: Vec<String>,
+        engine: &str,
+        priority: &str,
+        max_turns: usize,
+        sandbox_mode: &str,
+        max_tokens: Option<u64>,
+        max_cost_micros: Option<u64>,
+        autonomy_level: Option<&str>,
+        max_retries: u32,
+    ) -> PyResult<Py<PyAny>> {
+        let engine = FleetJobEngine::parse(engine).map_err(PythonBindingError::from)?;
+        let priority = FleetJobPriority::parse(priority).map_err(PythonBindingError::from)?;
+        let level = match autonomy_level {
+            Some(raw) => parse_autonomy_level(raw).map_err(PythonBindingError::from)?,
+            None => self.default_level,
+        };
+        let spec = FleetJobSpec {
+            job_id,
+            repo_root,
+            objective,
+            test_command,
+            engine,
+            autonomy_level: level,
+            priority,
+            max_turns,
+            max_tokens,
+            max_cost_micros,
+            sandbox_mode: sandbox_mode.to_string(),
+            max_retries,
+        };
+        let store = Arc::clone(&self.store);
+        let record = py.detach(move || store.enqueue(spec).map_err(PythonBindingError::from))?;
+        let val = serde_json::to_value(&record)?;
+        json_value_to_py(py, &val)
+    }
+
+    /// Lists all persisted fleet jobs ordered by priority and creation time.
+    pub fn fleet_list(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let store = Arc::clone(&self.store);
+        let items = py.detach(move || store.list());
+        let val = serde_json::to_value(&items)?;
+        json_value_to_py(py, &val)
+    }
+
+    /// Fetches a single fleet job record by `job_id`, or `None` if absent.
+    pub fn fleet_get(&self, py: Python<'_>, job_id: String) -> PyResult<Option<Py<PyAny>>> {
+        let store = Arc::clone(&self.store);
+        let item = py.detach(move || store.get(&job_id));
+        match item {
+            Some(rec) => {
+                let val = serde_json::to_value(&rec)?;
+                Ok(Some(json_value_to_py(py, &val)?))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Returns aggregate fleet queue status counts.
+    pub fn fleet_summary(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let store = Arc::clone(&self.store);
+        let summary = py.detach(move || store.summary());
+        let val = serde_json::to_value(&summary)?;
+        json_value_to_py(py, &val)
+    }
+
+    /// Cancels a non-terminal fleet job fail-closed.
+    #[pyo3(signature = (job_id, reason = "canceled by operator"))]
+    pub fn fleet_cancel(
+        &self,
+        py: Python<'_>,
+        job_id: String,
+        reason: &str,
+    ) -> PyResult<Py<PyAny>> {
+        let store = Arc::clone(&self.store);
+        let reason_owned = reason.to_string();
+        let rec = py.detach(move || {
+            store
+                .cancel(&job_id, &reason_owned)
+                .map_err(PythonBindingError::from)
+        })?;
+        let val = serde_json::to_value(&rec)?;
+        json_value_to_py(py, &val)
+    }
+
+    /// Recovers any crash-interrupted `Running` jobs back into `Queued` (or `Failed` past retries).
+    pub fn fleet_recover(&self, py: Python<'_>) -> PyResult<usize> {
+        let store = Arc::clone(&self.store);
+        py.detach(move || {
+            store
+                .recover_interrupted_jobs()
+                .map_err(PythonBindingError::from)
+        })
+    }
+
+    /// Drains pending fleet jobs concurrently using a Python executor callback.
+    ///
+    /// `executor_callback(job_dict)` must return a `dict` with keys:
+    /// `succeeded` (`bool`), optional `tokens_used` (`int`), `cost_micros` (`int`),
+    /// `audit_chain_hash` (`str | None`), `summary` (`str`), `error` (`str | None`).
+    #[pyo3(signature = (
+        executor_callback,
+        max_concurrency = 2,
+        max_fleet_tokens = None,
+        max_fleet_cost_micros = None
+    ))]
+    pub fn fleet_run_batch_callback(
+        &self,
+        py: Python<'_>,
+        executor_callback: Py<PyAny>,
+        max_concurrency: usize,
+        max_fleet_tokens: Option<u64>,
+        max_fleet_cost_micros: Option<u64>,
+    ) -> PyResult<Py<PyAny>> {
+        let store = Arc::clone(&self.store);
+        let kill_switch = Arc::clone(&self.kill_switch);
+        let cb = Arc::new(executor_callback);
+        let executor: FleetJobExecutor = Arc::new(move |job, _hooks| {
+            let job_val = serde_json::to_value(job)
+                .map_err(|e| OmegaError::Config(format!("serialize fleet job: {e}")))?;
+            Python::attach(|py| {
+                let py_job = json_value_to_py(py, &job_val).map_err(|e| {
+                    OmegaError::Config(format!("convert fleet job to Python dict: {e}"))
+                })?;
+                let res = cb.call1(py, (py_job,)).map_err(|e| {
+                    OmegaError::ExecutionBlocked(format!("Python fleet executor failed: {e}"))
+                })?;
+                let dict = res.bind(py).cast::<PyDict>().map_err(|_| {
+                    OmegaError::Config("Python fleet executor must return a dict".into())
+                })?;
+                let succeeded: bool = dict
+                    .get_item("succeeded")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.extract().ok())
+                    .unwrap_or(false);
+                let tokens_used: u64 = dict
+                    .get_item("tokens_used")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.extract().ok())
+                    .unwrap_or(0);
+                let cost_micros: u64 = dict
+                    .get_item("cost_micros")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.extract().ok())
+                    .unwrap_or(0);
+                let audit_chain_hash: Option<String> = dict
+                    .get_item("audit_chain_hash")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.extract().ok());
+                let summary: String = dict
+                    .get_item("summary")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.extract().ok())
+                    .unwrap_or_else(|| "completed".into());
+                let error: Option<String> = dict
+                    .get_item("error")
+                    .ok()
+                    .flatten()
+                    .and_then(|v| v.extract().ok());
+                Ok(FleetExecutionOutput {
+                    succeeded,
+                    tokens_used,
+                    cost_micros,
+                    audit_chain_hash,
+                    summary,
+                    error,
+                })
+            })
+        });
+        let report = py.detach(move || {
+            let sched = FleetScheduler::new(
+                store,
+                FleetSchedulerConfig {
+                    max_concurrency,
+                    max_fleet_tokens,
+                    max_fleet_cost_micros,
+                    llm: None,
+                },
+            )
+            .with_kill_switch(kill_switch);
+            sched
+                .run_pending_batch(Some(executor))
+                .map_err(PythonBindingError::from)
+        })?;
+        let val: Value = serde_json::to_value(&report)?;
+        json_value_to_py(py, &val)
+    }
+}

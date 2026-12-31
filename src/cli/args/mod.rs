@@ -2,7 +2,7 @@ mod agent;
 mod mcp;
 mod runtime;
 
-pub(crate) use agent::{AgentAction, FixRepoArgs};
+pub(crate) use agent::{AgentAction, FixRepoArgs, FleetSubAction};
 pub(crate) use mcp::{McpAuditArgs, McpPolicyAction, McpProxyArgs, McpServeArgs, McpViewArgs};
 pub(crate) use runtime::{ApprovalsAction, RuntimeAction, SandboxAction};
 

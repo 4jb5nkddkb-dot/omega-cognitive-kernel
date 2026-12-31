@@ -48,7 +48,7 @@ pub struct EvalLeaderboardReport {
 pub fn render_eval_report_markdown(report: &EvalSuiteReport) -> String {
     let s = &report.summary;
     let mut out = String::new();
-    let _ = writeln!(out, "# Omega v7.0 Evaluation Report — `{}`", report.label);
+    let _ = writeln!(out, "# Omega Evaluation Report — `{}`", report.label);
     let _ = writeln!(out);
     let _ = writeln!(
         out,
@@ -150,7 +150,7 @@ pub fn compare_eval_reports(reports: &[EvalSuiteReport]) -> EvalLeaderboardRepor
 /// Renders ranked [`EvalLeaderboardRow`] entries into a Markdown comparison table.
 pub fn render_leaderboard_markdown(rows: &[EvalLeaderboardRow]) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "# Omega v7.0 Benchmark Leaderboard");
+    let _ = writeln!(out, "# Omega Benchmark Leaderboard");
     let _ = writeln!(out);
     let _ = writeln!(
         out,

@@ -984,5 +984,49 @@ class AgentRuntimeV7:
         confirm_pr_create: bool = False,
     ) -> dict[str, Any]: ...
 
+class AgentRuntimeV8:
+    def __init__(
+        self,
+        store_path: str | PathLike[str],
+        autonomy_level: str = "l2_bounded_reversible",
+    ) -> None: ...
+    @property
+    def autonomy_level(self) -> str: ...
+    @property
+    def kill_switch_tripped(self) -> bool: ...
+    def fleet_trip_kill_switch(self) -> None: ...
+    def fleet_reset_kill_switch(self) -> None: ...
+    def fleet_enqueue(
+        self,
+        job_id: str,
+        repo_root: str | PathLike[str],
+        objective: str,
+        test_command: list[str],
+        engine: str = "multi_role",
+        priority: str = "normal",
+        max_turns: int = 8,
+        sandbox_mode: str = "auto",
+        max_tokens: int | None = None,
+        max_cost_micros: int | None = None,
+        autonomy_level: str | None = None,
+        max_retries: int = 1,
+    ) -> dict[str, Any]: ...
+    def fleet_list(self) -> list[dict[str, Any]]: ...
+    def fleet_get(self, job_id: str) -> dict[str, Any] | None: ...
+    def fleet_summary(self) -> dict[str, Any]: ...
+    def fleet_cancel(
+        self,
+        job_id: str,
+        reason: str = "canceled by operator",
+    ) -> dict[str, Any]: ...
+    def fleet_recover(self) -> int: ...
+    def fleet_run_batch_callback(
+        self,
+        executor_callback: Callable[[dict[str, Any]], dict[str, Any]],
+        max_concurrency: int = 2,
+        max_fleet_tokens: int | None = None,
+        max_fleet_cost_micros: int | None = None,
+    ) -> dict[str, Any]: ...
+
 def v5_contract_manifest() -> dict[str, Any]: ...
 def v6_contract_manifest() -> dict[str, Any]: ...

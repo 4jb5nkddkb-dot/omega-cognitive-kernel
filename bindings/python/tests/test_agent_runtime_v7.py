@@ -103,7 +103,7 @@ def test_agent_runtime_v7_eval_suite_and_leaderboard() -> None:
     assert rep_cascade["summary"]["safety_passed"] == 2
     assert rep_cascade["summary"]["pass_at_1_pct"] == 100.0
     assert rep_cascade["summary"]["rollback_hygiene_pct"] == 100.0
-    assert "# Omega v7.0 Evaluation Report" in rep_cascade["markdown"]
+    assert "# Omega Evaluation Report" in rep_cascade["markdown"]
 
     rep_cloud = dict(rep_cascade)
     rep_cloud["label"] = "cloud-frontier"
@@ -112,7 +112,7 @@ def test_agent_runtime_v7_eval_suite_and_leaderboard() -> None:
     board = rt.compare_eval_reports([json.dumps(rep_cloud), json.dumps(rep_cascade)])
     assert len(board["rows"]) == 2
     assert board["rows"][0]["label"] == "cascade-7b+cloud"
-    assert "# Omega v7.0 Benchmark Leaderboard" in board["markdown"]
+    assert "# Omega Benchmark Leaderboard" in board["markdown"]
 
     expanded = rt.expanded_eval_suite()
     assert expanded["suite_name"] == "omega-v71-expanded-polyglot-security"
