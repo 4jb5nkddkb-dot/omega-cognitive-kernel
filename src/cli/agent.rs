@@ -425,12 +425,8 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
         AgentAction::Eval(args) => {
-            let suite = match args.suite {
-                Some(ref p) => {
-                    omega_agent::EvalSuiteSpec::load_from(p).map_err(|e| anyhow::anyhow!("{e}"))?
-                }
-                None => omega_agent::builtin_eval_suite(),
-            };
+            let suite = omega_agent::resolve_eval_suite(args.suite.as_deref())
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
             let engine = omega_agent::EvalEngineMode::parse(&args.engine)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             let sandbox_mode =

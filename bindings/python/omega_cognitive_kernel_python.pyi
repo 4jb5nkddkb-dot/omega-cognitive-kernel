@@ -892,5 +892,94 @@ class AgentRuntimeV6:
         confirmed: bool = False,
     ) -> dict[str, Any]: ...
 
+class AgentRuntimeV7:
+    def __init__(self, autonomy_level: str = "l2_bounded_reversible") -> None: ...
+    @property
+    def autonomy_level(self) -> str: ...
+    def inspect_repo_ecosystem(
+        self,
+        repo_root: str | PathLike[str],
+        query: str | None = None,
+    ) -> dict[str, Any]: ...
+    def run_react_fix_callback(
+        self,
+        repo_root: str | PathLike[str],
+        objective: str,
+        test_command: list[str],
+        planner_callback: Callable[[str, str, str], str],
+        fast_callback: Callable[[str, str, str], str] | None = None,
+        max_turns: int = 8,
+        max_writes: int = 8,
+        create_branch: str | None = None,
+        commit_message: str | None = None,
+        cascade_escalate_after_failures: int = 2,
+    ) -> dict[str, Any]: ...
+    def run_react_fix_http(
+        self,
+        repo_root: str | PathLike[str],
+        objective: str,
+        test_command: list[str],
+        llm_provider: str = "auto",
+        llm_base_url: str | None = None,
+        llm_model: str | None = None,
+        llm_api_key_env: str | None = None,
+        fast_llm_provider: str = "auto",
+        fast_llm_base_url: str | None = None,
+        fast_llm_model: str | None = None,
+        fast_llm_api_key_env: str | None = None,
+        max_turns: int = 8,
+        max_writes: int = 8,
+        sandbox_mode: str = "host",
+        allow_insecure_http: bool = False,
+    ) -> dict[str, Any]: ...
+    def builtin_eval_suite(self) -> dict[str, Any]: ...
+    def expanded_eval_suite(self) -> dict[str, Any]: ...
+    def run_eval_suite(
+        self,
+        suite_json: str | None = None,
+        suite_preset: str | None = None,
+        label: str = "python-eval",
+        engine: str = "react",
+        offline_reference: bool = True,
+        llm_provider: str = "auto",
+        llm_base_url: str | None = None,
+        llm_model: str | None = None,
+        llm_api_key_env: str | None = None,
+        fast_llm_provider: str = "auto",
+        fast_llm_base_url: str | None = None,
+        fast_llm_model: str | None = None,
+        fast_llm_api_key_env: str | None = None,
+        sandbox_mode: str = "host",
+        allow_insecure_http: bool = False,
+    ) -> dict[str, Any]: ...
+    def compare_eval_reports(self, reports_json: list[str]) -> dict[str, Any]: ...
+    def export_agent_card(
+        self,
+        service_url: str = "http://127.0.0.1:8787",
+        repo_root: str | PathLike[str] | None = None,
+        name: str | None = None,
+        allow_insecure_http: bool = False,
+    ) -> dict[str, Any]: ...
+    def run_multi_role_fix_callback(
+        self,
+        repo_root: str | PathLike[str],
+        objective: str,
+        test_command: list[str],
+        coder_callback: Callable[[str, str, str], str],
+        auditor_callback: Callable[[str, str, str], str] | None = None,
+        max_turns: int = 8,
+        max_writes: int = 8,
+        forbid_unsafe_rust: bool = True,
+    ) -> dict[str, Any]: ...
+    def run_ci_autofix_callback(
+        self,
+        repo_root: str | PathLike[str],
+        event_json: str,
+        coder_callback: Callable[[str, str, str], str],
+        auditor_callback: Callable[[str, str, str], str] | None = None,
+        require_hard_sandbox: bool = False,
+        confirm_pr_create: bool = False,
+    ) -> dict[str, Any]: ...
+
 def v5_contract_manifest() -> dict[str, Any]: ...
 def v6_contract_manifest() -> dict[str, Any]: ...

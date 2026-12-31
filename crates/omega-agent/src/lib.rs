@@ -93,11 +93,11 @@ pub use collab::{
     GuidanceMessage,
 };
 pub use eval::{
-    builtin_eval_suite, compare_eval_reports, load_eval_report_file, render_eval_report_markdown,
-    render_leaderboard_markdown, run_eval_suite, run_eval_suite_with_hooks, EvalEngineMode,
-    EvalLeaderboardReport, EvalLeaderboardRow, EvalRunOptions, EvalSuiteReport, EvalSuiteSpec,
-    EvalSuiteSummary, EvalTaskCategory, EvalTaskResult, EvalTaskSpec, MAX_EVAL_FILE_BYTES,
-    MAX_EVAL_SUITE_BYTES, MAX_EVAL_TASKS,
+    builtin_eval_suite, compare_eval_reports, expanded_eval_suite, load_eval_report_file,
+    render_eval_report_markdown, render_leaderboard_markdown, resolve_eval_suite, run_eval_suite,
+    run_eval_suite_with_hooks, EvalEngineMode, EvalLeaderboardReport, EvalLeaderboardRow,
+    EvalRunOptions, EvalSuiteReport, EvalSuiteSpec, EvalSuiteSummary, EvalTaskCategory,
+    EvalTaskResult, EvalTaskSpec, MAX_EVAL_FILE_BYTES, MAX_EVAL_SUITE_BYTES, MAX_EVAL_TASKS,
 };
 pub use executor::{
     encode_json_intent, NodeActionHandler, NodeExecutionResult, PlanExecutionTraceEntry,

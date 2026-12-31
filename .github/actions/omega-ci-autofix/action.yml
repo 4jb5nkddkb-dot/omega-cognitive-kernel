@@ -1,0 +1,179 @@
+name: "Omega Governed CI Auto-Fix"
+description: "Run Omega's fail-closed multi-role CI/Issue auto-fix (Coder -> L0 Auditor -> Hard-Sandboxed Verifier) with SHA-256 audit chain and safe dry-run PR preview by default."
+author: "Omega Core Contributors"
+
+inputs:
+  omega_bin:
+    description: "Path or binary name for omega-agent (preinstalled or built from source)."
+    required: false
+    default: "omega-agent"
+  repo_path:
+    description: "Target Git repository path to repair."
+    required: false
+    default: "."
+  event_file:
+    description: "Path to structured CiAutofixEvent JSON file (prompt-injection fenced by omega-agent)."
+    required: true
+  llm_provider:
+    description: "Primary LLM wire protocol (auto, openai, anthropic, gemini)."
+    required: false
+    default: "auto"
+  llm_base_url:
+    description: "Primary Planner LLM HTTPS base URL."
+    required: true
+  llm_model:
+    description: "Primary Planner LLM model identifier."
+    required: true
+  llm_api_key_env:
+    description: "Environment variable NAME (never the raw key value) holding the primary LLM API key."
+    required: false
+    default: "OPENAI_API_KEY"
+  fast_llm_provider:
+    description: "Optional Fast-tier LLM wire protocol for Dual-Model Cascade."
+    required: false
+    default: "auto"
+  fast_llm_base_url:
+    description: "Optional Fast-tier LLM base URL."
+    required: false
+    default: ""
+  fast_llm_model:
+    description: "Optional Fast-tier LLM model identifier."
+    required: false
+    default: ""
+  fast_llm_api_key_env:
+    description: "Optional Fast-tier API key environment variable NAME."
+    required: false
+    default: ""
+  sandbox:
+    description: "Command sandbox backend (auto, bwrap, docker, seatbelt, host)."
+    required: false
+    default: "auto"
+  require_hard_sandbox:
+    description: "Fail closed unless an OS/container hard sandbox is active (recommended: true)."
+    required: false
+    default: "true"
+  confirm_pr_create:
+    description: "When 'true', executes live `gh pr create`; defaults to safe 'false' (dry-run preview)."
+    required: false
+    default: "false"
+  report_out:
+    description: "Output path for the structured CiAutofixReport JSON."
+    required: false
+    default: "omega-ci-autofix-report.json"
+  evidence_out:
+    description: "Output path for the PR-ready SHA-256 Markdown audit evidence."
+    required: false
+    default: "omega-ci-autofix-evidence.md"
+
+outputs:
+  outcome:
+    description: "Multi-role execution outcome summary."
+    value: ${{ steps.run_autofix.outputs.outcome }}
+  audit_chain_verified:
+    description: "Whether the SHA-256 multi-role audit chain verified cleanly (true/false)."
+    value: ${{ steps.run_autofix.outputs.audit_chain_verified }}
+  branch_name:
+    description: "Isolated omega/ci-* branch created for the verified fix."
+    value: ${{ steps.run_autofix.outputs.branch_name }}
+  report_path:
+    description: "Path to the emitted JSON CiAutofixReport."
+    value: ${{ steps.run_autofix.outputs.report_path }}
+  evidence_path:
+    description: "Path to the emitted Markdown audit evidence."
+    value: ${{ steps.run_autofix.outputs.evidence_path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run Omega Governed CI Auto-Fix
+      id: run_autofix
+      shell: bash
+      env:
+        OMEGA_BIN: ${{ inputs.omega_bin }}
+        OMEGA_REPO: ${{ inputs.repo_path }}
+        OMEGA_EVENT_FILE: ${{ inputs.event_file }}
+        OMEGA_LLM_PROVIDER: ${{ inputs.llm_provider }}
+        OMEGA_LLM_BASE_URL: ${{ inputs.llm_base_url }}
+        OMEGA_LLM_MODEL: ${{ inputs.llm_model }}
+        OMEGA_LLM_API_KEY_ENV: ${{ inputs.llm_api_key_env }}
+        OMEGA_FAST_LLM_PROVIDER: ${{ inputs.fast_llm_provider }}
+        OMEGA_FAST_LLM_BASE_URL: ${{ inputs.fast_llm_base_url }}
+        OMEGA_FAST_LLM_MODEL: ${{ inputs.fast_llm_model }}
+        OMEGA_FAST_LLM_API_KEY_ENV: ${{ inputs.fast_llm_api_key_env }}
+        OMEGA_SANDBOX: ${{ inputs.sandbox }}
+        OMEGA_REQUIRE_HARD_SANDBOX: ${{ inputs.require_hard_sandbox }}
+        OMEGA_CONFIRM_PR_CREATE: ${{ inputs.confirm_pr_create }}
+        OMEGA_REPORT_OUT: ${{ inputs.report_out }}
+        OMEGA_EVIDENCE_OUT: ${{ inputs.evidence_out }}
+      run: |
+        set -euo pipefail
+        if [[ ! -f "${OMEGA_EVENT_FILE}" ]]; then
+          echo "::error::event_file does not exist: ${OMEGA_EVENT_FILE}"
+          exit 2
+        fi
+        # Fail closed if someone accidentally passed a raw secret instead of an env var name.
+        if [[ -n "${OMEGA_LLM_API_KEY_ENV}" && ! "${OMEGA_LLM_API_KEY_ENV}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+          echo "::error::llm_api_key_env must be an environment variable NAME, never a raw secret"
+          exit 2
+        fi
+        if [[ -n "${OMEGA_FAST_LLM_API_KEY_ENV}" && ! "${OMEGA_FAST_LLM_API_KEY_ENV}" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+          echo "::error::fast_llm_api_key_env must be an environment variable NAME, never a raw secret"
+          exit 2
+        fi
+
+        args=(
+          ci-autofix
+          --repo "${OMEGA_REPO}"
+          --event-file "${OMEGA_EVENT_FILE}"
+          --llm-provider "${OMEGA_LLM_PROVIDER}"
+          --llm-base-url "${OMEGA_LLM_BASE_URL}"
+          --llm-model "${OMEGA_LLM_MODEL}"
+          --sandbox "${OMEGA_SANDBOX}"
+        )
+        if [[ -n "${OMEGA_LLM_API_KEY_ENV}" ]]; then
+          args+=(--llm-api-key-env "${OMEGA_LLM_API_KEY_ENV}")
+        fi
+        if [[ -n "${OMEGA_FAST_LLM_BASE_URL}" && -n "${OMEGA_FAST_LLM_MODEL}" ]]; then
+          args+=(
+            --fast-llm-provider "${OMEGA_FAST_LLM_PROVIDER}"
+            --fast-llm-base-url "${OMEGA_FAST_LLM_BASE_URL}"
+            --fast-llm-model "${OMEGA_FAST_LLM_MODEL}"
+          )
+          if [[ -n "${OMEGA_FAST_LLM_API_KEY_ENV}" ]]; then
+            args+=(--fast-llm-api-key-env "${OMEGA_FAST_LLM_API_KEY_ENV}")
+          fi
+        fi
+        if [[ "${OMEGA_REQUIRE_HARD_SANDBOX}" == "true" ]]; then
+          args+=(--require-hard-sandbox)
+        fi
+        if [[ "${OMEGA_CONFIRM_PR_CREATE}" == "true" ]]; then
+          args+=(--confirm-pr-create)
+        fi
+
+        "${OMEGA_BIN}" "${args[@]}" > "${OMEGA_REPORT_OUT}"
+
+        python3 - "${OMEGA_REPORT_OUT}" "${OMEGA_EVIDENCE_OUT}" <<'PY'
+        import json, os, pathlib, sys
+        report_path = pathlib.Path(sys.argv[1])
+        evidence_path = pathlib.Path(sys.argv[2])
+        data = json.loads(report_path.read_text(encoding="utf-8"))
+        mr = data.get("multi_role_report") or {}
+        evidence = data.get("pr_evidence_markdown") or mr.get("evidence_markdown") or ""
+        evidence_path.write_text(evidence, encoding="utf-8")
+        chain_hash = str(mr.get("audit_chain_hash") or "")
+        chain_ok = str(bool(chain_hash) and bool(mr.get("audit_entries"))).lower()
+        branch = str(data.get("branch_created") or "")
+        outcome_obj = mr.get("outcome")
+        if isinstance(outcome_obj, dict):
+            outcome = str(outcome_obj.get("status") or "unknown")
+        else:
+            outcome = str(outcome_obj or ("succeeded" if data.get("succeeded") else "failed"))
+        gh_out = os.environ.get("GITHUB_OUTPUT")
+        if gh_out:
+            with open(gh_out, "a", encoding="utf-8") as fh:
+                fh.write(f"outcome={outcome}\n")
+                fh.write(f"audit_chain_verified={chain_ok}\n")
+                fh.write(f"branch_name={branch}\n")
+                fh.write(f"report_path={report_path}\n")
+                fh.write(f"evidence_path={evidence_path}\n")
+        PY

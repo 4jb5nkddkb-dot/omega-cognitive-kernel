@@ -320,13 +320,13 @@ pub(crate) struct ResumeArgs {
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct EvalArgs {
-    /// Optional path to a custom JSON evaluation suite (uses built-in 6-task suite when omitted).
+    /// Suite preset (`builtin` 6-task, `expanded` 20-task polyglot+security) or path to custom JSON suite.
     #[arg(long)]
-    pub(crate) suite: Option<PathBuf>,
+    pub(crate) suite: Option<String>,
     /// Label for this benchmark configuration.
     #[arg(long, default_value = "omega-v7-eval")]
     pub(crate) label: String,
-    /// Execution engine to benchmark (`react` or `plan_graph`).
+    /// Execution engine to benchmark (`react`, `plan_graph`, or `multi_role`).
     #[arg(long, default_value = "react")]
     pub(crate) engine: String,
     /// Run offline using deterministic reference turns (zero API keys).

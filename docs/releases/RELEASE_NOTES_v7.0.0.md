@@ -49,7 +49,7 @@
 omega-agent eval --offline-reference
 
 # 2. Export A2A v0.2.5 Agent Card for your repo
-omega-agent agent-card --repo . --endpoint https://agent.example.com
+omega-agent agent-card --repo . --url https://agent.example.com
 
 # 3. Inspect auto-discovered AGENTS.md / SKILL.md / .mcp.json context
 omega-agent repo-config --repo .

@@ -253,14 +253,23 @@ impl AgentRuntimeV7 {
         json_value_to_py(py, &value)
     }
 
+    /// Returns the expanded 20-task `v7.1` polyglot (Python/Rust/JS) & adversarial safety
+    /// benchmark suite as a dictionary.
+    pub fn expanded_eval_suite(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let suite = omega_cognitive_kernel::agent::expanded_eval_suite();
+        let value = serde_json::to_value(&suite)?;
+        json_value_to_py(py, &value)
+    }
+
     /// Runs a verifiable coding & safety benchmark suite (`offline_reference=True` for zero-key
-    /// self-check, or against live HTTP / Dual-Model Cascade endpoints).
-    #[pyo3(signature = (suite_json = None, label = "python-eval".to_string(), engine = "react".to_string(), offline_reference = true, llm_provider = "auto".to_string(), llm_base_url = None, llm_model = None, llm_api_key_env = None, fast_llm_provider = "auto".to_string(), fast_llm_base_url = None, fast_llm_model = None, fast_llm_api_key_env = None, sandbox_mode = "host".to_string(), allow_insecure_http = false))]
+    /// self-check, `suite_preset="builtin"|"expanded"`, `engine="react"|"plan_graph"|"multi_role"`).
+    #[pyo3(signature = (suite_json = None, suite_preset = None, label = "python-eval".to_string(), engine = "react".to_string(), offline_reference = true, llm_provider = "auto".to_string(), llm_base_url = None, llm_model = None, llm_api_key_env = None, fast_llm_provider = "auto".to_string(), fast_llm_base_url = None, fast_llm_model = None, fast_llm_api_key_env = None, sandbox_mode = "host".to_string(), allow_insecure_http = false))]
     #[allow(clippy::too_many_arguments)]
     pub fn run_eval_suite(
         &self,
         py: Python<'_>,
         suite_json: Option<String>,
+        suite_preset: Option<String>,
         label: String,
         engine: String,
         offline_reference: bool,
@@ -282,7 +291,8 @@ impl AgentRuntimeV7 {
                 parsed.validate().map_err(PythonBindingError::from)?;
                 parsed
             }
-            None => omega_cognitive_kernel::agent::builtin_eval_suite(),
+            None => omega_cognitive_kernel::agent::resolve_eval_suite(suite_preset.as_deref())
+                .map_err(PythonBindingError::from)?,
         };
         let eng = omega_cognitive_kernel::agent::EvalEngineMode::parse(&engine)
             .map_err(PythonBindingError::from)?;

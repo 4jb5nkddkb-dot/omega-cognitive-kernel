@@ -2,8 +2,8 @@
 
 use anyhow::Result;
 use omega_agent::{
-    builtin_eval_suite, compare_eval_reports, load_eval_report_file, resolve_cli_fast_tier_options,
-    resolve_cli_llm_options, run_eval_suite, EvalEngineMode, EvalRunOptions, EvalSuiteSpec,
+    compare_eval_reports, load_eval_report_file, resolve_cli_fast_tier_options,
+    resolve_cli_llm_options, resolve_eval_suite, run_eval_suite, EvalEngineMode, EvalRunOptions,
     SandboxConfig, SandboxMode, DEFAULT_SANDBOX_DOCKER_IMAGE,
 };
 use std::path::PathBuf;
@@ -11,13 +11,13 @@ use std::path::PathBuf;
 /// CLI arguments for `omega-agent eval`.
 #[derive(Debug, clap::Args)]
 pub struct EvalCliArgs {
-    /// Optional path to a custom JSON evaluation suite (uses built-in 6-task suite when omitted).
+    /// Suite preset (`builtin` 6-task, `expanded` 20-task polyglot+security) or path to custom JSON suite.
     #[arg(long)]
-    pub suite: Option<PathBuf>,
+    pub suite: Option<String>,
     /// Label for this benchmark configuration (shown in Markdown reports & leaderboards).
     #[arg(long, default_value = "omega-v7-eval")]
     pub label: String,
-    /// Execution engine to benchmark (`react` or `plan_graph`).
+    /// Execution engine to benchmark (`react`, `plan_graph`, or `multi_role`).
     #[arg(long, default_value = "react")]
     pub engine: String,
     /// Run built-in/custom tasks offline using deterministic reference turns (zero API keys).
@@ -81,10 +81,7 @@ pub struct EvalCliArgs {
 
 /// Executes `omega-agent eval` and writes optional JSON/Markdown output files.
 pub fn handle_eval_cli(args: EvalCliArgs) -> Result<()> {
-    let suite = match args.suite {
-        Some(ref path) => EvalSuiteSpec::load_from(path).map_err(|e| anyhow::anyhow!("{e}"))?,
-        None => builtin_eval_suite(),
-    };
+    let suite = resolve_eval_suite(args.suite.as_deref()).map_err(|e| anyhow::anyhow!("{e}"))?;
     let engine = EvalEngineMode::parse(&args.engine).map_err(|e| anyhow::anyhow!("{e}"))?;
     let sandbox_mode = SandboxMode::parse(&args.sandbox).map_err(|e| anyhow::anyhow!("{e}"))?;
     let sandbox = SandboxConfig {

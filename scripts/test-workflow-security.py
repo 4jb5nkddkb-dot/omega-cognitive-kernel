@@ -181,6 +181,21 @@ class WorkflowSecurityTests(unittest.TestCase):
                 )
                 self.assertNotRegex(line, r"(?i)^\s*set\s+-x\b")
 
+    def test_omega_ci_autofix_action_enforces_fail_closed_defaults(self) -> None:
+        action_path = ROOT / ".github/actions/omega-ci-autofix/action.yml"
+        self.assertTrue(action_path.is_file(), "reusable omega-ci-autofix action must exist")
+        text = action_path.read_text(encoding="utf-8")
+        self.assertIn('using: "composite"', text)
+        self.assertRegex(text, r"(?s)require_hard_sandbox:.*?default:\s*\"true\"")
+        self.assertRegex(text, r"(?s)confirm_pr_create:.*?default:\s*\"false\"")
+        self.assertIn("^[A-Za-z_][A-Za-z0-9_]*$", text)
+        self.assertNotRegex(text, r"(?i)^\s*set\s+-x\b")
+        # Composite action must not use unpinned external actions.
+        for line in text.splitlines():
+            match = re.match(r"\s*uses:\s*([^\s#]+)", line)
+            if match:
+                self.assertRegex(match.group(1), r"^[^@]+@[0-9a-f]{40}$")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
