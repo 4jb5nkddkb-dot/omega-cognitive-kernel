@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [8.1.0] - 2026-12-31
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v8.1.0.md).
+
+### Phase 1: Always-On 24/7 `TowerDaemon`, Live SSE Telemetry & Loopback Federation (`#606`)
+- **24/7 Control Tower Supervisor (`crates/omega-agent/src/tower_daemon.rs`):** Added `TowerDaemon`, `TowerDaemonConfig`, and `TowerDaemonHandle` running an integrated `CollabServer` + `ControlTowerState` alongside continuous background Fleet batch workers (with startup `recover_interrupted_jobs` & atomic KillSwitch enforcement) and periodic Federated A2A peer health discovery loops.
+- **Auto-Refreshing `/tower` Console & SSE Event Stream (`crates/omega-agent/src/control_tower.rs`, `collab/`):** Added `GET /tower?refresh=<5..300>` zero-JS meta refresh + Recent Control Tower Events table (preserving strict CSP & XSS escaping) and authenticated `GET /api/v8/tower/events?since=<id>` SSE streaming.
+- **Zero-Dependency Loopback Federation, Dual CLI & Python SDK (`crates/omega-agent/src/federation/loopback_http.rs`, `bindings/python/src/agent_v8.rs`):** Added `LoopbackFederatedTransport` so loopback A2A discovery & dispatch work even without the `http-llm` feature; added `tower-serve` to both `omega-agent` and `omega-kernel agent` CLIs, plus `AgentRuntimeV8.tower_summary()` and `tower_render_html(refresh_secs=None)` with PEP 561 `.pyi` stubs.
+
+### Phase 2: Hotspot Modularization Below 750 LOC & Deterministic E2E Suite (`#607`)
+- **Sub-750-LOC Refactor of 4 `v6–v8` Hotspots (Zero API Changes):** Split `collab.rs` (994) into `collab/{mod,http}.rs` (371 / 625), `repo_fix/mod.rs` (989) into `repo_fix/{mod,actions}.rs` (743 / 260), `studio/mod.rs` (985) into `studio/{mod,worker}.rs` (681 / 316), and `studio/ui.rs` (983) into `studio/{ui,ui_results}.rs` (633 / 350).
+- **Deterministic Daemon E2E Verification (`crates/omega-agent/tests/v81_tower_daemon_e2e.rs`):** End-to-end proof covering HTTP enqueue -> background fleet execution -> live loopback peer discovery -> `/tower?refresh=15` CSP/HTML -> `/api/v8/tower/events` SSE -> atomic KillSwitch halt, hardened for zero-flake synchronization.
+
 ## [8.0.0] - 2026-12-31
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v8.0.0.md).
