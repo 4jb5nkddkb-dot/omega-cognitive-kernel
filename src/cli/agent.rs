@@ -858,6 +858,72 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 }
             }
         }
+        AgentAction::TowerServe(args) => {
+            let token = std::env::var(&args.token_env).map_err(|_| {
+                anyhow::anyhow!("required bearer token env '{}' is not set", args.token_env)
+            })?;
+            let level = parse_autonomy_level(&args.level).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let llm = resolve_cli_llm_options(
+                &args.llm_provider,
+                args.llm_base_url.as_deref(),
+                args.llm_model.as_deref(),
+                None,
+                args.llm_api_key_env.as_deref(),
+                60,
+                0,
+                0,
+                args.allow_insecure_http,
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let mut cfg = omega_agent::TowerDaemonConfig::loopback(
+                args.bind.clone(),
+                token,
+                args.fleet_store.clone(),
+            );
+            cfg.autonomy_level = level;
+            cfg.peers_file = args.peers_file.clone();
+            cfg.max_concurrency = args.max_concurrency;
+            cfg.poll_interval_ms = args.poll_interval_ms;
+            cfg.discover_interval_secs = args.discover_interval_secs;
+            cfg.max_fleet_tokens = args.max_fleet_tokens;
+            cfg.max_fleet_cost_micros = args.max_fleet_cost_micros;
+            cfg.llm = llm;
+            let mut handle =
+                omega_agent::TowerDaemon::start(cfg).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let addr = handle.local_addr().to_string();
+            let banner = serde_json::json!({
+                "status": "listening",
+                "mode": "tower_daemon_v81",
+                "bind_addr": addr,
+                "tower_url": format!("http://{addr}/tower"),
+                "autonomy_level": level.as_str(),
+                "fleet_store": args.fleet_store,
+                "max_concurrency": args.max_concurrency,
+                "routes": [
+                    "GET /healthz",
+                    "GET /.well-known/agent.json",
+                    "GET /tower?refresh=<5..300>",
+                    "GET /api/v8/tower/summary",
+                    "GET /api/v8/tower/events?since=<seq>",
+                    "GET /api/v8/fleet/jobs",
+                    "POST /api/v8/fleet/enqueue",
+                    "POST /api/v8/fleet/cancel",
+                    "POST /api/v8/fleet/kill-switch",
+                    "GET /api/v8/federation/peers",
+                    "POST /api/v8/federation/peers",
+                    "POST /a2a"
+                ]
+            });
+            println!("{}", serde_json::to_string_pretty(&banner)?);
+            if let Some(secs) = args.max_uptime_secs {
+                std::thread::sleep(Duration::from_secs(secs));
+                handle.shutdown();
+            } else {
+                loop {
+                    std::thread::sleep(Duration::from_secs(3600));
+                }
+            }
+        }
     }
     Ok(())
 }

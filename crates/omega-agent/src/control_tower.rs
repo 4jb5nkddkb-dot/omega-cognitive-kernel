@@ -136,6 +136,15 @@ pub fn build_tower_summary_json(hub: &CollabHub) -> Value {
 
 /// Renders the dark-mode, zero-JS, CSP-hardened HTML Control Tower console.
 pub fn render_control_tower_html(hub: &CollabHub) -> String {
+    render_control_tower_html_with_refresh(hub, None)
+}
+
+/// Renders the dark-mode, zero-JS, CSP-hardened HTML Control Tower console with optional
+/// bounded `<meta http-equiv="refresh">` auto-refresh (`5..=300` seconds).
+pub fn render_control_tower_html_with_refresh(
+    hub: &CollabHub,
+    refresh_secs: Option<u64>,
+) -> String {
     let snap = hub.snapshot();
     let tower = hub.control_tower();
     let fleet_ks = tower
@@ -158,25 +167,32 @@ pub fn render_control_tower_html(hub: &CollabHub) -> String {
         .map(|f| f.list_peers())
         .unwrap_or_default();
     let tasks = hub.a2a_store().list_tasks();
+    let events = hub.events_since(0);
+
+    let refresh_meta = refresh_secs
+        .map(|s| s.clamp(5, 300))
+        .map(|s| format!("<meta http-equiv=\"refresh\" content=\"{s}\">"))
+        .unwrap_or_default();
 
     let mut html = String::with_capacity(4096);
-    html.push_str(
-        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">\
-         <title>Omega v8.0 Control Tower</title>\
+    html.push_str(&format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">{refresh_meta}\
+         <title>Omega Control Tower</title>\
          <style>\
-         body{margin:0;padding:24px;font-family:system-ui,-apple-system,sans-serif;background:#0b1020;color:#e5ecf6;}\
-         h1,h2{margin:0 0 12px 0;font-weight:600;}\
-         .badge{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;}\
-         .ok{background:#123c2a;color:#6ee7b7;} .warn{background:#451a03;color:#fcd34d;} .bad{background:#450a0a;color:#fca5a5;}\
-         .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:16px 0 24px 0;}\
-         .card{background:#131b31;border:1px solid #243052;border-radius:10px;padding:12px 14px;}\
-         .kpi{font-size:24px;font-weight:700;margin-top:4px;}\
-         table{width:100%;border-collapse:collapse;background:#131b31;border:1px solid #243052;border-radius:10px;overflow:hidden;margin-bottom:24px;}\
-         th,td{text-align:left;padding:9px 12px;border-bottom:1px solid #1e2947;font-size:13px;}\
-         th{background:#182341;color:#93c5fd;}\
-         code{background:#0f172a;padding:2px 5px;border-radius:4px;font-size:12px;}\
-         </style></head><body>",
-    );
+         body{{margin:0;padding:24px;font-family:system-ui,-apple-system,sans-serif;background:#0b1020;color:#e5ecf6;}}\
+         h1,h2{{margin:0 0 12px 0;font-weight:600;}}\
+         a{{color:#7dd3fc;text-decoration:none;margin-right:8px;}}\
+         .badge{{display:inline-block;padding:3px 10px;border-radius:999px;font-size:12px;font-weight:600;}}\
+         .ok{{background:#123c2a;color:#6ee7b7;}} .warn{{background:#451a03;color:#fcd34d;}} .bad{{background:#450a0a;color:#fca5a5;}}\
+         .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin:16px 0 24px 0;}}\
+         .card{{background:#131b31;border:1px solid #243052;border-radius:10px;padding:12px 14px;}}\
+         .kpi{{font-size:24px;font-weight:700;margin-top:4px;}}\
+         table{{width:100%;border-collapse:collapse;background:#131b31;border:1px solid #243052;border-radius:10px;overflow:hidden;margin-bottom:24px;}}\
+         th,td{{text-align:left;padding:9px 12px;border-bottom:1px solid #1e2947;font-size:13px;}}\
+         th{{background:#182341;color:#93c5fd;}}\
+         code{{background:#0f172a;padding:2px 5px;border-radius:4px;font-size:12px;}}\
+         </style></head><body>"
+    ));
 
     let ks_badge = if ks_active {
         "<span class=\"badge bad\">KILL SWITCH ACTIVE</span>"
@@ -184,8 +200,9 @@ pub fn render_control_tower_html(hub: &CollabHub) -> String {
         "<span class=\"badge ok\">GOVERNANCE ARMED</span>"
     };
     html.push_str(&format!(
-        "<h1>Omega v8.0 Control Tower {ks_badge}</h1>\
-         <p>Autonomy Posture: <code>{}</code> &middot; A2A Tasks: <code>{}</code></p>",
+        "<h1>Omega Control Tower {ks_badge}</h1>\
+         <p>Autonomy Posture: <code>{}</code> &middot; A2A Tasks: <code>{}</code> &middot; \
+         Auto-Refresh: <a href=\"/tower?refresh=5\">5s</a><a href=\"/tower?refresh=15\">15s</a><a href=\"/tower\">Off</a></p>",
         escape_html(snap.autonomy_level.as_str()),
         tasks.len()
     ));
@@ -259,8 +276,40 @@ pub fn render_control_tower_html(hub: &CollabHub) -> String {
             ));
         }
     }
+    html.push_str("</tbody></table>");
+
+    html.push_str(
+        "<h2>Recent Control Tower Events</h2><table><thead><tr>\
+         <th>Seq</th><th>Kind</th><th>Timestamp</th><th>Payload</th>\
+         </tr></thead><tbody>",
+    );
+    if events.is_empty() {
+        html.push_str("<tr><td colspan=\"4\">No events recorded yet.</td></tr>");
+    } else {
+        for ev in events.iter().rev().take(16) {
+            let detail = serde_json::to_string(&ev.payload).unwrap_or_default();
+            html.push_str(&format!(
+                "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td><code>{}</code></td></tr>",
+                ev.id,
+                escape_html(&ev.kind),
+                ev.timestamp_epoch_secs,
+                escape_html(&detail),
+            ));
+        }
+    }
     html.push_str("</tbody></table></body></html>");
     html
+}
+
+fn parse_query_u64(query: &str, key: &str) -> Option<u64> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return v.trim().parse::<u64>().ok();
+            }
+        }
+    }
+    None
 }
 
 /// Dispatches `GET /tower` and `/api/v8/*` routes inside [`crate::collab::CollabServer`].
@@ -270,17 +319,25 @@ pub(crate) fn handle_control_tower_route(
     hub: &CollabHub,
     method: &str,
     path: &str,
+    query: &str,
     body: &[u8],
 ) -> bool {
     match (method, path) {
         ("GET", "/tower") => {
-            let html = render_control_tower_html(hub);
+            let refresh = parse_query_u64(query, "refresh");
+            let html = render_control_tower_html_with_refresh(hub, refresh);
             let _ = write_html_response(stream, 200, "OK", &html);
             true
         }
         ("GET", "/api/v8/tower/summary") => {
             let val = build_tower_summary_json(hub);
             let _ = write_json_response(stream, 200, "OK", &val);
+            true
+        }
+        ("GET", "/api/v8/tower/events") => {
+            let since = parse_query_u64(query, "since").unwrap_or(0);
+            let events = hub.events_since(since);
+            let _ = write_sse_events(stream, &events);
             true
         }
         ("GET", "/api/v8/fleet/jobs") => {
@@ -522,6 +579,33 @@ fn write_html_response(
          Cache-Control: no-store\r\n\
          X-Content-Type-Options: nosniff\r\n\
          X-Frame-Options: DENY\r\n\
+         Connection: close\r\n\r\n",
+        bytes.len()
+    )?;
+    stream.write_all(bytes)?;
+    stream.flush()
+}
+
+fn write_sse_events(
+    stream: &mut TcpStream,
+    events: &[crate::collab::CollabEvent],
+) -> std::io::Result<()> {
+    let mut body = String::new();
+    for ev in events {
+        let data = serde_json::to_string(ev).unwrap_or_else(|_| "{}".to_string());
+        body.push_str(&format!(
+            "id: {}\nevent: {}\ndata: {}\n\n",
+            ev.id, ev.kind, data
+        ));
+    }
+    let bytes = body.as_bytes();
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: text/event-stream\r\n\
+         Content-Length: {}\r\n\
+         Cache-Control: no-store\r\n\
+         X-Content-Type-Options: nosniff\r\n\
          Connection: close\r\n\r\n",
         bytes.len()
     )?;
