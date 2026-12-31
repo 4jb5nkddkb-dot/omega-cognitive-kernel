@@ -338,6 +338,13 @@ impl StudioPanelState {
                     }
                     let running = self.is_running();
                     self.v7_cascade.render_ui(ui, running);
+                    self.v8_fleet.render_ui(
+                        ui,
+                        &self.repo_path,
+                        &self.objective,
+                        &self.test_cmd,
+                        self.autonomy_level,
+                    );
 
                     ui.separator();
                     ui.label(

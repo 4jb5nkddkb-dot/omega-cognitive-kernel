@@ -25,6 +25,7 @@ mod pr_modal;
 mod tests;
 mod ui;
 mod v7_cascade;
+mod v8_fleet;
 
 #[cfg(test)]
 pub(crate) use helpers::detect_default_test_command;
@@ -198,6 +199,7 @@ pub(crate) struct StudioPanelState {
     pub sandbox_image: String,
     pub mcp_panel: crate::mcp_panel::McpPanelState,
     pub v7_cascade: v7_cascade::V7CascadeState,
+    pub v8_fleet: v8_fleet::V8FleetPanelState,
     pub follow_up_input: String,
     pub pr_summary_markdown: Option<String>,
     pub pr_modal: pr_modal::PrCreateModalState,
@@ -261,6 +263,7 @@ impl Default for StudioPanelState {
             sandbox_image: DEFAULT_SANDBOX_DOCKER_IMAGE.to_string(),
             mcp_panel: crate::mcp_panel::McpPanelState::default(),
             v7_cascade: v7_cascade::V7CascadeState::default(),
+            v8_fleet: v8_fleet::V8FleetPanelState::default(),
             follow_up_input: String::new(),
             pr_summary_markdown: None,
             pr_modal: pr_modal::PrCreateModalState::default(),
