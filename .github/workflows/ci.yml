@@ -132,7 +132,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
       - name: Test SQLite feature and linked-library version guard
-        run: cargo test --locked --no-default-features --features sqlite --lib --test sqlite_state_store
+        run: cargo test --locked --no-default-features --features sqlite --lib --test sqlite_state_store --test v90_sqlite_fleet_audit
   sqlite-bundled:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'
@@ -150,7 +150,7 @@ jobs:
       - name: Run bundled SQLite tests
         run: |
           cargo clippy --locked --features sqlite-bundled --tests -- -D warnings
-          cargo test --locked --features sqlite-bundled --test sqlite_state_store --test cli_sqlite_store
+          cargo test --locked --features sqlite-bundled --test sqlite_state_store --test cli_sqlite_store --test v90_sqlite_fleet_audit
   async:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true'

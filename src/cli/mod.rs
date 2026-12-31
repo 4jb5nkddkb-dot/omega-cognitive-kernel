@@ -1,4 +1,5 @@
 pub(crate) mod agent;
+pub(crate) mod agent_v9;
 pub(crate) mod approvals;
 pub(crate) mod args;
 pub(crate) mod benchmark_commands;

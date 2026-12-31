@@ -123,7 +123,15 @@ fn fleet_scheduler_serializes_same_repo_and_parallelizes_distinct_repos() {
         let now_in = total_ref.fetch_add(1, Ordering::SeqCst) + 1;
         max_ref.fetch_max(now_in, Ordering::SeqCst);
 
-        std::thread::sleep(Duration::from_millis(60));
+        // Hold long enough to expose any same-repo serialization bug (30ms) and allow
+        // a second distinct-repo worker to overlap even under heavy CI CPU load (up to 800ms).
+        let started = std::time::Instant::now();
+        while started.elapsed() < Duration::from_millis(30)
+            || (max_ref.load(Ordering::SeqCst) < 2
+                && started.elapsed() < Duration::from_millis(800))
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
 
         total_ref.fetch_sub(1, Ordering::SeqCst);
         {

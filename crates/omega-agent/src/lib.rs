@@ -148,10 +148,12 @@ pub use federation::{
     MAX_FEDERATION_RESPONSE_BYTES, MAX_FEDERATION_STORE_BYTES,
 };
 pub use fleet::{
-    FleetBatchReport, FleetExecutionOutput, FleetJobEngine, FleetJobExecutor, FleetJobPriority,
-    FleetJobRecord, FleetJobSpec, FleetJobStatus, FleetJobStore, FleetQueueSummary, FleetScheduler,
-    FleetSchedulerConfig, MAX_FLEET_CONCURRENCY, MAX_FLEET_JOBS, MAX_FLEET_JOB_RETRIES,
-    MAX_FLEET_STORE_BYTES,
+    compute_fleet_audit_entry_hash, verify_fleet_audit_chain, FleetAuditEntry, FleetAuditEventKind,
+    FleetAuditLedger, FleetBatchReport, FleetExecutionOutput, FleetJobEngine, FleetJobExecutor,
+    FleetJobPriority, FleetJobRecord, FleetJobSpec, FleetJobStatus, FleetJobStore,
+    FleetQueueSummary, FleetScheduler, FleetSchedulerConfig, FLEET_AUDIT_GENESIS_HASH,
+    MAX_FLEET_AUDIT_BYTES, MAX_FLEET_AUDIT_ENTRIES, MAX_FLEET_CONCURRENCY, MAX_FLEET_JOBS,
+    MAX_FLEET_JOB_RETRIES, MAX_FLEET_STORE_BYTES,
 };
 #[cfg(feature = "http-llm")]
 pub use http_llm::{

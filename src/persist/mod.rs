@@ -712,11 +712,15 @@ impl AsyncStateStore for AsyncStateStoreAdapter {
 }
 
 #[cfg(feature = "sqlite")]
+mod fleet_sqlite;
+#[cfg(feature = "sqlite")]
 mod sqlite;
 mod stores;
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "sqlite")]
+pub use fleet_sqlite::SqliteFleetAuditStore;
 #[cfg(feature = "sqlite")]
 pub use sqlite::{SqliteStateStore, DEFAULT_SQLITE_BUSY_TIMEOUT};
 pub use stores::{FileStateStore, MemoryStateStore};
