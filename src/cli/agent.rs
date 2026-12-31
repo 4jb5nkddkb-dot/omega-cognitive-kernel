@@ -186,51 +186,34 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
             };
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
-        AgentAction::Resume {
-            repo,
-            state,
-            approve_node,
-            deny_node,
-            reason,
-            level,
-            memory,
-            llm_provider,
-            llm_base_url,
-            llm_model,
-            verifier_model,
-            llm_api_key_env,
-            llm_timeout_secs,
-            llm_input_cost_micros_per_1k,
-            llm_output_cost_micros_per_1k,
-            allow_insecure_http,
-            skip_verifier,
-        } => {
-            let report = match (approve_node, deny_node) {
+        AgentAction::Resume(args) => {
+            let report = match (&args.approve_node, &args.deny_node) {
                 (Some(node_id), None) => {
-                    let level = parse_autonomy_level(level).map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let level =
+                        parse_autonomy_level(&args.level).map_err(|e| anyhow::anyhow!("{e}"))?;
                     let llm = resolve_cli_llm_options(
-                        llm_provider,
-                        llm_base_url.as_deref(),
-                        llm_model.as_deref(),
-                        verifier_model.as_deref(),
-                        llm_api_key_env.as_deref(),
-                        *llm_timeout_secs,
-                        *llm_input_cost_micros_per_1k,
-                        *llm_output_cost_micros_per_1k,
-                        *allow_insecure_http,
+                        &args.llm_provider,
+                        args.llm_base_url.as_deref(),
+                        args.llm_model.as_deref(),
+                        args.verifier_model.as_deref(),
+                        args.llm_api_key_env.as_deref(),
+                        args.llm_timeout_secs,
+                        args.llm_input_cost_micros_per_1k,
+                        args.llm_output_cost_micros_per_1k,
+                        args.allow_insecure_http,
                     )
                     .map_err(|e| anyhow::anyhow!("{e}"))?;
                     let options = RepoFixOptions {
                         level,
-                        memory_path: memory.clone(),
+                        memory_path: args.memory.clone(),
                         llm,
-                        skip_verifier: *skip_verifier,
+                        skip_verifier: args.skip_verifier,
                         sandbox: SandboxConfig::host(),
                     };
-                    resume_repo_fix_hitl(repo, state, node_id, &options)
+                    resume_repo_fix_hitl(&args.repo, &args.state, node_id, &options)
                         .map_err(|e| anyhow::anyhow!("{e}"))?
                 }
-                (None, Some(node_id)) => deny_repo_fix_hitl(state, node_id, reason)
+                (None, Some(node_id)) => deny_repo_fix_hitl(&args.state, node_id, &args.reason)
                     .map_err(|e| anyhow::anyhow!("{e}"))?,
                 (None, None) => bail!("either --approve-node <ID> or --deny-node <ID> is required"),
                 (Some(_), Some(_)) => {
@@ -292,32 +275,20 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 }
             }
         }
-        AgentAction::McpDiscover {
-            server,
-            stdio_cmd,
-            stdio_args,
-            http_url,
-            bearer_token_env,
-            allow_insecure_http,
-            timeout_secs,
-            allow_read_tools,
-            deny_tools,
-            trust_read_only_hint,
-            level,
-        } => {
-            let level = parse_autonomy_level(level).map_err(|e| anyhow::anyhow!("{e}"))?;
+        AgentAction::McpDiscover(args) => {
+            let level = parse_autonomy_level(&args.level).map_err(|e| anyhow::anyhow!("{e}"))?;
             let json_out = discover_mcp_tools_json(&McpDiscoverOptions {
-                server_name: server.clone(),
-                stdio_command: stdio_cmd.clone(),
-                stdio_args: stdio_args.clone(),
-                http_url: http_url.clone(),
+                server_name: args.server.clone(),
+                stdio_command: args.stdio_cmd.clone(),
+                stdio_args: args.stdio_args.clone(),
+                http_url: args.http_url.clone(),
                 bearer_token: None,
-                bearer_token_env: bearer_token_env.clone(),
-                allow_insecure_http: *allow_insecure_http,
-                timeout_secs: *timeout_secs,
-                allow_read_tools: allow_read_tools.clone(),
-                deny_tools: deny_tools.clone(),
-                trust_read_only_hint: *trust_read_only_hint,
+                bearer_token_env: args.bearer_token_env.clone(),
+                allow_insecure_http: args.allow_insecure_http,
+                timeout_secs: args.timeout_secs,
+                allow_read_tools: args.allow_read_tools.clone(),
+                deny_tools: args.deny_tools.clone(),
+                trust_read_only_hint: args.trust_read_only_hint,
                 level,
             })
             .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -356,30 +327,21 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 print!("{}", map.rendered);
             }
         }
-        AgentAction::PrCreate {
-            repo,
-            title,
-            body,
-            base,
-            head,
-            draft,
-            confirm,
-            json,
-        } => {
+        AgentAction::PrCreate(args) => {
             let report = omega_agent::create_github_pr(
-                repo,
+                &args.repo,
                 &omega_agent::GitHubPrCreateOptions {
-                    title: title.clone(),
-                    body: body.clone(),
-                    base: base.clone(),
-                    head: head.clone(),
-                    draft: *draft,
-                    dry_run: !*confirm,
-                    confirmed: *confirm,
+                    title: args.title.clone(),
+                    body: args.body.clone(),
+                    base: args.base.clone(),
+                    head: args.head.clone(),
+                    draft: args.draft,
+                    dry_run: !args.confirm,
+                    confirmed: args.confirm,
                 },
             )
             .map_err(|e| anyhow::anyhow!("{e}"))?;
-            if *json {
+            if args.json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else if report.dry_run {
                 println!(
@@ -559,25 +521,18 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&board)?);
             }
         }
-        AgentAction::AgentCard {
-            url,
-            name,
-            level,
-            repo,
-            allow_insecure_http,
-            out,
-        } => {
-            let level = parse_autonomy_level(level).map_err(|e| anyhow::anyhow!("{e}"))?;
+        AgentAction::AgentCard(args) => {
+            let level = parse_autonomy_level(&args.level).map_err(|e| anyhow::anyhow!("{e}"))?;
             let json_text =
                 omega_agent::render_omega_agent_card_json(&omega_agent::A2aCardOptions {
-                    service_url: url.clone(),
-                    name: name.clone(),
+                    service_url: args.url.clone(),
+                    name: args.name.clone(),
                     autonomy_level: level,
-                    allow_insecure_http: *allow_insecure_http,
-                    repo_root: repo.clone(),
+                    allow_insecure_http: args.allow_insecure_http,
+                    repo_root: args.repo.clone(),
                 })
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            if let Some(ref p) = out {
+            if let Some(ref p) = args.out {
                 std::fs::write(p, &json_text)?;
             }
             println!("{json_text}");
@@ -639,27 +594,17 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
             println!("{}", serde_json::to_string_pretty(&report)?);
         }
-        AgentAction::CiAutofix {
-            repo,
-            event_json,
-            llm_provider,
-            llm_base_url,
-            llm_model,
-            llm_api_key_env,
-            require_hard_sandbox,
-            confirm_pr,
-            sandbox,
-            sandbox_image,
-        } => {
-            let event = omega_agent::CiAutofixEvent::load_from(event_json)
+        AgentAction::CiAutofix(args) => {
+            let event = omega_agent::CiAutofixEvent::load_from(&args.event_json)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            let sandbox_mode = SandboxMode::parse(sandbox).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let sandbox_mode =
+                SandboxMode::parse(&args.sandbox).map_err(|e| anyhow::anyhow!("{e}"))?;
             let llm = resolve_cli_llm_options(
-                llm_provider,
-                llm_base_url.as_deref(),
-                llm_model.as_deref(),
+                &args.llm_provider,
+                args.llm_base_url.as_deref(),
+                args.llm_model.as_deref(),
                 None,
-                llm_api_key_env.as_deref(),
+                args.llm_api_key_env.as_deref(),
                 60,
                 0,
                 0,
@@ -667,11 +612,11 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
             )
             .map_err(|e| anyhow::anyhow!("{e}"))?;
             let report = omega_agent::run_ci_autofix(
-                repo,
+                &args.repo,
                 &event,
                 &omega_agent::CiAutofixOptions {
-                    require_hard_sandbox: *require_hard_sandbox,
-                    confirm_pr_create: *confirm_pr,
+                    require_hard_sandbox: args.require_hard_sandbox,
+                    confirm_pr_create: args.confirm_pr,
                     base: RepoFixOptions {
                         level: omega_core::AutonomyLevel::L2BoundedReversible,
                         memory_path: None,
@@ -679,7 +624,7 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                         skip_verifier: false,
                         sandbox: SandboxConfig {
                             mode: sandbox_mode,
-                            docker_image: sandbox_image.clone(),
+                            docker_image: args.sandbox_image.clone(),
                             ..SandboxConfig::default()
                         },
                     },

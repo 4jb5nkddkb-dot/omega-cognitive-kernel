@@ -36,59 +36,7 @@ pub(crate) enum AgentAction {
     /// against a real Git repository under AutonomyPolicy (default L2).
     FixRepo(Box<FixRepoArgs>),
     /// Approve or deny a paused `WaitingApproval` HITL node in a persisted PlanGraph state file.
-    Resume {
-        /// Path to the target Git repository root (required for --approve-node).
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        /// Durable plan state path created by `fix-repo`.
-        #[arg(long, default_value = ".omega-runtime/plan_state.json")]
-        state: PathBuf,
-        /// Approve this `WaitingApproval` node ID and resume execution.
-        #[arg(long, conflicts_with = "deny_node")]
-        approve_node: Option<String>,
-        /// Explicitly deny this `WaitingApproval` node ID without executing it.
-        #[arg(long, conflicts_with = "approve_node")]
-        deny_node: Option<String>,
-        /// Optional human rationale recorded when denying a node.
-        #[arg(long, default_value = "denied by operator")]
-        reason: String,
-        /// Autonomy level for resumed execution (defaults to l2_bounded_reversible).
-        #[arg(long, default_value = "l2_bounded_reversible")]
-        level: String,
-        /// Optional HybridMemoryStore JSON path.
-        #[arg(long)]
-        memory: Option<PathBuf>,
-        /// LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`). Defaults to `auto`.
-        #[arg(long, default_value = "auto")]
-        llm_provider: String,
-        /// Optional LLM base URL for resumed replanning.
-        #[arg(long)]
-        llm_base_url: Option<String>,
-        /// Model identifier used for resumed replanning.
-        #[arg(long)]
-        llm_model: Option<String>,
-        /// Optional separate verifier model identifier.
-        #[arg(long)]
-        verifier_model: Option<String>,
-        /// Environment variable holding an optional API key (defaults by provider).
-        #[arg(long)]
-        llm_api_key_env: Option<String>,
-        /// Per-request HTTP timeout in seconds.
-        #[arg(long, default_value_t = 60)]
-        llm_timeout_secs: u64,
-        /// Estimated cost in micro-USD per 1,000 prompt tokens.
-        #[arg(long, default_value_t = 0)]
-        llm_input_cost_micros_per_1k: u64,
-        /// Estimated cost in micro-USD per 1,000 completion tokens.
-        #[arg(long, default_value_t = 0)]
-        llm_output_cost_micros_per_1k: u64,
-        /// Explicitly allow plaintext http:// to non-loopback hosts.
-        #[arg(long)]
-        allow_insecure_http: bool,
-        /// Disable independent Verifier cross-check on replan patches.
-        #[arg(long)]
-        skip_verifier: bool,
-    },
+    Resume(Box<ResumeArgs>),
     /// Inspect live WorldState and SHA-256 fingerprint for a Git repository.
     WorldInspect {
         /// Path to the target Git repository root.
@@ -132,41 +80,7 @@ pub(crate) enum AgentAction {
         max_uptime_secs: Option<u64>,
     },
     /// Discover and fail-closed classify tools exposed by an external MCP server (`stdio` or HTTP JSON-RPC).
-    McpDiscover {
-        /// Logical MCP server namespace (`mcp::<server>::<tool>`).
-        #[arg(long, default_value = "mcp-server")]
-        server: String,
-        /// Local `stdio` MCP server executable (mutually exclusive with --http-url).
-        #[arg(long, conflicts_with = "http_url")]
-        stdio_cmd: Option<String>,
-        /// Repeated arguments forwarded to `--stdio-cmd`.
-        #[arg(long = "stdio-arg")]
-        stdio_args: Vec<String>,
-        /// Streamable HTTP / JSON-RPC MCP endpoint URL (mutually exclusive with --stdio-cmd).
-        #[arg(long, conflicts_with = "stdio_cmd")]
-        http_url: Option<String>,
-        /// Optional environment variable name supplying a Bearer token for HTTP MCP requests.
-        #[arg(long)]
-        bearer_token_env: Option<String>,
-        /// Explicitly allow plaintext http:// to non-loopback MCP hosts.
-        #[arg(long)]
-        allow_insecure_http: bool,
-        /// Per-RPC timeout in seconds.
-        #[arg(long, default_value_t = 15)]
-        timeout_secs: u64,
-        /// Explicit tool names promoted to `read` risk tier (defaults to `destructive` fail-closed).
-        #[arg(long = "allow-read-tool")]
-        allow_read_tools: Vec<String>,
-        /// Explicit tool names excluded and blocked fail-closed.
-        #[arg(long = "deny-tool")]
-        deny_tools: Vec<String>,
-        /// Opt into trusting server `readOnlyHint: true` annotations (still fails closed on `destructiveHint: true`).
-        #[arg(long)]
-        trust_read_only_hint: bool,
-        /// Autonomy level for previewing per-tool governance decisions.
-        #[arg(long, default_value = "l2_bounded_reversible")]
-        level: String,
-    },
+    McpDiscover(Box<McpDiscoverArgs>),
     /// Probe available OS/container hard-sandbox backends (`bwrap`, `seatbelt`, `docker`) on this host.
     SandboxProbe,
     /// Build and print a ranked multi-language repository symbol map (`Rust`, `Python`, `JS/TS`, `Go`).
@@ -194,32 +108,7 @@ pub(crate) enum AgentAction {
         json: bool,
     },
     /// Preview (dry-run by default) or create a GitHub Pull Request via `gh pr create` with explicit HITL confirmation.
-    PrCreate {
-        /// Path to the target Git repository root.
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        /// Optional Pull Request title (defaults to latest commit subject).
-        #[arg(long)]
-        title: Option<String>,
-        /// Optional Markdown Pull Request body (defaults to branch & diff summary).
-        #[arg(long)]
-        body: Option<String>,
-        /// Optional target base branch (e.g., `main`).
-        #[arg(long)]
-        base: Option<String>,
-        /// Optional head branch (defaults to current branch; protected `main`/`master` rejected).
-        #[arg(long)]
-        head: Option<String>,
-        /// Open the Pull Request as a draft (`--draft`).
-        #[arg(long)]
-        draft: bool,
-        /// Explicit operator HITL confirmation required to execute `gh pr create` (omit for safe dry-run preview).
-        #[arg(long)]
-        confirm: bool,
-        /// Emit structured JSON report.
-        #[arg(long)]
-        json: bool,
-    },
+    PrCreate(Box<PrCreateArgs>),
     /// Inspect discovered repository ecosystem files (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`, `.mcp.json`) fail-closed.
     RepoConfig {
         /// Path to the target Git repository root.
@@ -246,61 +135,187 @@ pub(crate) enum AgentAction {
         markdown: bool,
     },
     /// Export a standard A2A Agent Card (`/.well-known/agent.json`) advertising Omega governance & skills (`v7.0`).
-    AgentCard {
-        /// Public HTTPS or loopback HTTP base URL advertised in the A2A Agent Card.
-        #[arg(long, default_value = "http://127.0.0.1:8787")]
-        url: String,
-        /// Optional agent display name override.
-        #[arg(long)]
-        name: Option<String>,
-        /// Effective autonomy posture advertised in the card.
-        #[arg(long, default_value = "l2_bounded_reversible")]
-        level: String,
-        /// Optional Git repository root to include discovered `SKILL.md` skills.
-        #[arg(long)]
-        repo: Option<PathBuf>,
-        /// Allow plaintext `http://` on non-loopback hosts.
-        #[arg(long)]
-        allow_insecure_http: bool,
-        /// Optional path to write the rendered `agent.json` file.
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
+    AgentCard(Box<AgentCardArgs>),
     /// Run deterministic multi-role isolated orchestration (`Coder` + `L0 Auditor` + `Verifier`) with SHA-256 audit chain (`v7.0`).
     MultiRoleFix(Box<ReactFixArgs>),
     /// Run event-driven headless CI / Issue Auto-Fix from a JSON event file with dry-run PR preview (`v7.0`).
-    CiAutofix {
-        /// Target Git repository root.
-        #[arg(long)]
-        repo: PathBuf,
-        /// Path to a structured `CiAutofixEvent` JSON payload file.
-        #[arg(long)]
-        event_json: PathBuf,
-        /// Primary LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`).
-        #[arg(long, default_value = "auto")]
-        llm_provider: String,
-        /// Primary LLM base URL.
-        #[arg(long)]
-        llm_base_url: Option<String>,
-        /// Primary Planner model name.
-        #[arg(long)]
-        llm_model: Option<String>,
-        /// Environment variable holding primary API key.
-        #[arg(long)]
-        llm_api_key_env: Option<String>,
-        /// Require an OS/container hard sandbox fail-closed.
-        #[arg(long)]
-        require_hard_sandbox: bool,
-        /// Explicitly confirm live `gh pr create` execution (omit for safe dry-run preview).
-        #[arg(long)]
-        confirm_pr: bool,
-        /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`).
-        #[arg(long, default_value = "host")]
-        sandbox: String,
-        /// Docker image used when Docker sandbox is active.
-        #[arg(long, default_value = "python:3.12-slim")]
-        sandbox_image: String,
-    },
+    CiAutofix(Box<CiAutofixArgs>),
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct McpDiscoverArgs {
+    /// Logical MCP server namespace (`mcp::<server>::<tool>`).
+    #[arg(long, default_value = "mcp-server")]
+    pub(crate) server: String,
+    /// Local `stdio` MCP server executable (mutually exclusive with --http-url).
+    #[arg(long, conflicts_with = "http_url")]
+    pub(crate) stdio_cmd: Option<String>,
+    /// Repeated arguments forwarded to `--stdio-cmd`.
+    #[arg(long = "stdio-arg")]
+    pub(crate) stdio_args: Vec<String>,
+    /// Streamable HTTP / JSON-RPC MCP endpoint URL (mutually exclusive with --stdio-cmd).
+    #[arg(long, conflicts_with = "stdio_cmd")]
+    pub(crate) http_url: Option<String>,
+    /// Optional environment variable name supplying a Bearer token for HTTP MCP requests.
+    #[arg(long)]
+    pub(crate) bearer_token_env: Option<String>,
+    /// Explicitly allow plaintext http:// to non-loopback MCP hosts.
+    #[arg(long)]
+    pub(crate) allow_insecure_http: bool,
+    /// Per-RPC timeout in seconds.
+    #[arg(long, default_value_t = 15)]
+    pub(crate) timeout_secs: u64,
+    /// Explicit tool names promoted to `read` risk tier (defaults to `destructive` fail-closed).
+    #[arg(long = "allow-read-tool")]
+    pub(crate) allow_read_tools: Vec<String>,
+    /// Explicit tool names excluded and blocked fail-closed.
+    #[arg(long = "deny-tool")]
+    pub(crate) deny_tools: Vec<String>,
+    /// Opt into trusting server `readOnlyHint: true` annotations (still fails closed on `destructiveHint: true`).
+    #[arg(long)]
+    pub(crate) trust_read_only_hint: bool,
+    /// Autonomy level for previewing per-tool governance decisions.
+    #[arg(long, default_value = "l2_bounded_reversible")]
+    pub(crate) level: String,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct PrCreateArgs {
+    /// Path to the target Git repository root.
+    #[arg(long, default_value = ".")]
+    pub(crate) repo: PathBuf,
+    /// Optional Pull Request title (defaults to latest commit subject).
+    #[arg(long)]
+    pub(crate) title: Option<String>,
+    /// Optional Markdown Pull Request body (defaults to branch & diff summary).
+    #[arg(long)]
+    pub(crate) body: Option<String>,
+    /// Optional target base branch (e.g., `main`).
+    #[arg(long)]
+    pub(crate) base: Option<String>,
+    /// Optional head branch (defaults to current branch; protected `main`/`master` rejected).
+    #[arg(long)]
+    pub(crate) head: Option<String>,
+    /// Open the Pull Request as a draft (`--draft`).
+    #[arg(long)]
+    pub(crate) draft: bool,
+    /// Explicit operator HITL confirmation required to execute `gh pr create` (omit for safe dry-run preview).
+    #[arg(long)]
+    pub(crate) confirm: bool,
+    /// Emit structured JSON report.
+    #[arg(long)]
+    pub(crate) json: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct AgentCardArgs {
+    /// Public HTTPS or loopback HTTP base URL advertised in the A2A Agent Card.
+    #[arg(long, default_value = "http://127.0.0.1:8787")]
+    pub(crate) url: String,
+    /// Optional agent display name override.
+    #[arg(long)]
+    pub(crate) name: Option<String>,
+    /// Effective autonomy posture advertised in the card.
+    #[arg(long, default_value = "l2_bounded_reversible")]
+    pub(crate) level: String,
+    /// Optional Git repository root to include discovered `SKILL.md` skills.
+    #[arg(long)]
+    pub(crate) repo: Option<PathBuf>,
+    /// Allow plaintext `http://` on non-loopback hosts.
+    #[arg(long)]
+    pub(crate) allow_insecure_http: bool,
+    /// Optional path to write the rendered `agent.json` file.
+    #[arg(long)]
+    pub(crate) out: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct CiAutofixArgs {
+    /// Target Git repository root.
+    #[arg(long)]
+    pub(crate) repo: PathBuf,
+    /// Path to a structured `CiAutofixEvent` JSON payload file.
+    #[arg(long)]
+    pub(crate) event_json: PathBuf,
+    /// Primary LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`).
+    #[arg(long, default_value = "auto")]
+    pub(crate) llm_provider: String,
+    /// Primary LLM base URL.
+    #[arg(long)]
+    pub(crate) llm_base_url: Option<String>,
+    /// Primary Planner model name.
+    #[arg(long)]
+    pub(crate) llm_model: Option<String>,
+    /// Environment variable holding primary API key.
+    #[arg(long)]
+    pub(crate) llm_api_key_env: Option<String>,
+    /// Require an OS/container hard sandbox fail-closed.
+    #[arg(long)]
+    pub(crate) require_hard_sandbox: bool,
+    /// Explicitly confirm live `gh pr create` execution (omit for safe dry-run preview).
+    #[arg(long)]
+    pub(crate) confirm_pr: bool,
+    /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    #[arg(long, default_value = "host")]
+    pub(crate) sandbox: String,
+    /// Docker image used when Docker sandbox is active.
+    #[arg(long, default_value = "python:3.12-slim")]
+    pub(crate) sandbox_image: String,
+}
+
+#[derive(Debug, clap::Args)]
+pub(crate) struct ResumeArgs {
+    /// Path to the target Git repository root (required for --approve-node).
+    #[arg(long, default_value = ".")]
+    pub(crate) repo: PathBuf,
+    /// Durable plan state path created by `fix-repo`.
+    #[arg(long, default_value = ".omega-runtime/plan_state.json")]
+    pub(crate) state: PathBuf,
+    /// Approve this `WaitingApproval` node ID and resume execution.
+    #[arg(long, conflicts_with = "deny_node")]
+    pub(crate) approve_node: Option<String>,
+    /// Explicitly deny this `WaitingApproval` node ID without executing it.
+    #[arg(long, conflicts_with = "approve_node")]
+    pub(crate) deny_node: Option<String>,
+    /// Optional human rationale recorded when denying a node.
+    #[arg(long, default_value = "denied by operator")]
+    pub(crate) reason: String,
+    /// Autonomy level for resumed execution (defaults to l2_bounded_reversible).
+    #[arg(long, default_value = "l2_bounded_reversible")]
+    pub(crate) level: String,
+    /// Optional HybridMemoryStore JSON path.
+    #[arg(long)]
+    pub(crate) memory: Option<PathBuf>,
+    /// LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`). Defaults to `auto`.
+    #[arg(long, default_value = "auto")]
+    pub(crate) llm_provider: String,
+    /// Optional LLM base URL for resumed replanning.
+    #[arg(long)]
+    pub(crate) llm_base_url: Option<String>,
+    /// Model identifier used for resumed replanning.
+    #[arg(long)]
+    pub(crate) llm_model: Option<String>,
+    /// Optional separate verifier model identifier.
+    #[arg(long)]
+    pub(crate) verifier_model: Option<String>,
+    /// Environment variable holding an optional API key (defaults by provider).
+    #[arg(long)]
+    pub(crate) llm_api_key_env: Option<String>,
+    /// Per-request HTTP timeout in seconds.
+    #[arg(long, default_value_t = 60)]
+    pub(crate) llm_timeout_secs: u64,
+    /// Estimated cost in micro-USD per 1,000 prompt tokens.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) llm_input_cost_micros_per_1k: u64,
+    /// Estimated cost in micro-USD per 1,000 completion tokens.
+    #[arg(long, default_value_t = 0)]
+    pub(crate) llm_output_cost_micros_per_1k: u64,
+    /// Explicitly allow plaintext http:// to non-loopback hosts.
+    #[arg(long)]
+    pub(crate) allow_insecure_http: bool,
+    /// Disable independent Verifier cross-check on replan patches.
+    #[arg(long)]
+    pub(crate) skip_verifier: bool,
 }
 
 #[derive(Debug, clap::Args)]
