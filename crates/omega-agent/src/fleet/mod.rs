@@ -10,10 +10,15 @@
 //!   across the entire fleet once exceeded.
 //! - **Crash Recovery:** interrupted `Running` jobs are cleanly recovered on startup.
 
+pub mod audit;
 pub mod store;
 #[cfg(test)]
 mod tests;
 
+pub use audit::{
+    compute_fleet_audit_entry_hash, verify_fleet_audit_chain, FleetAuditEntry, FleetAuditEventKind,
+    FleetAuditLedger, FLEET_AUDIT_GENESIS_HASH, MAX_FLEET_AUDIT_BYTES, MAX_FLEET_AUDIT_ENTRIES,
+};
 pub use store::{
     FleetJobEngine, FleetJobPriority, FleetJobRecord, FleetJobSpec, FleetJobStatus, FleetJobStore,
     FleetQueueSummary, MAX_FLEET_JOBS, MAX_FLEET_JOB_RETRIES, MAX_FLEET_STORE_BYTES,

@@ -146,6 +146,24 @@ pub(crate) enum AgentAction {
     Federation(Box<FederationArgs>),
     /// Run the unified 24/7 Control Tower daemon (HTTP `/tower`, `/api/v8/*`, `/a2a`, Fleet workers & Federation discovery) (`v8.1`).
     TowerServe(Box<TowerServeArgs>),
+    /// Query semantic LSP 3.17 definitions, references, symbols, or probe host servers (`v9.0`).
+    Lsp {
+        /// LSP action (`probe`, `definition`, `references`, `symbols`).
+        #[command(subcommand)]
+        action: Box<LspAction>,
+    },
+    /// Inspect, record, recall, or export the cross-repository episodic memory graph (`v9.0`).
+    MemoryGraph {
+        /// Memory graph action (`stats`, `record`, `recall`, `export-dot`).
+        #[command(subcommand)]
+        action: Box<MemoryGraphAction>,
+    },
+    /// Append, list, or cryptographically verify the SHA-256 Fleet audit ledger (`v9.0`).
+    FleetAudit {
+        /// Fleet audit ledger action (`append`, `verify`, `list`).
+        #[command(subcommand)]
+        action: Box<FleetAuditAction>,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -804,4 +822,121 @@ pub(crate) struct TowerServeArgs {
     /// Optional graceful shutdown duration in seconds (for supervised/smoke runs).
     #[arg(long)]
     pub(crate) max_uptime_secs: Option<u64>,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum LspAction {
+    /// Probe repository language and check whether an allowlisted LSP server is installed on PATH.
+    Probe {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+    },
+    /// Query semantic goto-definition (live LSP when available, transparent static fallback otherwise).
+    Definition {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        file: String,
+        #[arg(long)]
+        line: u32,
+        #[arg(long, default_value_t = 0)]
+        character: u32,
+    },
+    /// Query semantic find-references (live LSP when available, transparent static fallback otherwise).
+    References {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        file: String,
+        #[arg(long)]
+        line: u32,
+        #[arg(long, default_value_t = 0)]
+        character: u32,
+        #[arg(long)]
+        exclude_declaration: bool,
+    },
+    /// List document symbols for a repository-relative file.
+    Symbols {
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[arg(long)]
+        file: String,
+    },
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum MemoryGraphAction {
+    /// Print JSON statistics for a persisted CrossRepoMemoryGraph.
+    Stats {
+        #[arg(long, default_value = ".omega-fleet/memory_graph.json")]
+        store: PathBuf,
+    },
+    /// Record an episode, recurring patterns, and optional verified fix recipe into the graph.
+    Record {
+        #[arg(long, default_value = ".omega-fleet/memory_graph.json")]
+        store: PathBuf,
+        #[arg(long)]
+        repo_id: String,
+        #[arg(long)]
+        objective: String,
+        #[arg(long)]
+        summary: String,
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        succeeded: bool,
+        #[arg(long = "pattern")]
+        patterns: Vec<String>,
+        #[arg(long)]
+        recipe: Option<String>,
+        #[arg(long = "file")]
+        files: Vec<String>,
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+    },
+    /// Recall top cross-repository fix recipes and episodes for a query.
+    Recall {
+        #[arg(long, default_value = ".omega-fleet/memory_graph.json")]
+        store: PathBuf,
+        #[arg(long)]
+        query: String,
+        #[arg(long)]
+        target_repo: Option<String>,
+        #[arg(long, default_value_t = 5)]
+        top_k: usize,
+    },
+    /// Export the memory graph in Graphviz DOT format.
+    ExportDot {
+        #[arg(long, default_value = ".omega-fleet/memory_graph.json")]
+        store: PathBuf,
+    },
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub(crate) enum FleetAuditAction {
+    /// Append a SHA-256 hash-chained event to the Fleet audit ledger.
+    Append {
+        #[arg(long, default_value = ".omega-fleet/audit_ledger.json")]
+        store: PathBuf,
+        #[arg(long)]
+        kind: String,
+        #[arg(long, default_value = "omega-kernel")]
+        actor: String,
+        #[arg(long)]
+        detail: String,
+        #[arg(long)]
+        job_id: Option<String>,
+        #[arg(long)]
+        repo_id: Option<String>,
+    },
+    /// Verify the full SHA-256 hash chain from genesis to head fail-closed.
+    Verify {
+        #[arg(long, default_value = ".omega-fleet/audit_ledger.json")]
+        store: PathBuf,
+    },
+    /// List audit entries with sequence number > `--since`.
+    List {
+        #[arg(long, default_value = ".omega-fleet/audit_ledger.json")]
+        store: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        since: u64,
+    },
 }

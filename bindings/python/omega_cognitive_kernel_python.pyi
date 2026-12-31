@@ -1056,5 +1056,69 @@ class AgentRuntimeV8:
     def tower_summary(self) -> dict[str, Any]: ...
     def tower_render_html(self, refresh_secs: int | None = None) -> str: ...
 
+
+class AgentRuntimeV9:
+    """v9.0 Semantic LSP Bridge, Cross-Repository Memory Graph, and SHA-256 Fleet Audit Ledger."""
+
+    def __init__(self) -> None: ...
+    def lsp_probe(self, repo_root: str | PathLike[str]) -> str: ...
+    def lsp_definition(
+        self,
+        repo_root: str | PathLike[str],
+        relative_path: str,
+        line: int,
+        character: int = 0,
+    ) -> str: ...
+    def lsp_references(
+        self,
+        repo_root: str | PathLike[str],
+        relative_path: str,
+        line: int,
+        character: int = 0,
+        include_declaration: bool = True,
+    ) -> str: ...
+    def lsp_symbols(
+        self,
+        repo_root: str | PathLike[str],
+        relative_path: str,
+    ) -> str: ...
+    def memory_graph_record(
+        self,
+        graph_path: str | PathLike[str],
+        repo_id: str,
+        objective: str,
+        succeeded: bool,
+        summary: str,
+        patterns: list[str] | None = None,
+        fix_recipe: str | None = None,
+        files_touched: list[str] | None = None,
+        tags: list[str] | None = None,
+    ) -> str: ...
+    def memory_graph_recall(
+        self,
+        graph_path: str | PathLike[str],
+        query: str,
+        target_repo: str | None = None,
+        top_k: int = 5,
+    ) -> str: ...
+    def memory_graph_stats(self, graph_path: str | PathLike[str]) -> str: ...
+    def memory_graph_export_dot(self, graph_path: str | PathLike[str]) -> str: ...
+    def fleet_audit_append(
+        self,
+        ledger_path: str | PathLike[str],
+        kind: str,
+        actor: str,
+        detail: str,
+        job_id: str | None = None,
+        repo_id: str | None = None,
+    ) -> str: ...
+    def fleet_audit_verify(self, ledger_path: str | PathLike[str]) -> str: ...
+    def fleet_audit_list(
+        self,
+        ledger_path: str | PathLike[str],
+        since_seq: int = 0,
+    ) -> str: ...
+
+
 def v5_contract_manifest() -> dict[str, Any]: ...
 def v6_contract_manifest() -> dict[str, Any]: ...

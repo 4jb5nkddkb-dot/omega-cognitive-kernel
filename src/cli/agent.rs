@@ -924,6 +924,18 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 }
             }
         }
+        AgentAction::Lsp { action } => {
+            crate::cli::agent_v9::run_lsp_action(action.as_ref())
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
+        AgentAction::MemoryGraph { action } => {
+            crate::cli::agent_v9::run_memory_graph_action(action.as_ref())
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
+        AgentAction::FleetAudit { action } => {
+            crate::cli::agent_v9::run_fleet_audit_action(action.as_ref())
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
     }
     Ok(())
 }

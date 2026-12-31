@@ -4,6 +4,7 @@ mod eval_cmd;
 mod federation_cmd;
 mod fleet_cmd;
 mod v7_cmd;
+mod v9_cmd;
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
@@ -291,6 +292,24 @@ enum Command {
     Federation(Box<federation_cmd::FederationCliArgs>),
     /// Run the unified 24/7 Control Tower daemon (HTTP `/tower`, `/api/v8/*`, `/a2a`, Fleet workers & Federation discovery) (`v8.1`).
     TowerServe(Box<fleet_cmd::TowerServeCliArgs>),
+    /// Query semantic LSP 3.17 definitions, references, symbols, or probe host servers (`v9.0`).
+    Lsp {
+        /// LSP action (`probe`, `definition`, `references`, `symbols`).
+        #[command(subcommand)]
+        action: Box<v9_cmd::LspCliAction>,
+    },
+    /// Inspect, record, recall, or export the cross-repository episodic memory graph (`v9.0`).
+    MemoryGraph {
+        /// Memory graph action (`stats`, `record`, `recall`, `export-dot`).
+        #[command(subcommand)]
+        action: Box<v9_cmd::MemoryGraphCliAction>,
+    },
+    /// Append, list, or cryptographically verify the SHA-256 Fleet audit ledger (`v9.0`).
+    FleetAudit {
+        /// Fleet audit ledger action (`append`, `verify`, `list`).
+        #[command(subcommand)]
+        action: Box<v9_cmd::FleetAuditCliAction>,
+    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -920,6 +939,15 @@ fn main() -> Result<()> {
         }
         Command::TowerServe(args) => {
             fleet_cmd::handle_tower_serve_cli(*args)?;
+        }
+        Command::Lsp { action } => {
+            v9_cmd::handle_lsp_cli(*action)?;
+        }
+        Command::MemoryGraph { action } => {
+            v9_cmd::handle_memory_graph_cli(*action)?;
+        }
+        Command::FleetAudit { action } => {
+            v9_cmd::handle_fleet_audit_cli(*action)?;
         }
     }
     Ok(())
