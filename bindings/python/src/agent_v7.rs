@@ -76,6 +76,7 @@ impl ReasoningBackend for PyCallbackBackend {
 #[pyclass]
 pub struct AgentRuntimeV7 {
     default_level: AutonomyLevel,
+    a2a_hub: omega_cognitive_kernel::agent::CollabHub,
 }
 
 #[pymethods]
@@ -85,8 +86,13 @@ impl AgentRuntimeV7 {
     #[pyo3(signature = (autonomy_level = "l2_bounded_reversible"))]
     pub fn new(autonomy_level: &str) -> PyResult<Self> {
         let level = parse_autonomy_level(autonomy_level).map_err(PythonBindingError::from)?;
+        let policy = omega_cognitive_kernel::agent::AutonomyPolicy {
+            level,
+            ..Default::default()
+        };
         Ok(Self {
             default_level: level,
+            a2a_hub: omega_cognitive_kernel::agent::CollabHub::new(policy, None),
         })
     }
 
@@ -262,8 +268,9 @@ impl AgentRuntimeV7 {
     }
 
     /// Runs a verifiable coding & safety benchmark suite (`offline_reference=True` for zero-key
-    /// self-check, `suite_preset="builtin"|"expanded"`, `engine="react"|"plan_graph"|"multi_role"`).
-    #[pyo3(signature = (suite_json = None, suite_preset = None, label = "python-eval".to_string(), engine = "react".to_string(), offline_reference = true, llm_provider = "auto".to_string(), llm_base_url = None, llm_model = None, llm_api_key_env = None, fast_llm_provider = "auto".to_string(), fast_llm_base_url = None, fast_llm_model = None, fast_llm_api_key_env = None, sandbox_mode = "host".to_string(), allow_insecure_http = false))]
+    /// self-check, `suite_preset="builtin"|"expanded"`, `engine="react"|"plan_graph"|"multi_role"`,
+    /// `adaptive_routing="keep"|"shadow"|"active"`).
+    #[pyo3(signature = (suite_json = None, suite_preset = None, label = "python-eval".to_string(), engine = "react".to_string(), offline_reference = true, llm_provider = "auto".to_string(), llm_base_url = None, llm_model = None, llm_api_key_env = None, fast_llm_provider = "auto".to_string(), fast_llm_base_url = None, fast_llm_model = None, fast_llm_api_key_env = None, sandbox_mode = "host".to_string(), allow_insecure_http = false, adaptive_routing = "keep".to_string()))]
     #[allow(clippy::too_many_arguments)]
     pub fn run_eval_suite(
         &self,
@@ -283,6 +290,7 @@ impl AgentRuntimeV7 {
         fast_llm_api_key_env: Option<String>,
         sandbox_mode: String,
         allow_insecure_http: bool,
+        adaptive_routing: String,
     ) -> PyResult<Py<PyAny>> {
         let suite = match suite_json {
             Some(raw) => {
@@ -296,6 +304,9 @@ impl AgentRuntimeV7 {
         };
         let eng = omega_cognitive_kernel::agent::EvalEngineMode::parse(&engine)
             .map_err(PythonBindingError::from)?;
+        let adaptive_mode =
+            omega_cognitive_kernel::agent::AdaptiveCascadeMode::parse(&adaptive_routing)
+                .map_err(PythonBindingError::from)?;
         let mode = SandboxMode::parse(&sandbox_mode).map_err(PythonBindingError::from)?;
         let llm = if offline_reference {
             None
@@ -339,6 +350,7 @@ impl AgentRuntimeV7 {
             offline_reference,
             max_tokens_per_task: None,
             max_cost_micros_per_task: None,
+            adaptive_routing: adaptive_mode,
         };
         let report = py.detach(move || {
             omega_cognitive_kernel::agent::run_eval_suite(&suite, &opts)
@@ -388,6 +400,29 @@ impl AgentRuntimeV7 {
         .map_err(PythonBindingError::from)?;
         let value = serde_json::to_value(&card)?;
         json_value_to_py(py, &value)
+    }
+
+    /// Dispatches a standard A2A `v0.2.5` JSON-RPC 2.0 request (`tasks/send`, `tasks/get`,
+    /// `tasks/cancel`, `tasks/sendSubscribe`) against this runtime's governed [`CollabHub`].
+    pub fn a2a_rpc(&self, py: Python<'_>, request_json: String) -> PyResult<Py<PyAny>> {
+        let reply = omega_cognitive_kernel::agent::dispatch_a2a_jsonrpc(
+            &self.a2a_hub,
+            request_json.as_bytes(),
+        );
+        let val = match reply {
+            omega_cognitive_kernel::agent::A2aDispatchReply::Json(status, body) => {
+                serde_json::json!({ "kind": "json", "http_status": status, "body": body })
+            }
+            omega_cognitive_kernel::agent::A2aDispatchReply::Sse(frames) => {
+                serde_json::json!({ "kind": "sse", "http_status": 200, "frames": frames })
+            }
+        };
+        json_value_to_py(py, &val)
+    }
+
+    /// Trips this runtime's A2A KillSwitch fail-closed so subsequent `tasks/send` calls are blocked.
+    pub fn trip_a2a_kill_switch(&self, reason: String) {
+        let _ = self.a2a_hub.trip_kill_switch(reason);
     }
 
     /// Runs deterministic multi-role isolated orchestration (`Coder` -> `L0 Independent Auditor`

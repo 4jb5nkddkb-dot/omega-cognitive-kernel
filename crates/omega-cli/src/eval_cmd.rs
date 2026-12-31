@@ -77,12 +77,17 @@ pub struct EvalCliArgs {
     /// Print Markdown summary instead of JSON to stdout.
     #[arg(long)]
     pub markdown: bool,
+    /// Bounded online adaptive cascade routing mode (`keep`, `shadow`, `active`).
+    #[arg(long, default_value = "keep")]
+    pub adaptive_routing: String,
 }
 
 /// Executes `omega-agent eval` and writes optional JSON/Markdown output files.
 pub fn handle_eval_cli(args: EvalCliArgs) -> Result<()> {
     let suite = resolve_eval_suite(args.suite.as_deref()).map_err(|e| anyhow::anyhow!("{e}"))?;
     let engine = EvalEngineMode::parse(&args.engine).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let adaptive_routing = omega_agent::AdaptiveCascadeMode::parse(&args.adaptive_routing)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     let sandbox_mode = SandboxMode::parse(&args.sandbox).map_err(|e| anyhow::anyhow!("{e}"))?;
     let sandbox = SandboxConfig {
         mode: sandbox_mode,
@@ -132,6 +137,7 @@ pub fn handle_eval_cli(args: EvalCliArgs) -> Result<()> {
             offline_reference: args.offline_reference,
             max_tokens_per_task: args.max_tokens_per_task,
             max_cost_micros_per_task: args.max_cost_micros_per_task,
+            adaptive_routing,
         },
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;

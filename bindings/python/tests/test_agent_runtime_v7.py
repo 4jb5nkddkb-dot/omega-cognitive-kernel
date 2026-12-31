@@ -211,3 +211,93 @@ def test_agent_runtime_v7_a2a_multi_role_and_ci_autofix(tmp_path: Path) -> None:
     assert ci_rep["branch_created"] == "omega/ci-issue-700"
     assert ci_rep["pr_report"]["dry_run"] is True
     assert "Audit Chain Head (SHA-256)" in ci_rep["pr_evidence_markdown"]
+
+
+def test_agent_runtime_v7_a2a_rpc_and_adaptive_routing() -> None:
+    rt = omega.AgentRuntimeV7()
+
+    # 1. A2A JSON-RPC tasks/send -> tasks/get -> tasks/sendSubscribe -> KillSwitch block
+    send_res = rt.a2a_rpc(
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tasks/send",
+                "params": {
+                    "id": "py-a2a-1",
+                    "metadata": {"skill": "governance_status"},
+                    "message": {
+                        "role": "user",
+                        "parts": [{"type": "text", "text": "status"}],
+                    },
+                },
+            }
+        )
+    )
+    assert send_res["kind"] == "json"
+    assert send_res["http_status"] == 200
+    assert send_res["body"]["result"]["status"]["state"] == "completed"
+    assert send_res["body"]["result"]["governance"]["promptFenced"] is True
+
+    get_res = rt.a2a_rpc(
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tasks/get",
+                "params": {"id": "py-a2a-1"},
+            }
+        )
+    )
+    assert get_res["body"]["result"]["id"] == "py-a2a-1"
+
+    sse_res = rt.a2a_rpc(
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tasks/sendSubscribe",
+                "params": {
+                    "id": "py-a2a-sse-1",
+                    "metadata": {"skill": "governance_status"},
+                    "message": {
+                        "role": "user",
+                        "parts": [{"type": "text", "text": "stream"}],
+                    },
+                },
+            }
+        )
+    )
+    assert sse_res["kind"] == "sse"
+    assert sse_res["frames"][-1]["result"]["final"] is True
+
+    rt.trip_a2a_kill_switch("python kill test")
+    blocked = rt.a2a_rpc(
+        json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tasks/send",
+                "params": {
+                    "id": "py-a2a-blocked",
+                    "message": {
+                        "role": "user",
+                        "parts": [{"type": "text", "text": "should block"}],
+                    },
+                },
+            }
+        )
+    )
+    assert blocked["body"]["error"]["code"] == -32003
+
+    # 2. Adaptive Cascade Routing in Active mode records bounded adaptation telemetry
+    rep = rt.run_eval_suite(
+        suite_preset="builtin",
+        label="py-adaptive-active",
+        offline_reference=True,
+        adaptive_routing="active",
+    )
+    assert rep["adaptive_summary"]["mode"] == "active"
+    assert rep["adaptive_summary"]["episodes_observed"] == 6
+    assert rep["adaptive_summary"]["updates_applied"] >= 1
+

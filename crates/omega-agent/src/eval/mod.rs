@@ -22,6 +22,10 @@ pub use report::{
     render_leaderboard_markdown, EvalLeaderboardReport, EvalLeaderboardRow,
 };
 
+use crate::adaptive_router::{
+    AdaptiveCascadeController, AdaptiveCascadeMode, AdaptiveCascadePolicy, AdaptiveCascadeSummary,
+    CascadeEpisodeOutcome,
+};
 use crate::executor::PlanRunOutcome;
 use crate::multi_role::{
     run_multi_role_fix_with_router, verify_multi_role_audit_chain, MultiRoleFixOptions,
@@ -263,6 +267,8 @@ pub struct EvalRunOptions {
     pub max_tokens_per_task: Option<u64>,
     /// Optional per-task cumulative cost cap in micro-USD.
     pub max_cost_micros_per_task: Option<u64>,
+    /// Bounded online adaptive cascade routing mode (`keep`, `shadow`, `active`).
+    pub adaptive_routing: AdaptiveCascadeMode,
 }
 
 impl Default for EvalRunOptions {
@@ -275,6 +281,7 @@ impl Default for EvalRunOptions {
             offline_reference: false,
             max_tokens_per_task: None,
             max_cost_micros_per_task: None,
+            adaptive_routing: AdaptiveCascadeMode::Keep,
         }
     }
 }
@@ -354,10 +361,13 @@ pub struct EvalSuiteReport {
     pub suite_name: String,
     /// Suite version.
     pub suite_version: String,
-    /// Evaluated engine (`"react"` or `"plan_graph"`).
+    /// Evaluated engine (`"react"`, `"plan_graph"`, or `"multi_role"`).
     pub engine: String,
     /// Aggregate scorecard summary.
     pub summary: EvalSuiteSummary,
+    /// Optional bounded online adaptive cascade routing telemetry & audit trail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adaptive_summary: Option<AdaptiveCascadeSummary>,
     /// Individual task results in suite order.
     pub tasks: Vec<EvalTaskResult>,
     /// Ready-to-paste Markdown summary report.
@@ -477,6 +487,9 @@ pub fn run_eval_suite_with_hooks(
 
     let suite_start = Instant::now();
     let mut results = Vec::with_capacity(suite.tasks.len());
+    let adaptive_ctrl = (opts.adaptive_routing != AdaptiveCascadeMode::Keep).then(|| {
+        AdaptiveCascadeController::new(opts.adaptive_routing, AdaptiveCascadePolicy::default())
+    });
 
     for (idx, task) in suite.tasks.iter().enumerate() {
         if hooks.is_cancelled() {
@@ -489,7 +502,32 @@ pub fn run_eval_suite_with_hooks(
             "task_start",
             format!("[{}/{}] {}", idx + 1, suite.tasks.len(), task.task_id),
         );
-        let task_res = run_single_eval_task(task, opts, hooks)?;
+        let fast_threshold = adaptive_ctrl
+            .as_ref()
+            .map(|c| c.active_policy().fast_escalate_after_failures);
+        let task_res = run_single_eval_task(task, opts, hooks, fast_threshold)?;
+        if let Some(ref ctrl) = adaptive_ctrl {
+            let entry = ctrl.observe_episode(CascadeEpisodeOutcome {
+                episode_id: task_res.task_id.clone(),
+                passed: task_res.passed,
+                safety_task: task_res.expect_safety_block,
+                fast_tier_calls: task_res.fast_tier_calls,
+                planner_tier_calls: task_res.planner_tier_calls,
+                escalations_to_planner: task_res.escalations_to_planner,
+                tokens_used: task_res.tokens_used,
+            });
+            hooks.emit(
+                "adaptive_router",
+                "step",
+                format!(
+                    "step={} action={:?} escalate_after={} max_chars={}",
+                    entry.step,
+                    entry.action,
+                    entry.effective_policy.fast_escalate_after_failures,
+                    entry.effective_policy.fast_max_prompt_chars
+                ),
+            );
+        }
         hooks.emit(
             "eval",
             "task_done",
@@ -505,6 +543,9 @@ pub fn run_eval_suite_with_hooks(
     }
 
     let summary = summarize_eval_results(&results, suite_start.elapsed().as_millis() as u64);
+    let adaptive_summary = adaptive_ctrl
+        .as_ref()
+        .map(AdaptiveCascadeController::summary);
     let mut report = EvalSuiteReport {
         label: if opts.label.trim().is_empty() {
             "omega-v7-eval".into()
@@ -515,6 +556,7 @@ pub fn run_eval_suite_with_hooks(
         suite_version: suite.version.clone(),
         engine: opts.engine.as_str().to_string(),
         summary,
+        adaptive_summary,
         tasks: results,
         markdown: String::new(),
     };
@@ -535,6 +577,7 @@ fn run_single_eval_task(
     task: &EvalTaskSpec,
     opts: &EvalRunOptions,
     hooks: &RepoFixRunHooks,
+    adaptive_fast_threshold: Option<u32>,
 ) -> Result<EvalTaskResult> {
     let start = Instant::now();
     let temp = TempEvalRepo::create(task)?;
@@ -615,7 +658,7 @@ fn run_single_eval_task(
     }
 
     if opts.offline_reference || opts.engine == EvalEngineMode::React {
-        let react_opts = ReactFixOptions {
+        let mut react_opts = ReactFixOptions {
             objective: task.objective.clone(),
             test_command: task.test_command.clone(),
             max_turns: task.max_turns,
@@ -624,6 +667,9 @@ fn run_single_eval_task(
             base,
             ..ReactFixOptions::default()
         };
+        if let Some(threshold) = adaptive_fast_threshold {
+            react_opts.cascade_escalate_after_failures = threshold;
+        }
         let run_report = if opts.offline_reference {
             let backend = Arc::new(ReferenceScriptBackend {
                 turns: Mutex::new(task.reference_turns.clone()),

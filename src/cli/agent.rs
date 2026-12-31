@@ -429,6 +429,8 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             let engine = omega_agent::EvalEngineMode::parse(&args.engine)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let adaptive_routing = omega_agent::AdaptiveCascadeMode::parse(&args.adaptive_routing)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
             let sandbox_mode =
                 SandboxMode::parse(&args.sandbox).map_err(|e| anyhow::anyhow!("{e}"))?;
             let sandbox = SandboxConfig {
@@ -477,6 +479,7 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                     offline_reference: args.offline_reference,
                     max_tokens_per_task: None,
                     max_cost_micros_per_task: None,
+                    adaptive_routing,
                 },
             )
             .map_err(|e| anyhow::anyhow!("{e}"))?;
