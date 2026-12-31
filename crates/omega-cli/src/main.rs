@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod eval_cmd;
+mod v7_cmd;
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
@@ -276,6 +277,12 @@ enum Command {
         #[arg(long)]
         markdown: bool,
     },
+    /// Export a standard A2A Agent Card (`/.well-known/agent.json`) advertising Omega governance & skills (`v7.0`).
+    AgentCard(Box<v7_cmd::AgentCardCliArgs>),
+    /// Run deterministic multi-role isolated orchestration (`Coder` + `L0 Auditor` + `Verifier`) with SHA-256 audit chain (`v7.0`).
+    MultiRoleFix(Box<v7_cmd::MultiRoleFixCliArgs>),
+    /// Run event-driven headless CI / Issue Auto-Fix from a JSON event payload with dry-run PR preview (`v7.0`).
+    CiAutofix(Box<v7_cmd::CiAutofixCliArgs>),
 }
 
 #[derive(Debug, clap::Args)]
@@ -887,6 +894,15 @@ fn main() -> Result<()> {
             markdown,
         } => {
             eval_cmd::handle_eval_compare_cli(&reports, out_md.as_ref(), markdown)?;
+        }
+        Command::AgentCard(args) => {
+            v7_cmd::handle_agent_card_cli(*args)?;
+        }
+        Command::MultiRoleFix(args) => {
+            v7_cmd::handle_multi_role_fix_cli(*args)?;
+        }
+        Command::CiAutofix(args) => {
+            v7_cmd::handle_ci_autofix_cli(*args)?;
         }
     }
     Ok(())

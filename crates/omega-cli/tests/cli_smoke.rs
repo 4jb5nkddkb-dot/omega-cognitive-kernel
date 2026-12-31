@@ -333,3 +333,29 @@ fn omega_agent_cli_eval_and_compare_smoke() {
 
     let _ = std::fs::remove_dir_all(&work);
 }
+
+#[test]
+fn omega_agent_cli_agent_card_smoke() {
+    let bin = env!("CARGO_BIN_EXE_omega-agent");
+    let out = Command::new(bin)
+        .args(["agent-card", "--url", "https://agent.omega.example.com"])
+        .output()
+        .expect("run omega-agent agent-card");
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&out.stdout).expect("parse A2A agent card JSON");
+    assert_eq!(parsed["protocolVersion"], "0.2.5");
+    assert_eq!(parsed["governance"]["forbidUnsafeCode"], true);
+    assert_eq!(parsed["governance"]["lifoRollback"], true);
+    assert!(parsed["skills"].as_array().unwrap().len() >= 5);
+
+    // Non-loopback plaintext HTTP must fail closed.
+    let bad = Command::new(bin)
+        .args(["agent-card", "--url", "http://remote.example.com"])
+        .output()
+        .expect("run omega-agent agent-card insecure");
+    assert!(!bad.status.success());
+}

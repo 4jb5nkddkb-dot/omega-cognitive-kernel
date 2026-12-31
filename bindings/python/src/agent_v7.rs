@@ -354,4 +354,152 @@ impl AgentRuntimeV7 {
         let value = serde_json::to_value(&board)?;
         json_value_to_py(py, &value)
     }
+
+    /// Exports a standard A2A Agent Card (`/.well-known/agent.json`) advertising Omega's
+    /// governance guarantees, built-in skills, and optional repo `SKILL.md` skills.
+    #[pyo3(signature = (service_url = "http://127.0.0.1:8787".to_string(), repo_root = None, name = None, allow_insecure_http = false))]
+    pub fn export_agent_card(
+        &self,
+        py: Python<'_>,
+        service_url: String,
+        repo_root: Option<PathBuf>,
+        name: Option<String>,
+        allow_insecure_http: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let card = omega_cognitive_kernel::agent::build_omega_agent_card(
+            &omega_cognitive_kernel::agent::A2aCardOptions {
+                service_url,
+                name,
+                autonomy_level: self.default_level,
+                allow_insecure_http,
+                repo_root,
+            },
+        )
+        .map_err(PythonBindingError::from)?;
+        let value = serde_json::to_value(&card)?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Runs deterministic multi-role isolated orchestration (`Coder` -> `L0 Independent Auditor`
+    /// -> `Independent Verifier`) driven by Python callbacks with SHA-256 audit chain & rollback.
+    #[pyo3(signature = (repo_root, objective, test_command, coder_callback, auditor_callback = None, max_turns = 8, max_writes = 8, forbid_unsafe_rust = true))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_multi_role_fix_callback(
+        &self,
+        py: Python<'_>,
+        repo_root: PathBuf,
+        objective: String,
+        test_command: Vec<String>,
+        coder_callback: Py<PyAny>,
+        auditor_callback: Option<Py<PyAny>>,
+        max_turns: usize,
+        max_writes: usize,
+        forbid_unsafe_rust: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let coder = Arc::new(PyCallbackBackend {
+            label: "python-coder".into(),
+            callback: coder_callback,
+        });
+        let mut router = ReasoningRouter::new();
+        router.register_backend(ReasoningRole::Fast, Arc::clone(&coder) as _);
+        router.register_backend(ReasoningRole::Planner, coder);
+        let skip_llm_auditor = match auditor_callback {
+            Some(cb) => {
+                router.register_backend(
+                    ReasoningRole::Verifier,
+                    Arc::new(PyCallbackBackend {
+                        label: "python-auditor".into(),
+                        callback: cb,
+                    }),
+                );
+                false
+            }
+            None => true,
+        };
+        let opts = omega_cognitive_kernel::agent::MultiRoleFixOptions {
+            objective,
+            test_command,
+            coder_max_turns: max_turns,
+            coder_max_writes: max_writes,
+            forbid_unsafe_rust,
+            skip_llm_auditor,
+            base: RepoFixOptions {
+                level: self.default_level,
+                ..RepoFixOptions::default()
+            },
+            ..omega_cognitive_kernel::agent::MultiRoleFixOptions::default()
+        };
+        let report = py.detach(move || {
+            omega_cognitive_kernel::agent::run_multi_role_fix_with_router(
+                &repo_root,
+                &opts,
+                Arc::new(router),
+                &RepoFixRunHooks::default(),
+            )
+            .map_err(PythonBindingError::from)
+        })?;
+        let value = serde_json::to_value(&report)?;
+        json_value_to_py(py, &value)
+    }
+
+    /// Runs event-driven headless CI / Issue Auto-Fix driven by a JSON event string and Python
+    /// callbacks, creating an isolated `omega/ci-*` branch, running multi-role audit, committing
+    /// verified changes locally, and returning a safe `dry_run` PR preview by default.
+    #[pyo3(signature = (repo_root, event_json, coder_callback, auditor_callback = None, require_hard_sandbox = false, confirm_pr_create = false))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_ci_autofix_callback(
+        &self,
+        py: Python<'_>,
+        repo_root: PathBuf,
+        event_json: String,
+        coder_callback: Py<PyAny>,
+        auditor_callback: Option<Py<PyAny>>,
+        require_hard_sandbox: bool,
+        confirm_pr_create: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let event: omega_cognitive_kernel::agent::CiAutofixEvent =
+            serde_json::from_str(&event_json)?;
+        let coder = Arc::new(PyCallbackBackend {
+            label: "python-ci-coder".into(),
+            callback: coder_callback,
+        });
+        let mut router = ReasoningRouter::new();
+        router.register_backend(ReasoningRole::Fast, Arc::clone(&coder) as _);
+        router.register_backend(ReasoningRole::Planner, coder);
+        let skip_llm_auditor = match auditor_callback {
+            Some(cb) => {
+                router.register_backend(
+                    ReasoningRole::Verifier,
+                    Arc::new(PyCallbackBackend {
+                        label: "python-ci-auditor".into(),
+                        callback: cb,
+                    }),
+                );
+                false
+            }
+            None => true,
+        };
+        let opts = omega_cognitive_kernel::agent::CiAutofixOptions {
+            require_hard_sandbox,
+            skip_llm_auditor,
+            confirm_pr_create,
+            base: RepoFixOptions {
+                level: self.default_level,
+                ..RepoFixOptions::default()
+            },
+            ..omega_cognitive_kernel::agent::CiAutofixOptions::default()
+        };
+        let report = py.detach(move || {
+            omega_cognitive_kernel::agent::run_ci_autofix_with_router(
+                &repo_root,
+                &event,
+                &opts,
+                Arc::new(router),
+                &RepoFixRunHooks::default(),
+            )
+            .map_err(PythonBindingError::from)
+        })?;
+        let value = serde_json::to_value(&report)?;
+        json_value_to_py(py, &value)
+    }
 }

@@ -245,6 +245,62 @@ pub(crate) enum AgentAction {
         #[arg(long)]
         markdown: bool,
     },
+    /// Export a standard A2A Agent Card (`/.well-known/agent.json`) advertising Omega governance & skills (`v7.0`).
+    AgentCard {
+        /// Public HTTPS or loopback HTTP base URL advertised in the A2A Agent Card.
+        #[arg(long, default_value = "http://127.0.0.1:8787")]
+        url: String,
+        /// Optional agent display name override.
+        #[arg(long)]
+        name: Option<String>,
+        /// Effective autonomy posture advertised in the card.
+        #[arg(long, default_value = "l2_bounded_reversible")]
+        level: String,
+        /// Optional Git repository root to include discovered `SKILL.md` skills.
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Allow plaintext `http://` on non-loopback hosts.
+        #[arg(long)]
+        allow_insecure_http: bool,
+        /// Optional path to write the rendered `agent.json` file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Run deterministic multi-role isolated orchestration (`Coder` + `L0 Auditor` + `Verifier`) with SHA-256 audit chain (`v7.0`).
+    MultiRoleFix(Box<ReactFixArgs>),
+    /// Run event-driven headless CI / Issue Auto-Fix from a JSON event file with dry-run PR preview (`v7.0`).
+    CiAutofix {
+        /// Target Git repository root.
+        #[arg(long)]
+        repo: PathBuf,
+        /// Path to a structured `CiAutofixEvent` JSON payload file.
+        #[arg(long)]
+        event_json: PathBuf,
+        /// Primary LLM wire protocol (`auto`, `openai`, `anthropic`, `gemini`).
+        #[arg(long, default_value = "auto")]
+        llm_provider: String,
+        /// Primary LLM base URL.
+        #[arg(long)]
+        llm_base_url: Option<String>,
+        /// Primary Planner model name.
+        #[arg(long)]
+        llm_model: Option<String>,
+        /// Environment variable holding primary API key.
+        #[arg(long)]
+        llm_api_key_env: Option<String>,
+        /// Require an OS/container hard sandbox fail-closed.
+        #[arg(long)]
+        require_hard_sandbox: bool,
+        /// Explicitly confirm live `gh pr create` execution (omit for safe dry-run preview).
+        #[arg(long)]
+        confirm_pr: bool,
+        /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+        #[arg(long, default_value = "host")]
+        sandbox: String,
+        /// Docker image used when Docker sandbox is active.
+        #[arg(long, default_value = "python:3.12-slim")]
+        sandbox_image: String,
+    },
 }
 
 #[derive(Debug, clap::Args)]

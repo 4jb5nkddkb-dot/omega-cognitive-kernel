@@ -559,6 +559,136 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&board)?);
             }
         }
+        AgentAction::AgentCard {
+            url,
+            name,
+            level,
+            repo,
+            allow_insecure_http,
+            out,
+        } => {
+            let level = parse_autonomy_level(level).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let json_text =
+                omega_agent::render_omega_agent_card_json(&omega_agent::A2aCardOptions {
+                    service_url: url.clone(),
+                    name: name.clone(),
+                    autonomy_level: level,
+                    allow_insecure_http: *allow_insecure_http,
+                    repo_root: repo.clone(),
+                })
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if let Some(ref p) = out {
+                std::fs::write(p, &json_text)?;
+            }
+            println!("{json_text}");
+        }
+        AgentAction::MultiRoleFix(args) => {
+            let level = parse_autonomy_level(&args.level).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let sandbox_mode =
+                SandboxMode::parse(&args.sandbox).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let mut llm = resolve_cli_llm_options(
+                &args.llm_provider,
+                args.llm_base_url.as_deref(),
+                args.llm_model.as_deref(),
+                None,
+                args.llm_api_key_env.as_deref(),
+                60,
+                0,
+                0,
+                args.allow_insecure_http,
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let fast = omega_agent::resolve_cli_fast_tier_options(
+                &args.fast_llm_provider,
+                args.fast_llm_base_url.as_deref(),
+                args.fast_llm_model.as_deref(),
+                args.fast_llm_api_key_env.as_deref(),
+                60,
+                0,
+                0,
+                args.allow_insecure_http,
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            if let (Some(ref mut primary), Some(f)) = (&mut llm, fast) {
+                primary.fast_tier = Some(f);
+            }
+            let report = omega_agent::run_multi_role_fix(
+                &args.repo,
+                &omega_agent::MultiRoleFixOptions {
+                    objective: args.goal.clone(),
+                    test_command: normalize_test_command(&args.test_cmd),
+                    coder_max_turns: args.max_turns,
+                    coder_max_writes: args.max_writes,
+                    repo_subdir: args.repo_subdir.clone(),
+                    max_tokens: args.max_tokens,
+                    max_cost_micros: args.max_cost_micros,
+                    base: RepoFixOptions {
+                        level,
+                        memory_path: None,
+                        llm,
+                        skip_verifier: false,
+                        sandbox: SandboxConfig {
+                            mode: sandbox_mode,
+                            docker_image: args.sandbox_image.clone(),
+                            ..SandboxConfig::default()
+                        },
+                    },
+                    ..omega_agent::MultiRoleFixOptions::default()
+                },
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+        AgentAction::CiAutofix {
+            repo,
+            event_json,
+            llm_provider,
+            llm_base_url,
+            llm_model,
+            llm_api_key_env,
+            require_hard_sandbox,
+            confirm_pr,
+            sandbox,
+            sandbox_image,
+        } => {
+            let event = omega_agent::CiAutofixEvent::load_from(event_json)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let sandbox_mode = SandboxMode::parse(sandbox).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let llm = resolve_cli_llm_options(
+                llm_provider,
+                llm_base_url.as_deref(),
+                llm_model.as_deref(),
+                None,
+                llm_api_key_env.as_deref(),
+                60,
+                0,
+                0,
+                false,
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let report = omega_agent::run_ci_autofix(
+                repo,
+                &event,
+                &omega_agent::CiAutofixOptions {
+                    require_hard_sandbox: *require_hard_sandbox,
+                    confirm_pr_create: *confirm_pr,
+                    base: RepoFixOptions {
+                        level: omega_core::AutonomyLevel::L2BoundedReversible,
+                        memory_path: None,
+                        llm,
+                        skip_verifier: false,
+                        sandbox: SandboxConfig {
+                            mode: sandbox_mode,
+                            docker_image: sandbox_image.clone(),
+                            ..SandboxConfig::default()
+                        },
+                    },
+                    ..omega_agent::CiAutofixOptions::default()
+                },
+            )
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
     }
     Ok(())
 }

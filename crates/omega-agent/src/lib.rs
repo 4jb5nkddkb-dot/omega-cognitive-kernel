@@ -32,8 +32,12 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+/// Standard Agent-to-Agent (A2A) Agent Card (`/.well-known/agent.json`) exporter & validator (`v7.0` Route 3).
+pub mod a2a;
 /// Graded autonomy policy (`L0`–`L4`, default `L2BoundedReversible`) and signed leases.
 pub mod autonomy;
+/// Event-driven Headless CI / Issue Auto-Fix pipeline with multi-role audit evidence (`v7.0` Route 3).
+pub mod ci_autofix;
 /// Authenticated HTTP + SSE human-agent collaboration protocol (`v6.0` Phase 4).
 pub mod collab;
 /// Verifiable coding & safety evaluation harness and leaderboard comparator (`v7.0` Route 2).
@@ -47,6 +51,8 @@ pub mod http_llm;
 pub mod mcp;
 /// Hybrid BM25 + vector memory, Alaya v6 `ParameterizedSkill`, and `NegativeConstraint` store.
 pub mod memory;
+/// Deterministic multi-role isolated orchestration (`Coder` + `L0 Auditor` + `Verifier`) (`v7.0` Route 3).
+pub mod multi_role;
 /// Active `ToolRegistry`, deterministic `ToolPipeline`, and verified `SkillSynthesizer`.
 pub mod orchestrator;
 /// Multimodal perception adapters (real Git repo + browser DOM / vision summaries).
@@ -70,8 +76,17 @@ pub mod sandbox;
 /// Explicit incremental `WorldState`, `StateDelta`, `StatePredicate`, and drift attribution.
 pub mod world;
 
+pub use a2a::{
+    build_omega_agent_card, build_omega_agent_card_for_repo, render_omega_agent_card_json,
+    validate_agent_card, A2aAgentCard, A2aAuthentication, A2aCapabilities, A2aCardOptions,
+    A2aGovernanceExtension, A2aProvider, A2aSkill, A2A_PROTOCOL_VERSION,
+};
 pub use autonomy::{
     ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyLease, AutonomyPolicy,
+};
+pub use ci_autofix::{
+    run_ci_autofix, run_ci_autofix_with_router, CiAutofixEvent, CiAutofixOptions, CiAutofixReport,
+    CiEventKind, MAX_CI_EVENT_BYTES,
 };
 pub use collab::{
     CollabEvent, CollabHub, CollabServer, CollabServerConfig, CollabServerHandle, CollabSnapshot,
@@ -104,6 +119,11 @@ pub use memory::{
     ConsolidationSummary, Embedder, HashedNgramEmbedder, HybridMemoryHit, HybridMemoryStore,
     MemoryKind, MemoryRecord, NegativeConstraint, ParameterizedSkill, SkillStepTemplate,
     DEFAULT_EMBEDDING_DIM,
+};
+pub use multi_role::{
+    render_multi_role_evidence_markdown, run_multi_role_fix, run_multi_role_fix_with_router,
+    verify_multi_role_audit_chain, MultiRoleAuditEntry, MultiRoleAuditVerdict, MultiRoleFixOptions,
+    MultiRoleOutcome, MultiRoleRunReport, MAX_AUDIT_DIFF_BYTES,
 };
 pub use omega_core::contracts::{AutonomyLevel, V6ContractManifest};
 pub use orchestrator::{

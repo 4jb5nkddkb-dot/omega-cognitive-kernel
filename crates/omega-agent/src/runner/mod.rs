@@ -864,7 +864,7 @@ pub(super) fn build_reasoning_router(llm: Option<&RepoFixLlmOptions>) -> Result<
     build_reasoning_router_with_hooks(llm, &RepoFixRunHooks::default())
 }
 
-pub(super) fn build_reasoning_router_with_hooks(
+pub(crate) fn build_reasoning_router_with_hooks(
     llm: Option<&RepoFixLlmOptions>,
     hooks: &RepoFixRunHooks,
 ) -> Result<ReasoningRouter> {
