@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [8.0.0] - 2026-12-31
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v8.0.0.md).
+
+### Phase 1: Durable Multi-Repo Fleet Queue, Bounded Scheduler & `AgentRuntimeV8` (`#602`)
+- **Durable Multi-Repo Job Queue (`crates/omega-agent/src/fleet/store.rs`):** Added `FleetJobStore` with atomic write-rename persistence (`0o600` on Unix), DoS bounds (`MAX_FLEET_JOBS = 512` / `4 MiB`), strict ASCII `job_id` validation, canonical repo root resolution, fail-closed terminal cancellation, and crash-interrupted job recovery (`recover_interrupted_jobs`).
+- **Bounded Concurrent `FleetScheduler` (`crates/omega-agent/src/fleet/mod.rs`):** Coordinates `1..=8` concurrent workers across distinct repositories with per-canonical-repo exclusive locks, global Fleet KillSwitch (`with_kill_switch` / `trip_kill_switch`), and cumulative Fleet token/cost caps (`max_fleet_tokens`, `max_fleet_cost_micros`).
+- **Dual CLI, Python SDK & Version-Agnostic Eval Headings:** Added `fleet <enqueue|list|status|cancel|recover|run-batch>` to both `omega-agent` and `omega-kernel agent`, created Python `AgentRuntimeV8` + PEP 561 stubs (`bindings/python/src/agent_v8.rs`), and updated Eval Markdown headings to `# Omega Evaluation Report` / `# Omega Benchmark Leaderboard`.
+
+### Phase 2: Federated A2A `v0.2.5` Multi-Agent Discovery, Governance Router & Failover (`#603`)
+- **Governance-Verified Federated A2A Router (`crates/omega-agent/src/federation/{mod,types,tests}.rs`):** Added `FederatedGovernancePolicy` (evaluating remote `/.well-known/agent.json` for `forbidUnsafeCode`, `lifoRollback`, optional `multiRoleAudit` / `hardSandboxAvailable`, protocol version, and `max_autonomy_level` ceiling), `FederatedPeerSpec` (env-var-only `bearer_token_env`, HTTPS/loopback enforcement, atomic `0o600` persistence), and `FederatedAgentRegistry` with skill routing, mandatory `verify_a2a_task_chain` verification, and automatic failover on KillSwitch (`-32003`) or tamper detection.
+- **Live Ephemeral Port Reporting & Dual-Server Proof (`crates/omega-agent/src/collab.rs`, `tests/v80_federated_a2a_fleet.rs`):** Updated `CollabServer::start` to advertise the bound `local_addr` in Agent Cards; added dual CLI `federation <add-peer|list|discover|dispatch>`, `AgentRuntimeV8.federation_*` Python APIs, and live dual-`CollabServer` loopback integration testing.
+
+### Phase 3: Unified Control Tower Console, Omega Studio `v8.0` Panel & Security Suite (`#604`)
+- **Unified Control Tower HTTP API & CSP-Hardened HTML Console (`crates/omega-agent/src/control_tower.rs`, `collab.rs`):** Mounted authenticated `/tower` (zero-JS dark-mode HTML with strict `Content-Security-Policy`, `X-Frame-Options: DENY`, and `escape_html` XSS escaping), `/api/v8/tower/summary`, `/api/v8/fleet/{jobs,enqueue,cancel,kill-switch}`, and `/api/v8/federation/peers` behind constant-time SHA-256 Bearer auth & CSRF defenses.
+- **Omega Studio `v8.0` Fleet & Federation Panel (`src/bin/omega_dashboard/studio/v8_fleet.rs`):** Added collapsible `v8.0 Fleet Queue & Federated Control Tower` panel in `Agent Studio` with goal enqueueing, queue cancel/refresh, global Fleet KillSwitch toggle, env-var-only peer registration, and non-blocking background peer discovery.
+- **Adversarial Security Regression Suite (`crates/omega-agent/tests/v80_security_regression.rs`):** Proves `401` auth enforcement, `403` CSRF blocking, strict CSP + XSS escaping, `400` bad input rejections, atomic Control Tower -> `FleetScheduler` KillSwitch halt, and autonomy ceiling enforcement — while maintaining **0 non-test production `.rs` files `>= 1,000` LOC** and zero new dependencies.
+
 ## [7.1.0] - 2026-12-31
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v7.1.0.md).
