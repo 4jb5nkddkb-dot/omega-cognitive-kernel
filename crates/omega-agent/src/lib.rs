@@ -175,9 +175,12 @@ pub use mcp::{
     MAX_MCP_TOOLS_PER_SERVER, MCP_PROTOCOL_VERSION,
 };
 pub use memory::{
-    ConsolidationSummary, Embedder, HashedNgramEmbedder, HybridMemoryHit, HybridMemoryStore,
-    MemoryKind, MemoryRecord, NegativeConstraint, ParameterizedSkill, SkillStepTemplate,
-    DEFAULT_EMBEDDING_DIM,
+    render_fenced_recall_prompt, ConsolidationSummary, CrossRepoMemoryGraph, CrossRepoRecallHit,
+    Embedder, EpisodeGraphInput, EpisodeRecordReceipt, HashedNgramEmbedder, HybridMemoryHit,
+    HybridMemoryStore, MemoryGraphEdge, MemoryGraphEdgeKind, MemoryGraphNode, MemoryGraphNodeKind,
+    MemoryGraphStats, MemoryKind, MemoryRecord, NegativeConstraint, ParameterizedSkill,
+    SkillStepTemplate, DEFAULT_EMBEDDING_DIM, DEFAULT_MEMORY_GRAPH_PROMPT_BYTES,
+    MAX_MEMORY_GRAPH_BYTES, MAX_MEMORY_GRAPH_EDGES, MAX_MEMORY_GRAPH_NODES,
 };
 pub use multi_role::{
     render_multi_role_evidence_markdown, run_multi_role_fix, run_multi_role_fix_with_hooks,
