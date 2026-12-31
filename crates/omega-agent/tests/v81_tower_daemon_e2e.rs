@@ -129,7 +129,8 @@ fn v81_tower_daemon_auto_drains_fleet_discovers_live_peer_streams_sse_and_halts_
     );
     assert_eq!(st_enq, 200);
 
-    // 4. Wait up to 5s for background Fleet worker & Federation discovery loops.
+    // 4. Wait up to 5s for background Fleet worker & Federation discovery loops,
+    // including their post-cycle counters and Control Tower SSE event emissions.
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         let job_done = daemon
@@ -140,10 +141,21 @@ fn v81_tower_daemon_auto_drains_fleet_discovers_live_peer_streams_sse_and_halts_
             .federation()
             .get_peer("live-peer-1")
             .is_some_and(|p| p.health == FederatedPeerHealth::Healthy);
-        if job_done && peer_healthy {
+        let events = daemon.hub().events_since(0);
+        let has_batch_event = events.iter().any(|e| e.kind == "fleet_batch_completed");
+        let has_disc_event = events
+            .iter()
+            .any(|e| e.kind == "federation_health_refreshed");
+        if job_done
+            && peer_healthy
+            && daemon.batches_processed() >= 1
+            && daemon.discovery_cycles() >= 1
+            && has_batch_event
+            && has_disc_event
+        {
             break;
         }
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(Duration::from_millis(25));
     }
 
     assert_eq!(

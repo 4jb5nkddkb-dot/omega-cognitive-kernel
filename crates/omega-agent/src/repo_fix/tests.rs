@@ -1,6 +1,7 @@
 //! Unit & security tests for `CreateBranch` and scoped `GitCommitLocal` transactional rollback.
 
 use super::*;
+use crate::PlanNodeStatus;
 use std::process::Command;
 
 fn temp_git_repo(prefix: &str) -> PathBuf {
