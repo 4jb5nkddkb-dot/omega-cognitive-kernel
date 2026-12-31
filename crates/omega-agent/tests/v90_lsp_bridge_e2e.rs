@@ -316,7 +316,7 @@ fn live_stdio_lsp_client_enforces_confinement_scrubs_secrets_and_powers_react_to
 
     let opts = ReactFixOptions {
         objective: "Fix compute_price so compute_price(100) == 110".into(),
-        test_command: vec![python, "test_pricing.py".into()],
+        test_command: vec![python, "-B".into(), "test_pricing.py".into()],
         max_turns: 6,
         max_write_actions: 4,
         lsp_server_override: Some(spec),
@@ -335,8 +335,9 @@ fn live_stdio_lsp_client_enforces_confinement_scrubs_secrets_and_powers_react_to
     .expect("react run");
     assert!(
         matches!(report.outcome, ReactRunOutcome::Completed { .. }),
-        "expected Completed, got: {:?}",
-        report.outcome
+        "expected Completed, got: {:?} (turns: {:?})",
+        report.outcome,
+        report.turns
     );
     assert!(report.final_test_passed);
     let prompts = backend.seen_prompts.lock().unwrap();
