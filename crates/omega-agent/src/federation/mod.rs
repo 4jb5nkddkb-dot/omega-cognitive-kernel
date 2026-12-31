@@ -11,7 +11,7 @@
 //! - **Fail-closed transport**: enforces `https://` for non-loopback peers, blocks userinfo
 //!   `@` / query `?`, disables HTTP redirects (`max_redirects = 0`), and caps payloads at
 //!   [`MAX_FEDERATION_RESPONSE_BYTES`].
-//! - **Governance gate**: remote Agent Cards failing [`validate_agent_card`] or the local
+//! - **Governance gate**: remote Agent Cards failing [`crate::a2a::validate_agent_card`] or the local
 //!   [`FederatedGovernancePolicy`] (e.g., missing `forbidUnsafeCode` or `lifoRollback`) are
 //!   marked [`FederatedPeerHealth::RejectedPolicy`] and never receive tasks.
 //! - **Tamper-evident responses**: every returned [`A2aTask`] is verified with
