@@ -951,6 +951,7 @@ class AgentRuntimeV7:
         fast_llm_api_key_env: str | None = None,
         sandbox_mode: str = "host",
         allow_insecure_http: bool = False,
+        adaptive_routing: str = "keep",
     ) -> dict[str, Any]: ...
     def compare_eval_reports(self, reports_json: list[str]) -> dict[str, Any]: ...
     def export_agent_card(
@@ -960,6 +961,8 @@ class AgentRuntimeV7:
         name: str | None = None,
         allow_insecure_http: bool = False,
     ) -> dict[str, Any]: ...
+    def a2a_rpc(self, request_json: str) -> dict[str, Any]: ...
+    def trip_a2a_kill_switch(self, reason: str) -> None: ...
     def run_multi_role_fix_callback(
         self,
         repo_root: str | PathLike[str],

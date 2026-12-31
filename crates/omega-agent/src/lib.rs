@@ -34,6 +34,10 @@
 
 /// Standard Agent-to-Agent (A2A) Agent Card (`/.well-known/agent.json`) exporter & validator (`v7.0` Route 3).
 pub mod a2a;
+/// Live A2A `v0.2.5` JSON-RPC 2.0 execution control plane (`tasks/send`, `get`, `cancel`, `sendSubscribe`) (`v7.1` Track B).
+pub mod a2a_server;
+/// Bounded online adaptive cascade routing controller (`Keep` / `Shadow` / `Active`) (`v7.1` Track B).
+pub mod adaptive_router;
 /// Graded autonomy policy (`L0`–`L4`, default `L2BoundedReversible`) and signed leases.
 pub mod autonomy;
 /// Event-driven Headless CI / Issue Auto-Fix pipeline with multi-role audit evidence (`v7.0` Route 3).
@@ -80,6 +84,17 @@ pub use a2a::{
     build_omega_agent_card, build_omega_agent_card_for_repo, render_omega_agent_card_json,
     validate_agent_card, A2aAgentCard, A2aAuthentication, A2aCapabilities, A2aCardOptions,
     A2aGovernanceExtension, A2aProvider, A2aSkill, A2A_PROTOCOL_VERSION,
+};
+pub use a2a_server::{
+    a2a_execution_error, dispatch_a2a_jsonrpc, verify_a2a_task_chain, A2aArtifact,
+    A2aDispatchReply, A2aExecutionOutcome, A2aGovernanceProof, A2aMessage, A2aPart, A2aTask,
+    A2aTaskExecutor, A2aTaskState, A2aTaskStatus, A2aTaskStore, MAX_A2A_REQUEST_BYTES,
+    MAX_A2A_TASKS, MAX_A2A_TEXT_BYTES,
+};
+pub use adaptive_router::{
+    AdaptiveCascadeAction, AdaptiveCascadeAuditEntry, AdaptiveCascadeController,
+    AdaptiveCascadeMode, AdaptiveCascadePolicy, AdaptiveCascadeSummary, CascadeEpisodeOutcome,
+    MAX_ADAPTIVE_AUDIT_ENTRIES, MAX_ADAPTIVE_CASCADE_WINDOW,
 };
 pub use autonomy::{
     ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyLease, AutonomyPolicy,

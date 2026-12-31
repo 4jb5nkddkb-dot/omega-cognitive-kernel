@@ -134,6 +134,7 @@ pub struct CollabHub {
     event_seq: AtomicU64,
     guidance_seq: AtomicU64,
     plan_store: Option<Arc<dyn PlanStore>>,
+    a2a_store: crate::a2a_server::A2aTaskStore,
 }
 
 impl Default for CollabHub {
@@ -159,6 +160,7 @@ impl CollabHub {
             event_seq: AtomicU64::new(0),
             guidance_seq: AtomicU64::new(0),
             plan_store,
+            a2a_store: crate::a2a_server::A2aTaskStore::new(),
         })
     }
 
@@ -177,7 +179,20 @@ impl CollabHub {
             event_seq: AtomicU64::new(0),
             guidance_seq: AtomicU64::new(0),
             plan_store,
+            a2a_store: crate::a2a_server::A2aTaskStore::new(),
         }
+    }
+
+    /// Returns the embedded bounded A2A task store for registering executors or inspecting tasks.
+    pub fn a2a_store(&self) -> &crate::a2a_server::A2aTaskStore {
+        &self.a2a_store
+    }
+
+    pub(crate) fn emit_a2a_event(&self, task_id: &str, state: &str) {
+        self.emit_event(
+            "a2a_task_updated",
+            json!({ "task_id": task_id, "state": state }),
+        );
     }
 
     /// Returns a point-in-time [`CollabSnapshot`].
@@ -793,6 +808,10 @@ fn handle_connection(stream: &mut TcpStream, cfg: &CollabServerConfig, hub: &Col
                 );
             }
         },
+        ("POST", "/a2a") | ("POST", "/") => {
+            let reply = crate::a2a_server::dispatch_a2a_jsonrpc(hub, &req.body);
+            crate::a2a_server::write_a2a_http_reply(stream, &reply);
+        }
         ("POST", "/api/v6/kill-switch") => {
             let reason = serde_json::from_slice::<Value>(&req.body)
                 .ok()

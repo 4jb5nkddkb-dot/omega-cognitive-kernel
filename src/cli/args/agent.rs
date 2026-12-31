@@ -374,6 +374,9 @@ pub(crate) struct EvalArgs {
     /// Print Markdown summary instead of JSON to stdout.
     #[arg(long)]
     pub(crate) markdown: bool,
+    /// Bounded online adaptive cascade routing mode (`keep`, `shadow`, `active`).
+    #[arg(long, default_value = "keep")]
+    pub(crate) adaptive_routing: String,
 }
 
 #[derive(Debug, clap::Args)]
