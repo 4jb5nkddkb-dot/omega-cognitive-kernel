@@ -44,6 +44,8 @@ pub mod autonomy;
 pub mod ci_autofix;
 /// Authenticated HTTP + SSE human-agent collaboration protocol (`v6.0` Phase 4).
 pub mod collab;
+/// Structured compiler/test diagnostics parser & workspace symbol reference lookup (`v7.1` Track C).
+pub mod diagnostics;
 /// Verifiable coding & safety evaluation harness and leaderboard comparator (`v7.0` Route 2).
 pub mod eval;
 /// End-to-end bounded autonomous `PlanGraph` executor with checkpoint rollback & replanning.
@@ -107,6 +109,11 @@ pub use collab::{
     CollabEvent, CollabHub, CollabServer, CollabServerConfig, CollabServerHandle, CollabSnapshot,
     GuidanceMessage,
 };
+pub use diagnostics::{
+    find_symbol_references, parse_compiler_diagnostics, run_structured_diagnostics,
+    DiagnosticSeverity, DiagnosticsReport, StructuredDiagnostic, SymbolReferenceHit,
+    MAX_DIAGNOSTIC_TAIL_BYTES, MAX_STRUCTURED_DIAGNOSTICS,
+};
 pub use eval::{
     builtin_eval_suite, compare_eval_reports, expanded_eval_suite, load_eval_report_file,
     render_eval_report_markdown, render_leaderboard_markdown, resolve_eval_suite, run_eval_suite,
@@ -136,9 +143,10 @@ pub use memory::{
     DEFAULT_EMBEDDING_DIM,
 };
 pub use multi_role::{
-    render_multi_role_evidence_markdown, run_multi_role_fix, run_multi_role_fix_with_router,
-    verify_multi_role_audit_chain, MultiRoleAuditEntry, MultiRoleAuditVerdict, MultiRoleFixOptions,
-    MultiRoleOutcome, MultiRoleRunReport, MAX_AUDIT_DIFF_BYTES,
+    render_multi_role_evidence_markdown, run_multi_role_fix, run_multi_role_fix_with_hooks,
+    run_multi_role_fix_with_router, verify_multi_role_audit_chain, MultiRoleAuditEntry,
+    MultiRoleAuditVerdict, MultiRoleFixOptions, MultiRoleOutcome, MultiRoleRunReport,
+    MAX_AUDIT_DIFF_BYTES,
 };
 pub use omega_core::contracts::{AutonomyLevel, V6ContractManifest};
 pub use orchestrator::{

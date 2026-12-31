@@ -763,9 +763,9 @@ impl StudioPanelState {
             detail: format!("launching {label} on {}", repo_root.display()),
         });
 
-        let react_turns = (self.v7_cascade.execution_mode
-            == v7_cascade::StudioExecutionMode::ReactMultiTurn)
-            .then_some(self.v7_cascade.react_max_turns);
+        let exec_mode = self.v7_cascade.execution_mode;
+        let max_turns = self.v7_cascade.react_max_turns;
+        let mr_visual_slot = Arc::clone(&self.v7_cascade.last_multi_role);
 
         thread::spawn(move || {
             let run_start = Instant::now();
@@ -778,12 +778,23 @@ impl StudioPanelState {
                     let _ = token_tx.send(delta.to_string());
                 })),
             };
-            let result = match react_turns {
-                Some(turns) => {
-                    v7_cascade::run_react_as_plan_report(&repo_root, &opts, turns, &hooks)
+            let result = match exec_mode {
+                v7_cascade::StudioExecutionMode::PlanGraph => {
+                    run_repo_fix_goal_with_hooks(&repo_root, &state_path, &opts, &hooks)
+                        .map_err(|e| format!("{e}"))
                 }
-                None => run_repo_fix_goal_with_hooks(&repo_root, &state_path, &opts, &hooks)
-                    .map_err(|e| format!("{e}")),
+                v7_cascade::StudioExecutionMode::ReactMultiTurn => {
+                    v7_cascade::run_react_as_plan_report(&repo_root, &opts, max_turns, &hooks)
+                }
+                v7_cascade::StudioExecutionMode::MultiRoleAudited => {
+                    v7_cascade::run_multi_role_as_plan_report(
+                        &repo_root,
+                        &opts,
+                        max_turns,
+                        &hooks,
+                        &mr_visual_slot,
+                    )
+                }
             };
             let _ = tx.send(StudioRunFinished {
                 repo_root,
