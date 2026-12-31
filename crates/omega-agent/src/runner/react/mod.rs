@@ -92,6 +92,8 @@ pub struct ReactFixOptions {
     pub cascade_escalate_after_failures: u32,
     /// Optional explicit LSP server override for `lsp_definition` / `lsp_references` ReAct tools (`v9.0`).
     pub lsp_server_override: Option<crate::lsp::LspServerSpec>,
+    /// Optional shared cross-repository episodic memory graph path for recall & learning (`v9.0`).
+    pub memory_graph_path: Option<PathBuf>,
     /// Shared autonomy, memory, sandbox, and LLM routing options.
     pub base: RepoFixOptions,
 }
@@ -112,6 +114,7 @@ impl Default for ReactFixOptions {
             allow_repo_mcp: false,
             cascade_escalate_after_failures: 2,
             lsp_server_override: None,
+            memory_graph_path: None,
             base: RepoFixOptions::default(),
         }
     }
@@ -314,7 +317,7 @@ pub fn run_repo_fix_react_with_router(
     // Optional ecosystem config discovery (`AGENTS.md`, `CLAUDE.md`, `SKILL.md`).
     let mut loaded_instructions = Vec::new();
     let mut loaded_skills = Vec::new();
-    let ecosystem_block = if opts.auto_load_repo_config {
+    let mut ecosystem_block = if opts.auto_load_repo_config {
         let eco = load_repo_ecosystem_config_with_handler(&handler)?;
         loaded_instructions = eco
             .instructions
@@ -330,6 +333,27 @@ pub fn run_repo_fix_react_with_router(
     } else {
         String::new()
     };
+
+    let repo_label = repo_root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("repo")
+        .to_string();
+    if let Some(ref graph_path) = opts.memory_graph_path {
+        if let Ok(graph) = crate::memory::CrossRepoMemoryGraph::load_or_default(graph_path) {
+            let hits = graph.recall_cross_repo(&opts.objective, Some(&repo_label), 3);
+            let fenced = crate::memory::render_fenced_recall_prompt(
+                &hits,
+                crate::memory::DEFAULT_MEMORY_GRAPH_PROMPT_BYTES,
+            );
+            if !fenced.is_empty() {
+                if !ecosystem_block.is_empty() {
+                    ecosystem_block.push('\n');
+                }
+                ecosystem_block.push_str(&fenced);
+            }
+        }
+    }
 
     // Optional isolated branch creation before mutating anything.
     let mut branch_created = None;
@@ -603,6 +627,25 @@ pub fn run_repo_fix_react_with_router(
                     status: "verified".into(),
                     detail: truncate_utf8_boundary(&summary, 240).to_string(),
                 });
+                if let Some(ref graph_path) = opts.memory_graph_path {
+                    if let Ok(mut graph) =
+                        crate::memory::CrossRepoMemoryGraph::load_or_default(graph_path)
+                    {
+                        let _ = graph.record_episode(crate::memory::EpisodeGraphInput {
+                            episode_id: None,
+                            repo_id: repo_label.clone(),
+                            objective: opts.objective.clone(),
+                            succeeded: true,
+                            summary: summary.clone(),
+                            patterns: Vec::new(),
+                            fix_recipe: Some(summary.clone()),
+                            files_touched: modified_files.iter().cloned().collect(),
+                            tags: Vec::new(),
+                            timestamp_epoch_secs: None,
+                        });
+                        let _ = graph.save_to(graph_path);
+                    }
+                }
                 return Ok(ReactRunReport {
                     outcome: ReactRunOutcome::Completed { summary },
                     turns_executed: turns.len(),

@@ -7,10 +7,17 @@
 //! inspectable, bounded by TTL, cryptographically fingerprinted, and revocable.
 
 mod embedder;
+mod graph;
 mod skills;
 
 pub(crate) use embedder::{compute_bm25_scores, cosine_similarity, dense_ranks, tokenize};
 pub use embedder::{Embedder, HashedNgramEmbedder, DEFAULT_EMBEDDING_DIM};
+pub use graph::{
+    render_fenced_recall_prompt, CrossRepoMemoryGraph, CrossRepoRecallHit, EpisodeGraphInput,
+    EpisodeRecordReceipt, MemoryGraphEdge, MemoryGraphEdgeKind, MemoryGraphNode,
+    MemoryGraphNodeKind, MemoryGraphStats, DEFAULT_MEMORY_GRAPH_PROMPT_BYTES,
+    MAX_MEMORY_GRAPH_BYTES, MAX_MEMORY_GRAPH_EDGES, MAX_MEMORY_GRAPH_NODES,
+};
 pub use skills::{ParameterizedSkill, SkillStepTemplate};
 
 use omega_core::{OmegaError, Result};
