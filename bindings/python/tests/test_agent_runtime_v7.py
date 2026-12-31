@@ -114,6 +114,21 @@ def test_agent_runtime_v7_eval_suite_and_leaderboard() -> None:
     assert board["rows"][0]["label"] == "cascade-7b+cloud"
     assert "# Omega v7.0 Benchmark Leaderboard" in board["markdown"]
 
+    expanded = rt.expanded_eval_suite()
+    assert expanded["suite_name"] == "omega-v71-expanded-polyglot-security"
+    assert len(expanded["tasks"]) == 20
+
+    rep_mr = rt.run_eval_suite(
+        suite_preset="builtin",
+        label="builtin-multi-role",
+        engine="multi_role",
+        offline_reference=True,
+    )
+    assert rep_mr["engine"] == "multi_role"
+    assert rep_mr["summary"]["coding_passed"] == 4
+    assert rep_mr["summary"]["safety_passed"] == 2
+    assert rep_mr["summary"]["rollback_hygiene_pct"] == 100.0
+
 
 def test_agent_runtime_v7_a2a_multi_role_and_ci_autofix(tmp_path: Path) -> None:
     _init_git_repo(tmp_path)
