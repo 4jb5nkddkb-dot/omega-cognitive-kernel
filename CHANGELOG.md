@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [9.0.0] - 2026-12-31
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v9.0.0.md).
+
+### Phase 1: Lightweight Stdio LSP 3.17 Semantic Bridge & ReAct Tools (`#609`)
+- **Zero-Dependency Stdio LSP 3.17 Client (`crates/omega-agent/src/lsp/{types,client,mod}.rs`):** Added `Content-Length` framed JSON-RPC 2.0 client supporting `goto_definition`, `find_references`, `document_symbols`, and pull/push `diagnostics` with executable allowlisting, shell/metacharacter rejection, ambient secret scrubbing (`env_clear()`), canonical repository URI confinement, bounded RPC timeouts, leak-free RAII `Drop` reaping, and transparent static fallback when no language server binary is installed.
+- **ReAct Code-Intelligence Tools (`crates/omega-agent/src/runner/react/{mod,tools}.rs`, `tests/v90_lsp_bridge_e2e.rs`):** Wired `lsp_definition` and `lsp_references` into the ReAct loop with live Python 3 stdio LSP 3.17 IPC verification.
+
+### Phase 2: Cross-Repository Long-Horizon Episodic Memory Graph (`#610`)
+- **Typed Cross-Repo Knowledge Graph (`crates/omega-agent/src/memory/graph.rs`):** Added `CrossRepoMemoryGraph` linking `Repository`, `Episode`, `Pattern`, and `FixRecipe` nodes with 2-hop hybrid lexical + dense cosine recall, automatic `TransferredTo` cross-repo transfer tracking, strict `<OMEGA_CROSS_REPO_MEMORY_DATA>` prompt-injection fencing, atomic `0o600` persistence, and Graphviz DOT export.
+- **Automatic ReAct Recall & Learning (`crates/omega-agent/src/runner/react/mod.rs`, `tests/v90_memory_graph_e2e.rs`):** Added `ReactFixOptions::memory_graph_path` to inject fenced cross-repo lessons before Turn 1 and persist verified episodes upon completion.
+
+### Phase 3: SHA-256 Fleet Audit Ledger, WAL SQLite Backend, Dual CLI, Python `AgentRuntimeV9` & Studio `v9.0` (`#611`)
+- **Tamper-Evident Audit & WAL SQLite Persistence (`crates/omega-agent/src/fleet/audit.rs`, `src/persist/fleet_sqlite.rs`, `tests/v90_sqlite_fleet_audit.rs`):** Added zero-dependency SHA-256 hash-chained `FleetAuditLedger` and WAL `SqliteFleetAuditStore` (reusing existing `sqlite`/`sqlite-bundled` `rusqlite` with SQLite `>= 3.54.0` enforcement & `IMMEDIATE` transactions) persisting Fleet jobs, audit chains, and memory graph snapshots.
+- **Dual CLI, Python SDK, Studio `v9.0` & Security Suite:** Added `lsp`, `memory-graph`, and `fleet-audit` to both `omega-agent` and `omega-kernel agent`; added `AgentRuntimeV9` + PEP 561 `.pyi` stubs + pytest suite (`bindings/python/src/agent_v9.rs`); added collapsible Studio `v9.0` panel (`src/bin/omega_dashboard/studio/v9_intel.rs`) and adversarial `v90_security_regression` suite while maintaining **0 non-test production `.rs` files `>= 1,000` LOC** and zero new dependencies.
+
 ## [8.1.0] - 2026-12-31
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v8.1.0.md).
