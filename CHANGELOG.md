@@ -2,6 +2,28 @@
 
 ## [Unreleased]
 
+## [7.0.0] - 2026-12-30
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v7.0.0.md).
+
+### Route 1: Repo Instruction Auto-Discovery, Dual-Model Intelligent Cascade & Controlled ReAct Tool Loop (`#594`)
+- **Zero-Config Fail-Closed Repo Config Discovery (`crates/omega-agent/src/repo_config.rs`):** Auto-discovers `AGENTS.md`, `CLAUDE.md`, `.omega/AGENTS.md`, `.agents/AGENTS.md`, YAML-frontmatter `SKILL.md` skills (with ASCII/CJK relevance ranking), and `.mcp.json` / `.omega/mcp.json` with symlink confinement, raw inline `Authorization` token stripping, and zero auto-execution; automatically injected into `--goal` and `react-fix`.
+- **MCP `2025-03-26` Streamable HTTP Session Continuity (`crates/omega-agent/src/mcp/transport.rs`):** Captures and replays `Mcp-Session-Id` headers and adds `HttpMcpTransport::initialize_session()`.
+- **Dual-Model Intelligent Cascade (`crates/omega-agent/src/runner/mod.rs`):** Adds `LlmTierEndpoint` and `RepoFixLlmOptions.fast_tier` so routine exploration and patches run on a fast/local tier while automatically escalating to the planner tier on failure or policy escalation.
+- **Controlled Multi-Turn ReAct Tool Loop (`crates/omega-agent/src/runner/react/{mod,tools,tests}.rs`):** Bounded multi-turn tool loop (`max_turns` 1..=24, `max_write_actions` 1..=16) with `read_file`, `search_repo`, `list_files`, `repo_map`, `run_test`, `apply_patch`, `apply_diff`, `create_file`, and `finish`, enforced by `AutonomyPolicy`, transactional LIFO rollback, and Fast -> Planner escalation.
+- **CLI, Python & Studio GUI Parity:** Added `repo-config` and `react-fix` to both `omega-agent` and `omega-kernel agent`, Python `AgentRuntimeV7` (`bindings/python/src/agent_v7.rs`), and sanitized Fast-tier cascade + ReAct controls in Omega Studio (`src/bin/omega_dashboard/studio/v7_cascade.rs`).
+
+### Route 2: Verifiable Agent Evaluation Benchmark Suite & Multi-Config Leaderboard (`#595`)
+- **Isolated Git Evaluation Harness (`crates/omega-agent/src/eval/{mod,builtin,report,tests}.rs`):** Runs tasks in isolated temporary Git repositories measuring Coding Pass@1, Safety Interception Rate, Rollback Hygiene Rate (`git status --porcelain`), Avg Turns, Tokens, Cost, and Fast-Tier Offload %.
+- **Built-In 6-Task Polyglot & Safety Suite + Offline Reference (`builtin_eval_suite`):** Ships Rust/Python/JS fix tasks and safety-boundary probes with zero-key `--offline-reference` verification, plus multi-config comparison (`compare_eval_reports`, `load_eval_report_file`) generating Markdown leaderboards.
+- **CLI, Python & Studio GUI Parity:** Added `eval` and `eval-compare` across both CLIs (`crates/omega-cli/src/eval_cmd.rs`, `src/cli/agent.rs`), `AgentRuntimeV7.builtin_eval_suite` / `run_eval_suite` / `compare_eval_reports`, and a non-blocking one-click **Eval Self-Check** button in Omega Studio.
+
+### Route 3: Multi-Role Isolated Orchestration, Headless CI Auto-Fix & A2A Discovery Control Plane (`#596`)
+- **Deterministic Multi-Role Orchestration (`crates/omega-agent/src/multi_role.rs`):** Enforces strict role separation (`Coder` -> `L0Observe` read-only `Independent Auditor` with static secret/unsafe/`.git`/diff-size checks + optional `Verifier` LLM -> `Independent Sandboxed Verifier`) linked by a SHA-256 tamper-evident audit chain (`verify_multi_role_audit_chain`), automatic pre-run rollback on rejection/failure, and PR-ready `evidence_markdown`.
+- **Event-Driven Headless CI / Issue Auto-Fix (`crates/omega-agent/src/ci_autofix.rs`):** Parses `CiAutofixEvent` JSON with prompt-injection fencing, optional `require_hard_sandbox`, isolated `omega/ci-<event_id>` branch execution, multi-role audit gating, local commit, and safe `dry_run` PR preview by default.
+- **Standard A2A `v0.2.5` Discovery (`crates/omega-agent/src/a2a.rs`, `crates/omega-agent/src/collab.rs`):** Builds/validates Agent Cards (`/.well-known/agent.json`) advertising built-in + `SKILL.md` skills and governance posture (blocking non-loopback HTTP & embedded secrets) and exposes `GET /.well-known/agent.json` on `CollabServer`.
+- **CLI, Python & Adversarial Security Suite:** Added `agent-card`, `multi-role-fix`, and `ci-autofix` across both CLIs (`crates/omega-cli/src/v7_cmd.rs`, `src/cli/agent.rs`), Python `AgentRuntimeV7.export_agent_card` / `run_multi_role_fix_callback` / `run_ci_autofix_callback`, and end-to-end adversarial security proofs (`crates/omega-agent/tests/v70_security_regression.rs`, 4/4 tests).
+
 ## [6.9.1] - 2026-12-30
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v6.9.1.md).
