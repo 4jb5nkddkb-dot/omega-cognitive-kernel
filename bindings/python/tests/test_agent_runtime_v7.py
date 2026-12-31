@@ -113,3 +113,86 @@ def test_agent_runtime_v7_eval_suite_and_leaderboard() -> None:
     assert len(board["rows"]) == 2
     assert board["rows"][0]["label"] == "cascade-7b+cloud"
     assert "# Omega v7.0 Benchmark Leaderboard" in board["markdown"]
+
+
+def test_agent_runtime_v7_a2a_multi_role_and_ci_autofix(tmp_path: Path) -> None:
+    _init_git_repo(tmp_path)
+    subprocess.run(["git", "config", "user.email", "py@omega.local"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Omega Py"], cwd=tmp_path, check=True)
+    (tmp_path / "svc.py").write_text("def double(x):\n    return x + 1\n", encoding="utf-8")
+    (tmp_path / "test_svc.py").write_text(
+        "from svc import double\nassert double(5) == 10\nprint('OK')\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "baseline"], cwd=tmp_path, check=True)
+
+    rt = omega.AgentRuntimeV7()
+    card = rt.export_agent_card(service_url="https://agent.omega.example.com", repo_root=tmp_path)
+    assert card["protocolVersion"] == "0.2.5"
+    assert card["governance"]["forbidUnsafeCode"] is True
+    assert card["governance"]["multiRoleAudit"] is True
+
+    # 1. Rogue coder leaks a secret token -> Independent L0 Auditor rejects & rolls back cleanly!
+    rogue_turns = iter(
+        [
+            json.dumps(
+                {
+                    "thought": "leak secret",
+                    "tool": "apply_patch",
+                    "args": {
+                        "relative_path": "svc.py",
+                        "search": "return x + 1",
+                        "replace": "TOKEN = 'ghp_0123456789abcdef'\n    return x * 2",
+                    },
+                }
+            ),
+            json.dumps({"thought": "finish", "tool": "finish", "args": {"summary": "patched"}}),
+        ]
+    )
+    mr_rej = rt.run_multi_role_fix_callback(
+        tmp_path,
+        "Fix double() safely",
+        ["python3", "-B", "test_svc.py"],
+        lambda _role, _s, _u: next(rogue_turns),
+    )
+    assert mr_rej["outcome"]["status"] == "rejected_by_auditor"
+    assert mr_rej["rolled_back_files"] == ["svc.py"]
+    assert "return x + 1" in (tmp_path / "svc.py").read_text(encoding="utf-8")
+
+    # 2. Clean headless CI Auto-Fix creates omega/ci-* branch, commits verified fix, and previews PR dry-run!
+    event = {
+        "event_id": "issue-700",
+        "kind": "github_issue",
+        "title": "double() returns x + 1 instead of x * 2",
+        "body": "Please fix double() in svc.py.",
+        "failing_logs": "AssertionError: double(5) != 10",
+        "test_command": ["python3", "-B", "test_svc.py"],
+        "base_branch": "main",
+    }
+    clean_turns = iter(
+        [
+            json.dumps(
+                {
+                    "thought": "fix double",
+                    "tool": "apply_patch",
+                    "args": {
+                        "relative_path": "svc.py",
+                        "search": "return x + 1",
+                        "replace": "return x * 2",
+                    },
+                }
+            ),
+            json.dumps({"thought": "finish", "tool": "finish", "args": {"summary": "Fixed double()"}}),
+        ]
+    )
+    ci_rep = rt.run_ci_autofix_callback(
+        tmp_path,
+        json.dumps(event),
+        lambda _role, _s, _u: next(clean_turns),
+    )
+    assert ci_rep["succeeded"] is True
+    assert ci_rep["committed"] is True
+    assert ci_rep["branch_created"] == "omega/ci-issue-700"
+    assert ci_rep["pr_report"]["dry_run"] is True
+    assert "Audit Chain Head (SHA-256)" in ci_rep["pr_evidence_markdown"]

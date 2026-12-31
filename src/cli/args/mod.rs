@@ -436,6 +436,6 @@ pub(crate) enum Commands {
     /// Bounded Autonomous Agent `v6.0` commands (unified entry converging `omega-agent`).
     Agent {
         #[command(subcommand)]
-        action: AgentAction,
+        action: Box<AgentAction>,
     },
 }

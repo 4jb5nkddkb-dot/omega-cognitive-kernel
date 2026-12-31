@@ -590,7 +590,38 @@ fn handle_connection(stream: &mut TcpStream, cfg: &CollabServerConfig, hub: &Col
         .unwrap_or((req.target.as_str(), ""));
 
     if req.method == "GET" && path == "/healthz" {
-        let _ = write_json_response(stream, 200, "OK", &json!({ "ok": true, "series": "v6" }));
+        let _ = write_json_response(
+            stream,
+            200,
+            "OK",
+            &json!({ "ok": true, "series": "v6", "a2a": "/.well-known/agent.json" }),
+        );
+        return;
+    }
+
+    if req.method == "GET" && path == "/.well-known/agent.json" {
+        let snap = hub.snapshot();
+        let card_opts = crate::a2a::A2aCardOptions {
+            service_url: format!("http://{}", cfg.bind_addr),
+            autonomy_level: snap.autonomy_level,
+            allow_insecure_http: true,
+            ..crate::a2a::A2aCardOptions::default()
+        };
+        match crate::a2a::build_omega_agent_card(&card_opts)
+            .and_then(|c| serde_json::to_value(&c).map_err(|e| OmegaError::Persist(e.to_string())))
+        {
+            Ok(val) => {
+                let _ = write_json_response(stream, 200, "OK", &val);
+            }
+            Err(err) => {
+                let _ = write_json_response(
+                    stream,
+                    500,
+                    "Internal Server Error",
+                    &json!({ "ok": false, "error": err.to_string() }),
+                );
+            }
+        }
         return;
     }
 
