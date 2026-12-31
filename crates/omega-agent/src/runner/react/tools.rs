@@ -5,6 +5,7 @@ use super::{
     MAX_REACT_TRANSCRIPT_BYTES,
 };
 use crate::autonomy::{ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy};
+use crate::diagnostics::{find_symbol_references, run_structured_diagnostics};
 use crate::repo_config::truncate_utf8_boundary;
 use crate::repo_fix::{apply_unified_diff, GitRepoHandler, MAX_CREATE_FILE_BYTES};
 use crate::repo_map::{build_repo_map_with_handler, RepoMapOptions};
@@ -174,6 +175,60 @@ pub(super) fn execute_react_tool(
                 Err(e) => Ok(("error", format!("run_test rejected: {e}"))),
             }
         }
+        "run_diagnostics" => {
+            let argv: Vec<String> = args
+                .get("argv")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect()
+                })
+                .filter(|v: &Vec<String>| !v.is_empty())
+                .unwrap_or_else(|| opts.test_command.clone());
+            match run_structured_diagnostics(handler, &argv) {
+                Ok(rep) => {
+                    let rendered = serde_json::to_string(&rep)
+                        .unwrap_or_else(|_| format!("passed={}", rep.passed));
+                    Ok((
+                        if rep.passed { "ok" } else { "error" },
+                        truncate_utf8_boundary(&rendered, MAX_REACT_OBSERVATION_BYTES).to_string(),
+                    ))
+                }
+                Err(e) => Ok(("error", format!("run_diagnostics rejected: {e}"))),
+            }
+        }
+        "symbol_refs" => {
+            let sym = args
+                .get("symbol")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let limit = args
+                .get("max_matches")
+                .and_then(Value::as_u64)
+                .map(|n| (n as usize).clamp(1, 32))
+                .unwrap_or(20);
+            match find_symbol_references(handler, sym, scoped_subdir, limit) {
+                Ok(hits) if hits.is_empty() => Ok(("ok", format!("no symbol refs for '{sym}'"))),
+                Ok(hits) => {
+                    let rendered = hits
+                        .into_iter()
+                        .map(|h| {
+                            let tag = if h.is_definition { "DEF" } else { "REF" };
+                            format!("[{tag}] {}:{}: {}", h.relative_path, h.line_number, h.line)
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    Ok((
+                        "ok",
+                        truncate_utf8_boundary(&rendered, MAX_REACT_OBSERVATION_BYTES).to_string(),
+                    ))
+                }
+                Err(e) => Ok(("error", format!("symbol_refs error: {e}"))),
+            }
+        }
         "apply_patch" => {
             check_write_budget(*write_actions_applied, max_writes)?;
             check_autonomy(policy, ActionRiskTier::ReversibleWrite, "apply_patch", in_hard_sandbox)?;
@@ -304,7 +359,7 @@ pub(super) fn execute_react_tool(
         other => Ok((
             "error",
             format!(
-                "unknown tool '{other}'. Allowed tools: read_file, search_repo, list_files, repo_map, run_test, apply_patch, apply_diff, create_file, finish"
+                "unknown tool '{other}'. Allowed tools: read_file, search_repo, symbol_refs, list_files, repo_map, run_test, run_diagnostics, apply_patch, apply_diff, create_file, finish"
             ),
         )),
     }
@@ -321,20 +376,22 @@ fn check_write_budget(applied: usize, max_writes: usize) -> Result<()> {
 
 pub(super) fn react_system_prompt() -> &'static str {
     concat!(
-        "You are Omega v7.0, a bounded, fail-closed multi-turn coding agent. ",
+        "You are Omega v7.1, a bounded, fail-closed multi-turn coding agent. ",
         "On EVERY turn return ONLY a valid JSON object: ",
         "{\"thought\":\"short reasoning\",\"tool\":\"<tool_name>\",\"args\":{...}}. ",
         "Available tools:\n",
         "- read_file: {\"relative_path\":\"...\",\"start_line\":1,\"end_line\":120}\n",
         "- search_repo: {\"query\":\"...\",\"max_matches\":15}\n",
+        "- symbol_refs: {\"symbol\":\"identifier_name\",\"max_matches\":20}\n",
         "- list_files: {\"subdir\":\"optional\"}\n",
         "- repo_map: {\"focus_query\":\"optional\"}\n",
         "- run_test: {\"argv\":[\"optional override\"]}\n",
+        "- run_diagnostics: {\"argv\":[\"optional check/test command\"]}\n",
         "- apply_patch: {\"relative_path\":\"...\",\"search\":\"exact unique snippet\",\"replace\":\"...\"}\n",
         "- apply_diff: {\"relative_path\":\"...\",\"unified_diff\":\"@@ -l,c +l,c @@\\n...\"}\n",
         "- create_file: {\"relative_path\":\"...\",\"content\":\"...\"}\n",
         "- finish: {\"summary\":\"short summary of verified fix\"}\n",
-        "Rules: inspect files before editing, keep edits minimal, run tests, and call `finish` ONLY after tests pass. ",
+        "Rules: inspect files/symbols before editing, use run_diagnostics for structured error locations, keep edits minimal, run tests, and call `finish` ONLY after tests pass. ",
         "Never attempt paths outside the repository or inside `.git`."
     )
 }

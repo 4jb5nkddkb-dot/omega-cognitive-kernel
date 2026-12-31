@@ -252,20 +252,28 @@ pub fn run_multi_role_fix(
     repo_root: &Path,
     opts: &MultiRoleFixOptions,
 ) -> Result<MultiRoleRunReport> {
+    run_multi_role_fix_with_hooks(repo_root, opts, &RepoFixRunHooks::default())
+}
+
+/// Executes deterministic multi-role orchestration with live progress, SSE token, and KillSwitch hooks.
+pub fn run_multi_role_fix_with_hooks(
+    repo_root: &Path,
+    opts: &MultiRoleFixOptions,
+    hooks: &RepoFixRunHooks,
+) -> Result<MultiRoleRunReport> {
     let Some(llm_opts) = opts.base.llm.as_ref() else {
         return Err(OmegaError::Config(
             "multi-role mode requires --llm-base-url and --llm-model".into(),
         ));
     };
-    let hooks = RepoFixRunHooks::default();
-    let mut router_raw = crate::runner::build_reasoning_router_with_hooks(Some(llm_opts), &hooks)?;
+    let mut router_raw = crate::runner::build_reasoning_router_with_hooks(Some(llm_opts), hooks)?;
     if let Some(cap) = opts.max_tokens {
         router_raw = router_raw.with_max_total_tokens(cap);
     }
     if let Some(cap) = opts.max_cost_micros {
         router_raw = router_raw.with_max_total_cost_micros(cap);
     }
-    run_multi_role_fix_with_router(repo_root, opts, Arc::new(router_raw), &hooks)
+    run_multi_role_fix_with_router(repo_root, opts, Arc::new(router_raw), hooks)
 }
 
 /// Runs deterministic multi-role orchestration using an explicit [`ReasoningRouter`]
