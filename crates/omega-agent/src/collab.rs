@@ -135,6 +135,7 @@ pub struct CollabHub {
     guidance_seq: AtomicU64,
     plan_store: Option<Arc<dyn PlanStore>>,
     a2a_store: crate::a2a_server::A2aTaskStore,
+    control_tower: Mutex<Option<Arc<crate::control_tower::ControlTowerState>>>,
 }
 
 impl Default for CollabHub {
@@ -161,6 +162,7 @@ impl CollabHub {
             guidance_seq: AtomicU64::new(0),
             plan_store,
             a2a_store: crate::a2a_server::A2aTaskStore::new(),
+            control_tower: Mutex::new(None),
         })
     }
 
@@ -180,7 +182,18 @@ impl CollabHub {
             guidance_seq: AtomicU64::new(0),
             plan_store,
             a2a_store: crate::a2a_server::A2aTaskStore::new(),
+            control_tower: Mutex::new(None),
         }
+    }
+
+    /// Attaches a `v8.0` [`crate::control_tower::ControlTowerState`] serving `/tower` & `/api/v8/*`.
+    pub fn attach_control_tower(&self, state: Arc<crate::control_tower::ControlTowerState>) {
+        *lock_or_recover(&self.control_tower) = Some(state);
+    }
+
+    /// Returns the attached `v8.0` Control Tower state, if any.
+    pub fn control_tower(&self) -> Option<Arc<crate::control_tower::ControlTowerState>> {
+        lock_or_recover(&self.control_tower).clone()
     }
 
     /// Returns the embedded bounded A2A task store for registering executors or inspecting tasks.
@@ -823,6 +836,15 @@ fn handle_connection(stream: &mut TcpStream, cfg: &CollabServerConfig, hub: &Col
             let _ = write_json_response(stream, 200, "OK", &json!({ "ok": true, "event": ev }));
         }
         _ => {
+            if crate::control_tower::handle_control_tower_route(
+                stream,
+                hub,
+                req.method.as_str(),
+                path,
+                &req.body,
+            ) {
+                return;
+            }
             let _ = write_json_response(
                 stream,
                 404,

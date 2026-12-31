@@ -44,6 +44,8 @@ pub mod autonomy;
 pub mod ci_autofix;
 /// Authenticated HTTP + SSE human-agent collaboration protocol (`v6.0` Phase 4).
 pub mod collab;
+/// Unified `v8.0` Control Tower HTTP API & CSP-hardened HTML console (`v8.0` Phase 3).
+pub mod control_tower;
 /// Structured compiler/test diagnostics parser & workspace symbol reference lookup (`v7.1` Track C).
 pub mod diagnostics;
 /// Verifiable coding & safety evaluation harness and leaderboard comparator (`v7.0` Route 2).
@@ -112,6 +114,10 @@ pub use ci_autofix::{
 pub use collab::{
     CollabEvent, CollabHub, CollabServer, CollabServerConfig, CollabServerHandle, CollabSnapshot,
     GuidanceMessage,
+};
+pub use control_tower::{
+    build_tower_summary_json, escape_html, render_control_tower_html, ControlTowerState,
+    CONTROL_TOWER_CSP,
 };
 pub use diagnostics::{
     find_symbol_references, parse_compiler_diagnostics, run_structured_diagnostics,
