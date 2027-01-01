@@ -1,0 +1,8 @@
+# Omega Cognitive Kernel code ownership.
+#
+# Current state (evaluation P2): the repository has a single GitHub
+# collaborator (the owner, admin). CODEOWNERS therefore lists only the
+# current maintainer until a second maintainer is admitted under the
+# criteria in docs/MAINTAINERS.md. Do not add placeholder accounts that
+# cannot actually review and release.
+* @4jb5nkddkb-dot

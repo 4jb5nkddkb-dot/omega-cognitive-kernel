@@ -85,6 +85,7 @@ impl AgentRuntimeV7 {
     #[new]
     #[pyo3(signature = (autonomy_level = "l2_bounded_reversible"))]
     pub fn new(autonomy_level: &str) -> PyResult<Self> {
+        crate::warn_deprecated_runtime("AgentRuntimeV7");
         let level = parse_autonomy_level(autonomy_level).map_err(PythonBindingError::from)?;
         let policy = omega_cognitive_kernel::agent::AutonomyPolicy {
             level,

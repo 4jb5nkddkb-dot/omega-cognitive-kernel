@@ -11,7 +11,9 @@
 //!   downgrade the active level back to [`AutonomyLevel::L1Suggest`].
 
 use omega_core::safety::crypto::{ct_eq, hex_encode, hmac_sha256};
-use omega_core::{AutonomyLevel, OmegaError, Result};
+use omega_core::{
+    parse_risk_tier as parse_canonical_risk_tier, AutonomyLevel, OmegaError, Result, RiskTier,
+};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -19,36 +21,19 @@ use std::fmt;
 const LEASE_MAC_DOMAIN: &[u8] = b"omega-agent:autonomy-lease:v6";
 
 /// Action risk classification evaluated by [`AutonomyPolicy`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum ActionRiskTier {
-    /// Read-only inspection (file read, `git status`, `git diff`, test query).
-    Read,
-    /// Low-impact non-mutating interaction or idempotent local check (e.g., `cargo test`).
-    ClickSafe,
-    /// Mutating write that can be rolled back via a recorded checkpoint or git branch.
-    ReversibleWrite,
-    /// Irreversible or high-impact mutation (`git push`, destructive delete, external API write).
-    Destructive,
-}
+///
+/// This is a type alias for the canonical [`RiskTier`] defined once in
+/// `omega_core::safety::risk` (evaluation P2: one authoritative risk
+/// implementation). The historical name and snake_case wire format are
+/// preserved, so existing call sites and serialized data are unchanged.
+pub type ActionRiskTier = RiskTier;
 
-impl ActionRiskTier {
-    /// Canonical `snake_case` wire identifier.
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::ClickSafe => "click_safe",
-            Self::ReversibleWrite => "reversible_write",
-            Self::Destructive => "destructive",
-        }
-    }
-}
-
-impl fmt::Display for ActionRiskTier {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
+/// Parses an [`ActionRiskTier`] label via the canonical core parser.
+///
+/// # Errors
+/// Returns the core parser's error message for unknown labels.
+pub fn parse_action_risk_tier(label: &str) -> std::result::Result<ActionRiskTier, String> {
+    parse_canonical_risk_tier(label)
 }
 
 /// Fail-closed verdict returned by [`AutonomyPolicy::evaluate`].

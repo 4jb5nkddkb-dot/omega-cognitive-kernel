@@ -47,15 +47,9 @@ fn parse_autonomy_level(raw: &str) -> PyResult<AutonomyLevel> {
 }
 
 fn parse_risk_tier(raw: &str) -> PyResult<ActionRiskTier> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "read" => Ok(ActionRiskTier::Read),
-        "click_safe" | "clicksafe" => Ok(ActionRiskTier::ClickSafe),
-        "reversible_write" | "reversiblewrite" => Ok(ActionRiskTier::ReversibleWrite),
-        "destructive" => Ok(ActionRiskTier::Destructive),
-        other => Err(PythonBindingError::InvalidArgument(format!(
-            "unknown risk_tier '{other}'; expected one of: read, click_safe, reversible_write, destructive"
-        ))),
-    }
+    // Delegate to the canonical core parser (one authoritative risk definition).
+    omega_cognitive_kernel::agent::parse_action_risk_tier(raw)
+        .map_err(|e| PythonBindingError::InvalidArgument(e))
 }
 
 fn current_epoch_secs() -> u64 {
@@ -266,6 +260,7 @@ impl AgentRuntimeV6 {
     #[new]
     #[pyo3(signature = (state_dir = None, autonomy_level = "l2_bounded_reversible"))]
     pub fn new(state_dir: Option<PathBuf>, autonomy_level: &str) -> PyResult<Self> {
+        crate::warn_deprecated_runtime("AgentRuntimeV6");
         let level = parse_autonomy_level(autonomy_level)?;
         let base_dir = state_dir.unwrap_or_else(|| PathBuf::from(".omega-runtime"));
         let memory_store_path = base_dir.join("hybrid_memory.json");

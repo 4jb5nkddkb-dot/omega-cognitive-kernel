@@ -45,6 +45,7 @@ impl AgentRuntimeV8 {
         require_multi_role_audit: bool,
         require_hard_sandbox: bool,
     ) -> PyResult<Self> {
+        crate::warn_deprecated_runtime("AgentRuntimeV8");
         let level = parse_autonomy_level(autonomy_level).map_err(PythonBindingError::from)?;
         let store = Arc::new(FleetJobStore::open(&store_path).map_err(PythonBindingError::from)?);
         let federation = Arc::new(FederatedAgentRegistry::new(FederatedGovernancePolicy {

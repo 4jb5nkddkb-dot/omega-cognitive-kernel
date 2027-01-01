@@ -19,6 +19,7 @@ class CiChangeFilterTests(unittest.TestCase):
         self.assertFalse(
             MOD.requires_code_ci(["examples/observability/index.html", "examples/observability/README.md"])
         )
+        self.assertFalse(MOD.requires_code_ci([".mailmap", ".github/CODEOWNERS"]))
 
     def test_code_cargo_workflow_or_script_changes_trigger_ci(self):
         self.assertTrue(MOD.requires_code_ci(["src/lib.rs"]))

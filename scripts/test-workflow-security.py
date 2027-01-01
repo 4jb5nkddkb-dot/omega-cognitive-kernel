@@ -157,6 +157,17 @@ class WorkflowSecurityTests(unittest.TestCase):
                 f"{name}:{job} must not persist the checkout token",
             )
 
+    def test_coverage_and_fuzz_workflows_are_read_only(self) -> None:
+        for name in ("coverage.yml", "fuzz.yml"):
+            text = read_workflow(name)
+            self.assertEqual(top_level_permissions(text).get("contents"), "read", name)
+            self.assertNotIn("write", top_level_permissions(text).values(), name)
+            self.assertNotRegex(text, r"(?im)^\s+permissions:[^\n]*write", name)
+        self.assertIn("schedule:", read_workflow("coverage.yml"))
+        self.assertIn("schedule:", read_workflow("fuzz.yml"))
+        self.assertIn("cargo llvm-cov", read_workflow("coverage.yml"))
+        self.assertIn("actions/upload-artifact@", read_workflow("coverage.yml"))
+        self.assertIn("cargo fuzz run", read_workflow("fuzz.yml"))
     def test_release_oidc_permission_is_only_on_pypi_publish_job(self) -> None:
         text = read_workflow("release-pypi.yml")
         self.assertEqual(top_level_permissions(text).get("contents"), "read")

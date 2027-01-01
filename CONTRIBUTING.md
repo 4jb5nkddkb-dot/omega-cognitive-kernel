@@ -122,6 +122,18 @@ maturin develop --manifest-path bindings/python/Cargo.toml --release
 python -m pytest
 ```
 
+For property, coverage, and fuzz coverage of parsers, persistence recovery,
+and the fleet protocol:
+```bash
+cargo test -p omega-cognitive-core --test property_crypto
+cargo test -p omega-cognitive-agent --test property_fleet_envelope
+cargo test --test property_persist_recovery
+cargo llvm-cov --locked --workspace --lcov --output-path lcov.info
+cargo fuzz run fleet_envelope -- -max_total_time=120
+```
+Maintainer roles, the second-maintainer admission path, and the current
+single-maintainer constraint are documented in [`docs/MAINTAINERS.md`](docs/MAINTAINERS.md).
+
 For release-related changes, follow [`RELEASING.md`](RELEASING.md) and run the version/package checks documented there. If an external dependency, platform, registry, or workflow is unavailable, report that fact rather than treating the check as passed.
 
 ## Pull request checklist

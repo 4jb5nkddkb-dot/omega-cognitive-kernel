@@ -14,7 +14,7 @@ pub use macros::{
 };
 pub use types::{
     detect_action_corruption, ActionRiskTier, ActionVerification, ActorTier, ComputerAction,
-    FastActor, FastProposal, RouteDecision, ScreenAnchor, SlowPlan, SlowPlanner,
+    FastActor, FastProposal, RouteDecision, ScreenAnchor, SlowPlan, SlowPlanner, ACTION_RISK_INPUT,
 };
 
 use alloc::collections::BTreeMap;
