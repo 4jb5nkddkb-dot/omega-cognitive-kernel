@@ -41,7 +41,31 @@ The default `SandboxedExecutor` and the structured `RuleEffect` are safety mecha
 
 ## Supported versions and fixes
 
-The repository is a research prototype and may contain unreleased changes on `main`. When reporting an issue, include the exact commit or package version. Security fixes may be released as a patch version, documented in `CHANGELOG.md`, and backported only when maintainers determine that the affected release is still appropriate to support.
+The repository is a research prototype and may contain unreleased changes on `main`. When reporting an issue, include the exact commit or package version.
+
+### Supported versions
+
+Only the latest major release line receives security fixes. The table below is updated with each major release; older major lines are unsupported and should be upgraded before deploying.
+
+| Version | Supported for security fixes | Notes |
+| :--- | :--- | :--- |
+| `v10.x` (latest major, currently `v10.0.0`) | Yes | Current stable line. Receives patch fixes on the `v10.x` line. |
+| `v9.x` and earlier | No | Unsupported. Upgrade to the latest `v10.x` release; see the migration notes below. |
+
+Security fixes are released as a patch version on the supported line, documented in `CHANGELOG.md`, and backported to older lines only when maintainers determine that the affected release is still appropriate to support.
+
+### Response targets
+
+Reports sent through GitHub Private Vulnerability Reporting (or privately to the maintainers when that channel is unavailable) are handled on a best-effort basis with the following targets:
+
+- **Acknowledgement:** within 5 business days.
+- **Initial assessment:** within 15 business days — confirmed / not confirmed, affected versions, and severity.
+- **Fix or mitigation:** target 30 days for confirmed issues within the supported line, faster for critical issues; if a fix needs longer, the reporter is updated at least every 15 business days until a fix or mitigation ships.
+
+### Migration expectations for major upgrades
+
+- Each major release ships migration notes (breaking changes, changed defaults, schema/feature-flag impacts) linked from `CHANGELOG.md` and the release page; see also the release-cadence and migration policy in [`RELEASING.md`](RELEASING.md).
+- Before upgrading across a major version, pin the exact target version, run in Shadow mode against representative traffic, and review changed defaults (for example sandbox mode and installer checksum requirements) before enabling active behaviour.
 
 Until a fix is available, users should prefer the default `self_modify_enabled = false`, keep L2 interventions disabled when a fully frozen policy surface is required, restrict executor/tool capabilities, protect persisted files, and use checkpoints plus audit/replay for operational review.
 
