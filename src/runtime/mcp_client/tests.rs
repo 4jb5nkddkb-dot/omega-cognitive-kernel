@@ -404,3 +404,23 @@ fn http_transport_discovers_tools_via_tools_list() {
     assert_eq!(tools[0].name, "move");
     handle.join().unwrap();
 }
+
+#[test]
+fn rollback_without_checkpoint_hook_fails_closed() {
+    use crate::runtime::risk::InMemoryCheckpointHook;
+    let client = McpToolAggregator::new(None);
+    let err = client
+        .rollback_checkpoint(crate::new_uuid(), "undo write")
+        .expect_err("rollback with no hook attached must fail closed");
+    assert!(
+        err.to_string().contains("no CheckpointHook attached"),
+        "unexpected error: {err}"
+    );
+
+    let hooked = McpToolAggregator::new(None)
+        .with_checkpoint_hook(std::sync::Arc::new(InMemoryCheckpointHook::new()));
+    let cp_id = crate::new_uuid();
+    hooked
+        .rollback_checkpoint(cp_id, "undo write")
+        .expect("rollback with explicit hook must succeed");
+}

@@ -1,5 +1,14 @@
 # Releasing Omega Cognitive Kernel
 
+## Release cadence and support policy
+
+To keep major-version upgrades predictable for integrators (evaluation P1):
+
+- **One major version at a time.** Do not publish multiple major releases on the same day. A new major release requires migration notes (breaking changes, changed defaults, schema/feature-flag impacts) linked from `CHANGELOG.md` and the release page before tagging.
+- **Stable pilot baseline.** Prefer one designated major line as the long-term pilot baseline; security fixes land as patches on the latest major line (see the supported-versions table in [`SECURITY.md`](SECURITY.md)).
+- **Patch/minor releases** continue to ship as needed for fixes and backwards-compatible features, each with changelog entries.
+- **Pre-release checklist:** confirm `main` CI is green, migration notes exist for major bumps, and the `SECURITY.md` supported-versions table still names the latest major line.
+
 ## Project identity
 
 - Repository: `omega-cognitive-kernel`

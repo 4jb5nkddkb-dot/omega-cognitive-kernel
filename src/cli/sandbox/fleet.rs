@@ -343,7 +343,14 @@ pub(crate) fn ensure_embedded_sandbox_assets(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o755));
+            fs::set_permissions(&entrypoint, fs::Permissions::from_mode(0o755)).with_context(
+                || {
+                    format!(
+                        "failed to set executable permissions on {}",
+                        entrypoint.display()
+                    )
+                },
+            )?;
         }
     }
     Ok(true)

@@ -1,6 +1,6 @@
 # Omega Cognitive Kernel — Positioning & Scope Baseline
 
-> **One-Sentence North Star (`v6.0`):**
+> **One-Sentence North Star (`v10.0.0`):**
 > **`omega-cognitive-kernel` is a two-layer Bounded Autonomous Agent Engine built on a deterministic safety kernel** — combining a fail-closed, `#![forbid(unsafe_code)]`, `no_std + alloc` governance core (`v5` heritage) with long-horizon `PlanGraph` execution, default `L2 BoundedReversible` autonomy, explicit `WorldState`, and hybrid skill memory, while still refusing to become an IDE or heavy chat app.
 
 ---

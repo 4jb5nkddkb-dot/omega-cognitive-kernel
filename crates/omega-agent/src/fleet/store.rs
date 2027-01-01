@@ -501,7 +501,12 @@ fn persist_atomic(path: &Path, state: &PersistedFleetState) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).map_err(|e| {
+            OmegaError::Persist(format!(
+                "set permissions on fleet tmp '{}': {e}",
+                tmp.display()
+            ))
+        })?;
     }
     fs::rename(&tmp, path).map_err(|e| {
         OmegaError::Persist(format!(

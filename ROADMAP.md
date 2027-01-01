@@ -1,12 +1,12 @@
 # Omega Cognitive Kernel Roadmap
 
-> **Latest Major Release (`v6.0.0`, Shipped):** See the **[v6.0 Bounded Autonomous Agent Roadmap](docs/ROADMAP_v6.0.md)**, **[v6.0 Frozen Contracts](docs/CONTRACTS_v6.0.md)**, and **[v6.0.0 Release Notes](docs/releases/RELEASE_NOTES_v6.0.0.md)** for the 4-crate Cargo Workspace (`omega-cognitive-core`, `omega-cognitive-agent`, `omega-cognitive-cli`, `omega-cognitive-kernel`), default `L2 BoundedReversible` autonomy ladder, `PlanGraph` dynamic replanning, multimodal `WorldState`, hybrid memory/Alaya v6 skills, `omega-agent` CLI, and Python `AgentRuntimeV6`.
+> **Latest Major Release (`v10.0.0`, Shipped):** See [`CHANGELOG.md`](CHANGELOG.md) for the v7-v10 release history (distributed fleet auth/dispatch, LSP semantic refactor, OTel/Prometheus control plane, Python `AgentRuntimeV7`-`V10`) and the **[v6.0 Bounded Autonomous Agent Roadmap](docs/ROADMAP_v6.0.md)** / **[v6.0 Frozen Contracts](docs/CONTRACTS_v6.0.md)** for the v6.0 baseline architecture. Release cadence and the supported-version policy live in [`RELEASING.md`](RELEASING.md) and [`SECURITY.md`](SECURITY.md). The v6.0 baseline shipped the 4-crate Cargo Workspace (`omega-cognitive-core`, `omega-cognitive-agent`, `omega-cognitive-cli`, `omega-cognitive-kernel`), default `L2 BoundedReversible` autonomy ladder, `PlanGraph` dynamic replanning, multimodal `WorldState`, hybrid memory/Alaya v6 skills, `omega-agent` CLI, and Python `AgentRuntimeV6`; v7-v10 extended it with distributed fleet, LSP refactor, and control-plane features (see `CHANGELOG.md`).
 >
 > **Previous Major Baseline (`v5.0.x`):** See the **[v5.0 Subtraction & Contract Roadmap](docs/ROADMAP_v5.0.md)** and **[v5.0 Frozen Contracts](docs/CONTRACTS_v5.0.md)**.
 
 This document records the historical multi-phase roadmap progression alongside the current release baseline.
 
-The project is on the `v6.0.0` (`MIT OR Apache-2.0`) stable release line across GitHub Releases, crates.io (`omega-cognitive-core`, `omega-cognitive-agent`, `omega-cognitive-cli`, `omega-cognitive-kernel`), and PyPI (`omega-cognitive-kernel`, 18 wheels + reproducible sdist). On-disk snapshot schema is `7`, Adaptive Kernel Protocol v1 is Stable v1, and `V5ContractManifest` / `V6ContractManifest` are frozen and co-deployed.
+The project is on the `v10.0.0` (`MIT OR Apache-2.0`) stable release line across GitHub Releases, crates.io (`omega-cognitive-core`, `omega-cognitive-agent`, `omega-cognitive-cli`, `omega-cognitive-kernel`), and PyPI (`omega-cognitive-kernel`, 18 wheels + reproducible sdist). On-disk snapshot schema is `7`, Adaptive Kernel Protocol v1 is Stable v1, and `V5ContractManifest` / `V6ContractManifest` are frozen and co-deployed.
 
 ## Planning principles
 
@@ -18,11 +18,11 @@ The project is on the `v6.0.0` (`MIT OR Apache-2.0`) stable release line across 
 
 ## Current baseline
 
-### Already shipped in the source tree (`v6.0.0`)
+### Already shipped in the source tree (`v10.0.0`)
 
 The current implementation provides the 4-crate Cargo workspace (`omega-cognitive-core` `no_std + alloc`, `omega-cognitive-agent`, `omega-cognitive-cli` shipping `omega-agent`, and the root `omega-cognitive-kernel` facade shipping `omega-kernel`), combining the `v6.0` Bounded Autonomous Agent engine (`AutonomyPolicy` / `AutonomyLease`, `PlanGraph` / `PlanFileStore` / `PlanExecutor`, `ReasoningRouter`, `WorldState` / `StateDelta`, `HybridMemoryStore` / `ParameterizedSkill`, `ToolRegistry` / `ToolPipeline` / `SkillSynthesizer`, authenticated HTTP+SSE `CollabServer`, `GitRepoHandler`, Python `AgentRuntimeV6`) with the full L0/L1/L2 kernel, `AdaptiveGuard` / `ScopedAdaptiveGuard`, MCP proxy/view, daemon runtime, dual-brain runner, and optional GUI dashboard.
 
-### Completed Major Product Tracks (`v2.0` → `v6.0`)
+### Completed Major Product Tracks (`v2.0` → `v10.0`)
 
 - **`v6.0.0` — Bounded Autonomous Agent Workspace** ([v6.0 Roadmap](docs/ROADMAP_v6.0.md), [v6.0 Contracts](docs/CONTRACTS_v6.0.md))
 - **`v5.0.0`–`v5.0.5` — Subtraction & Contract Freeze** ([v5.0 Roadmap](docs/ROADMAP_v5.0.md), [v5.0 Contracts](docs/CONTRACTS_v5.0.md))

@@ -139,9 +139,20 @@ impl PlanStore for PlanFileStore {
 
         #[cfg(unix)]
         {
-            if let Ok(dir) = fs::File::open(parent) {
-                let _ = dir.sync_all();
-            }
+            // Crash-durability of the rename depends on syncing the parent
+            // directory; surface failures instead of silently losing them.
+            let dir = fs::File::open(parent).map_err(|err| {
+                OmegaError::Persist(format!(
+                    "failed to open plan directory '{}' for sync: {err}",
+                    parent.display()
+                ))
+            })?;
+            dir.sync_all().map_err(|err| {
+                OmegaError::Persist(format!(
+                    "failed to sync plan directory '{}': {err}",
+                    parent.display()
+                ))
+            })?;
         }
 
         Ok(())

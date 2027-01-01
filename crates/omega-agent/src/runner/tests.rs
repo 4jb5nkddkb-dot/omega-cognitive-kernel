@@ -222,7 +222,25 @@ mod http_goal_tests {
     fn spawn_sequence_server(
         bodies: Vec<String>,
     ) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        // Retry binding a few times: under heavy parallel test load the OS may
+        // transiently refuse an ephemeral loopback port, which previously made
+        // this test fail intermittently before any assertion ran.
+        let mut last_err = None;
+        let mut listener_opt = None;
+        for _ in 0..20 {
+            match TcpListener::bind("127.0.0.1:0") {
+                Ok(listener) => {
+                    listener_opt = Some(listener);
+                    break;
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                    thread::sleep(Duration::from_millis(25));
+                }
+            }
+        }
+        let listener =
+            listener_opt.unwrap_or_else(|| panic!("bind loopback after retries: {last_err:?}"));
         let addr = listener.local_addr().expect("local addr");
         let recorded = Arc::new(Mutex::new(Vec::new()));
         let rec_clone = Arc::clone(&recorded);
@@ -409,14 +427,30 @@ mod http_goal_tests {
         let report = run_repo_fix_goal(&repo, &state_path, &opts).expect("goal run");
         server.join().expect("join server");
 
-        assert!(matches!(
-            report.outcome,
-            PlanRunOutcome::PausedForHitl { ref node_id, .. } if node_id == "git_push"
-        ));
-        assert_eq!(report.rollbacks_performed, 1);
-        assert_eq!(report.replans_applied, 1);
+        // Diagnostic-rich assertions: on mismatch, dump the actual report so an
+        // intermittent failure is diagnosable from the test log alone (previously
+        // this only reported "assertion failed" with no actual outcome).
+        let report_debug = format!("{report:#?}");
+        assert!(
+            matches!(
+                &report.outcome,
+                PlanRunOutcome::PausedForHitl { node_id, .. } if node_id == "git_push"
+            ),
+            "expected PausedForHitl at git_push, actual report:\n{report_debug}"
+        );
+        assert_eq!(
+            report.rollbacks_performed, 1,
+            "expected exactly one rollback, actual report:\n{report_debug}"
+        );
+        assert_eq!(
+            report.replans_applied, 1,
+            "expected exactly one replan, actual report:\n{report_debug}"
+        );
         // Ledger includes initial goal planner (200) + replanner (300) + verifier (100) = 600.
-        assert_eq!(report.reasoning_ledger.total_tokens, 600);
+        assert_eq!(
+            report.reasoning_ledger.total_tokens, 600,
+            "expected ledger total 600 (200 planner + 300 replanner + 100 verifier), actual report:\n{report_debug}"
+        );
         assert!(fs::read_to_string(repo.join("calc.py"))
             .unwrap()
             .contains("return x + 1"));
@@ -433,7 +467,11 @@ mod http_goal_tests {
         let resumed =
             resume_repo_fix_hitl(&repo, &state_path, "git_push", &RepoFixOptions::default())
                 .expect("resume approved git_push");
-        assert_eq!(resumed.outcome, PlanRunOutcome::Completed);
+        assert_eq!(
+            resumed.outcome,
+            PlanRunOutcome::Completed,
+            "expected resumed run to complete after HITL approval, actual report:\n{resumed:#?}"
+        );
 
         let _ = fs::remove_dir_all(&tmp);
     }

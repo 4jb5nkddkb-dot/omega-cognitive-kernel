@@ -15,6 +15,9 @@ All external actions in `.github/workflows/` are pinned to immutable 40-characte
 | `peter-evans/create-pull-request@v7` | `peter-evans/create-pull-request@22a9089034f40e5a961c8808d113e2c98fb63676` | Create automation PRs |
 | `peter-evans/create-pull-request@v8` | `peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03` | Create scheduled quality PRs |
 | `lycheeverse/lychee-action@v2` | `lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8` | Check documentation links |
+| `github/codeql-action/init@v4` | `github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c` | Initialize CodeQL analysis |
+| `github/codeql-action/analyze@v4` | `github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c` | Run CodeQL analysis and upload results |
+| `actions/checkout@v4` | `actions/checkout@11d5960a326750d5838078e36cf38b85af677262` | Checkout source for CodeQL analysis |
 | `pypa/gh-action-pypi-publish@release/v1` | `pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086` | PyPI Trusted Publishing |
 
 ## Update procedure

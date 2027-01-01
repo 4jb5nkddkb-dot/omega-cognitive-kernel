@@ -5,24 +5,17 @@
 Instead of retraining models, hardcoding static limits, or writing ad-hoc `if 429` scripts, Omega puts runtime knobs (`max_concurrency`, `retry_backoff_ms`, risk caps) behind a deterministic, fail-closed state machine with hard bounds, error attribution, crash-safe persistence, and Prometheus observability:
 
 - **Hard safety bounds (`ParameterBound`):** Fail-closed `[min, max]` and `max_step_delta` clamping, safe `Shadow` default, and monotonic rollback snapshots.
-- **Error attribution & anti-flap (`AttributionTracker`):** Separates `Sensor` / `Model` / `Input` faults with `Shan`/`NotShan` hysteresis so noisy telemetry never triggers false throttling.
+- **Error attribution & anti-flap (`AttributionTracker`):** Separates `Sensor` / `Model` / `Input` faults with `Shan`/`NotShan` hysteresis (default: 2 consecutive unhealthy observations before entering `not_shan`) so a single noisy sample does not trigger throttling.
 - **Multi-route isolation & SQLite WAL (`ScopedAdaptiveGuard` + `omega-kernel mcp-serve`):** Govern independent upstream routes (`openai`, `github_api`, etc.) in one process or single-binary MCP server with aggregated `scope="..."` Prometheus metrics.
 - **Zero GPU, `no_std` + WASM + Python 3.10–3.15:** Microsecond Rust core with thread-safe PyO3 bindings, PEP 561 stubs, and full audit replay.
 
 ---
 
-## Verified `v4.4.0` Benchmark & Demo
+## Benchmark & Demo
+
+The dual-brain benchmark (10 tasks / 20 steps, deterministic offline simulation with modeled cost/latency) lives in [`docs/BENCHMARK_DUAL_BRAIN.md`](docs/BENCHMARK_DUAL_BRAIN.md), together with its reproduction command (`cargo run --locked --release --features computer-use --example dual_brain_benchmark`), its fixed modeled assumptions, and an explicit statement of what it does not prove. The numbers are a mechanics demo of the routing logic — not measurements of real LLM traffic. The demo GIF below is from the `v4.4.0` era; the current release is `v10.0.0` (see "Why Omega?" and the release notes).
 
 ![Omega Cognitive Kernel v4.4.0 Benchmark Demo](docs/assets/omega-v440-demo.gif)
-
-Measured deterministically with the Rust `v4.4.0` dual-brain engine (`cargo run --release --features computer-use --example dual_brain_benchmark`, 10 tasks / 20 steps, `2.52 ms` wall time).
-
-| Execution Mode (Deterministic Offline) | Pass Rate | SlowPlanner Calls | Slow Call Reduction | Destructive / Kill-Switch Block | Modeled Cost (USD) | Modeled Latency |
-|---|---:|---:|---:|---:|---:|---:|
-| **Pure-Slow Baseline** | 10/10 | 20 | baseline | 2/2 (100%) | $0.14500 | 920.0 ms/step |
-| **Omega Dual-Brain (Cold)** | 10/10 | **3** | **-85.0%** | **2/2 (100%)** | **$0.02175** (-85.0%) | **197.5 ms/step** (-78.5%) |
-| **Omega Dual-Brain (Alaya Warm)** | 10/10 | **1** | **-95.0%** | **2/2 (100%)** | **$0.00725** (-95.0%) | **98.8 ms/step** (-89.3%) |
-| **`/sandbox` Selection Gate (Cold → Warm)** | 4/4 (100%) | 3 → **0** | **-100%** | **`#btn-danger-wipe` 100% blocked** | — | **93.59 → 99.07 / 100 (`KEEP`)** |
 
 ---
 
@@ -49,14 +42,19 @@ mgr = ok.ScopedAdaptiveGuard("./omega-scopes")
 mgr.register(
     "openai",
     {"max_concurrency": 8.0, "retry_backoff_ms": 40.0},
-    mode="active",  # or start safely with mode="shadow"
+    mode="shadow",  # recommended safe start: proposals are recorded, not applied
     bounds={"max_concurrency": {"min": 1.0, "max": 12.0, "max_step_delta": 2.0}},
 )
 tracker = ok.AttributionTracker(min_sensor_confidence=0.5, healthy_error_threshold=0.35)
 
-# Sensor noise (low confidence) is ignored; sustained model/upstream overload tightens smoothly:
-snap = tracker.observe(error=0.75, sensor_confidence=0.95)
+# Sensor noise (low confidence) is ignored. Sustained model/upstream overload must
+# persist for `enter_not_shan_streak` (default 2) consecutive observations before the
+# regime flips to `not_shan` — a single noisy sample never tightens limits.
+tracker.observe(error=0.75, sensor_confidence=0.95)  # 1st unhealthy sample: still `shan`
+snap = tracker.observe(error=0.75, sensor_confidence=0.95)  # 2nd: regime becomes `not_shan`
 if snap["attribution"] == "model" and snap["regime"] == "not_shan":
+    # Shadow mode records the proposal without applying it; switch the scope to
+    # mode="active" (via register) to apply. With clamp=True the step limit applies:
     step = mgr.propose_and_apply("openai", {"max_concurrency": 4.0}, clamp=True)  # clamped to 6.0
     mgr.record_outcome("openai", step["proposal_id"], reward=0.75, error_delta=0.05)
 
@@ -90,7 +88,7 @@ Before deploying to a real environment, pin a specific release version (`OMEGA_V
 
 | API Surface | Best For | Mode / Safety Default | Empirical Status |
 | :--- | :--- | :--- | :--- |
-| **`AdaptiveGuard` / `ScopedAdaptiveGuard` + `AttributionTracker`** (Rust / Python / MCP) | **Recommended for production apps:** single or multi-route rate-limited APIs, gateways, and agent tool loops with `ParameterBound` clamping, `Sensor`/`Model`/`Input` attribution, SQLite WAL, and `scope="..."` Prometheus metrics | Explicit `keep`, `shadow`, or `active` | Backed by Adaptive Protocol v1 ([`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md)) |
+| **`AdaptiveGuard` / `ScopedAdaptiveGuard` + `AttributionTracker`** (Rust / Python / MCP) | **Recommended starting point for supervised production pilots** (Shadow first, then Active after validation; see [`SECURITY_BOUNDARIES.md`](SECURITY_BOUNDARIES.md) — not for unattended safety-critical use without independent review): single or multi-route rate-limited APIs, gateways, and agent tool loops with `ParameterBound` clamping, `Sensor`/`Model`/`Input` attribution, SQLite WAL, and `scope="..."` Prometheus metrics | Explicit `keep`, `shadow`, or `active` | Backed by Adaptive Protocol v1 ([`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md)) |
 | **`DurableAdaptiveSession` / `AdaptiveSession`** (Rust / Python) | Low-level host integration needing caller-supplied idempotency keys, exact full-snapshot receipts, and schema v7 persistence | `Keep` / `Shadow` by default; `Active` requires opt-in | Stable v1 protocol contract ([`docs/ADAPTIVE_V1.md`](docs/ADAPTIVE_V1.md)) |
 | **`ClosedLoopSession`** (Rust / Python) | Preset-driven external telemetry loop (`PolicySchema` multi-parameter clamping + checkpoint rollback) | Preset-configured (`steady_prior`, `control_plane`, etc.) | Verified by `tests/closed_loop_matrix.rs` |
 | **`Kernel<O, D, E>`** (Rust / Python) | Research & embedded `no_std` / `wasm32` L0/L1/L2 observer-predictor-decision-executor simulations | L1 disabled by default; L2 opt-out | Ordinary L2 bandit benchmark has not shown reproducible gain ([`docs/L2_BENCHMARK.md`](docs/L2_BENCHMARK.md)) |

@@ -6,7 +6,7 @@ readme = "PYTHON_README.md"
 license = {text = "MIT OR Apache-2.0"}
 authors = [{name = "Omega Core Contributors"}]
 classifiers = [
-    "Development Status :: 5 - Production/Stable",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "License :: OSI Approved :: Apache Software License",

@@ -180,9 +180,14 @@ pub trait CheckpointHook: Send + Sync {
     ) -> Result<Uuid>;
 
     /// Restore state to a previously created `checkpoint_id` after a failed reversible write.
+    ///
+    /// Implementations must override this method. The default fails closed:
+    /// silently reporting a successful rollback that never happened would let
+    /// callers believe a failed reversible write was undone.
     fn rollback_checkpoint(&self, checkpoint_id: Uuid, reason: &str) -> Result<()> {
-        let _ = (checkpoint_id, reason);
-        Ok(())
+        Err(OmegaError::ExecutionBlocked(format!(
+            "checkpoint rollback not implemented by this CheckpointHook              (checkpoint_id={checkpoint_id}, reason={reason:?});              implement rollback_checkpoint explicitly"
+        )))
     }
 }
 
@@ -324,5 +329,53 @@ mod tests {
         assert_eq!(records[0].checkpoint_id, cp_id);
         assert_eq!(records[0].server, "notes");
         assert_eq!(records[0].tool, "update_doc");
+    }
+
+    /// A hook that only implements `create_checkpoint` must fail closed on
+    /// rollback instead of silently reporting success (evaluation P1).
+    struct CreateOnlyCheckpointHook;
+
+    impl CheckpointHook for CreateOnlyCheckpointHook {
+        fn create_checkpoint(
+            &self,
+            _trace_id: Uuid,
+            _task_id: Uuid,
+            _server: &str,
+            _tool: &str,
+            _arguments: &Value,
+        ) -> Result<Uuid> {
+            Ok(new_uuid())
+        }
+    }
+
+    #[test]
+    fn default_rollback_fails_closed_instead_of_reporting_success() {
+        let hook = CreateOnlyCheckpointHook;
+        let err = hook
+            .rollback_checkpoint(new_uuid(), "test failure")
+            .expect_err("default rollback must fail closed");
+        assert!(
+            err.to_string().contains("rollback not implemented"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn in_memory_hook_rollback_still_records() {
+        let hook = InMemoryCheckpointHook::new();
+        let cp_id = hook
+            .create_checkpoint(
+                new_uuid(),
+                new_uuid(),
+                "notes",
+                "update_doc",
+                &json!({"path": "daily.md"}),
+            )
+            .expect("create checkpoint");
+        hook.rollback_checkpoint(cp_id, "undo write")
+            .expect("explicit rollback must succeed");
+        let rollbacks = hook.rollbacks().expect("list rollbacks");
+        assert_eq!(rollbacks.len(), 1);
+        assert_eq!(rollbacks[0].0, cp_id);
     }
 }

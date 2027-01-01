@@ -387,11 +387,16 @@ impl McpToolAggregator {
     }
 
     /// Trigger rollback on the attached [`CheckpointHook`] for `checkpoint_id`.
+    ///
+    /// Fails closed when no hook is attached: returning success without
+    /// restoring anything would misreport a failed reversible write as rolled back.
     pub fn rollback_checkpoint(&self, checkpoint_id: Uuid, reason: &str) -> Result<()> {
-        if let Some(hook) = &self.checkpoint_hook {
-            hook.rollback_checkpoint(checkpoint_id, reason)?;
+        match &self.checkpoint_hook {
+            Some(hook) => hook.rollback_checkpoint(checkpoint_id, reason),
+            None => Err(OmegaError::ExecutionBlocked(format!(
+                "no CheckpointHook attached; cannot roll back checkpoint {checkpoint_id} (reason={reason:?})"
+            ))),
         }
-        Ok(())
     }
 
     /// Invoke `tool` on `server` and return both the tool outcome and any pre-execution
