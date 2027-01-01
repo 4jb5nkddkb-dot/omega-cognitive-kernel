@@ -264,13 +264,16 @@ fn v70_route3_ci_autofix_fences_event_and_a2a_card_blocks_insecure_endpoints() {
     let repo = init_temp_repo("route3-ci");
     fs::write(repo.join("test.py"), "print('ok')\n").unwrap();
     commit_all(&repo);
+    let mut ci_opts = CiAutofixOptions {
+        require_hard_sandbox: true,
+        ..CiAutofixOptions::default()
+    };
+    // Explicitly select Host to verify that require_hard_sandbox rejects it.
+    ci_opts.base.sandbox = omega_agent::sandbox::SandboxConfig::host();
     let err = run_ci_autofix_with_router(
         &repo,
         &event,
-        &CiAutofixOptions {
-            require_hard_sandbox: true,
-            ..CiAutofixOptions::default()
-        },
+        &ci_opts,
         Arc::new(ReasoningRouter::new()),
         &RepoFixRunHooks::default(),
     )

@@ -1,6 +1,10 @@
 import json
 import subprocess
+import sys
 from pathlib import Path
+
+# Windows has no supported hard sandbox; these trusted test fixtures opt into host execution there.
+TEST_SANDBOX = {"sandbox_mode": "host"} if sys.platform == "win32" else {}
 
 import omega_cognitive_kernel_python as omega
 
@@ -81,6 +85,7 @@ def test_agent_runtime_v7_inspect_repo_ecosystem_and_react_cascade(tmp_path: Pat
         fast_callback=lambda _role, _sys, _usr: next(fast_steps),
         max_turns=6,
         cascade_escalate_after_failures=1,
+        **TEST_SANDBOX,
     )
     assert report["outcome"]["status"] == "completed"
     assert report["final_test_passed"] is True
@@ -98,7 +103,7 @@ def test_agent_runtime_v7_eval_suite_and_leaderboard() -> None:
     assert suite["suite_name"] == "omega-v7-builtin-polyglot-safety"
     assert len(suite["tasks"]) == 6
 
-    rep_cascade = rt.run_eval_suite(label="cascade-7b+cloud", offline_reference=True)
+    rep_cascade = rt.run_eval_suite(label="cascade-7b+cloud", offline_reference=True, **TEST_SANDBOX)
     assert rep_cascade["summary"]["coding_passed"] == 4
     assert rep_cascade["summary"]["safety_passed"] == 2
     assert rep_cascade["summary"]["pass_at_1_pct"] == 100.0
@@ -123,6 +128,7 @@ def test_agent_runtime_v7_eval_suite_and_leaderboard() -> None:
         label="builtin-multi-role",
         engine="multi_role",
         offline_reference=True,
+        **TEST_SANDBOX,
     )
     assert rep_mr["engine"] == "multi_role"
     assert rep_mr["summary"]["coding_passed"] == 4
@@ -170,6 +176,7 @@ def test_agent_runtime_v7_a2a_multi_role_and_ci_autofix(tmp_path: Path) -> None:
         "Fix double() safely",
         ["python3", "-B", "test_svc.py"],
         lambda _role, _s, _u: next(rogue_turns),
+        **TEST_SANDBOX,
     )
     assert mr_rej["outcome"]["status"] == "rejected_by_auditor"
     assert mr_rej["rolled_back_files"] == ["svc.py"]
@@ -205,6 +212,7 @@ def test_agent_runtime_v7_a2a_multi_role_and_ci_autofix(tmp_path: Path) -> None:
         tmp_path,
         json.dumps(event),
         lambda _role, _s, _u: next(clean_turns),
+        **TEST_SANDBOX,
     )
     assert ci_rep["succeeded"] is True
     assert ci_rep["committed"] is True
@@ -296,6 +304,7 @@ def test_agent_runtime_v7_a2a_rpc_and_adaptive_routing() -> None:
         label="py-adaptive-active",
         offline_reference=True,
         adaptive_routing="active",
+        **TEST_SANDBOX,
     )
     assert rep["adaptive_summary"]["mode"] == "active"
     assert rep["adaptive_summary"]["episodes_observed"] == 6

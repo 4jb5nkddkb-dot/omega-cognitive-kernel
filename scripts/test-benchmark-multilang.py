@@ -52,7 +52,7 @@ class MultiLangBenchmarkTests(unittest.TestCase):
             report = json.loads(json_out.read_text(encoding="utf-8"))
             self.assertEqual(report["schema_version"], "omega.multilang_benchmark.v1")
             self.assertEqual(report["mode"], "mock-http")
-            self.assertEqual(report["sandbox_mode"], "host")
+            self.assertEqual(report["sandbox_mode"], "strict")
             self.assertEqual(report["total_tasks"], 7)
             self.assertEqual(report["passed_tasks"], 7)
             self.assertEqual(report["pass_rate"], 1.0)

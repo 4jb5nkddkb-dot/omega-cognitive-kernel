@@ -63,11 +63,13 @@ if snap["attribution"] == "model" and snap["regime"] == "not_shan":
 print(mgr.to_prometheus_text())  # exports omega_adaptive_param{scope="openai",...}
 ```
 
-### Prebuilt Binaries (`linux-x86_64` / `linux-aarch64` / `macos-arm64`, Auto SHA-256 Verified)
+### Prebuilt Binaries (`linux-x86_64` / `linux-aarch64` / `macos-arm64`, SHA-256 Verification Required)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kernel/main/scripts/install.sh | bash
 ```
+
+The installer requires a matching SHA-256 checksum and stops before extracting the archive if the checksum is missing or does not match. Local archives must provide `OMEGA_EXPECTED_SHA256` or `OMEGA_CHECKSUMS_FILE`. Only the explicit opt-out `OMEGA_REQUIRE_SHA256=0` allows installation without a missing checksum, and it prints a warning; a checksum mismatch always stops installation.
 
 ### More Ways to Run in 3 Minutes
 
@@ -77,6 +79,12 @@ curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kern
 - **Async Multi-Upstream Gateway Middleware:** [`examples/python/async_gateway_middleware.py`](examples/python/async_gateway_middleware.py).
 - **Live HTTP 429 Comparison (`Shadow` vs `Active`):** [`examples/python/http_rate_limit_guard.py`](examples/python/http_rate_limit_guard.py).
 - **Rust Crate (`cargo add omega-cognitive-kernel`):** [`examples/adaptive_v1_host.rs`](examples/adaptive_v1_host.rs) and [`docs/INTEGRATING.md`](docs/INTEGRATING.md).
+
+### Agent Execution and Deployment Safety
+
+Agent repository tests and synthesized code run in `strict` sandbox mode by default. This selects Linux Bubblewrap, macOS Seatbelt, or Docker and refuses to execute if no hard sandbox is available. Set `--sandbox host` (Python: `sandbox_mode="host"`) to run directly on the host, or `--sandbox auto` (Python: `sandbox_mode="auto"`) to allow fallback to the host. Both options print a warning to stderr when executing unisolated code. Previously saved dashboard preferences and queued fleet jobs retain their recorded sandbox modes; review them when upgrading. L4 unattended mode continues to require a hard sandbox with network access disabled.
+
+Before deploying to a real environment, pin a specific release version (`OMEGA_VERSION=vX.Y.Z`) or commit, start in Shadow mode, and validate with real traffic before enabling active changes. Fleet HMAC authentication does not encrypt traffic; use TLS or an encrypted private network for communication between hosts.
 
 ## Which API should I use?
 

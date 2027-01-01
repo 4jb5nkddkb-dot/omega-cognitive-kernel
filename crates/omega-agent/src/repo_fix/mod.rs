@@ -113,7 +113,7 @@ impl GitRepoHandler {
         }
         Ok(Self {
             repo_root: canonical,
-            sandbox: crate::sandbox::CommandSandbox::host(),
+            sandbox: crate::sandbox::CommandSandbox::default(),
             checkpoints: Mutex::new(CheckpointStore::default()),
         })
     }

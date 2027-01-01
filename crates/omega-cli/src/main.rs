@@ -124,6 +124,13 @@ enum Command {
         /// Disable independent Verifier cross-check on replan patches.
         #[arg(long)]
         skip_verifier: bool,
+        /// Command execution sandbox (`strict`, `host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+        /// Default `strict` requires isolation; `host` and `auto` (allows host fallback) are explicit opt-ins.
+        #[arg(long, default_value = "strict")]
+        sandbox: String,
+        /// Docker image used when Docker sandbox is active.
+        #[arg(long, default_value = "python:3.12-slim")]
+        sandbox_image: String,
     },
     /// Inspect live WorldState and SHA-256 fingerprint for a Git repository.
     WorldInspect {
@@ -381,8 +388,9 @@ struct ReactFixArgs {
     /// Allow plaintext `http://` to non-loopback hosts.
     #[arg(long)]
     allow_insecure_http: bool,
-    /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`).
-    #[arg(long, default_value = "host")]
+    /// Command execution sandbox (`strict`, `host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    /// Default `strict` requires isolation; `host` and `auto` (allows host fallback) are explicit opt-ins.
+    #[arg(long, default_value = "strict")]
     sandbox: String,
     /// Docker image used when Docker sandbox is active.
     #[arg(long, default_value = DEFAULT_SANDBOX_DOCKER_IMAGE)]
@@ -496,8 +504,9 @@ struct FixRepoArgs {
     /// Optional path to write a generated Markdown PR summary after --goal completes.
     #[arg(long)]
     pr_summary_out: Option<PathBuf>,
-    /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`). Defaults to `host`.
-    #[arg(long, default_value = "host")]
+    /// Command execution sandbox (`strict`, `host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    /// Default `strict` requires isolation; `host` and `auto` (allows host fallback) are explicit opt-ins.
+    #[arg(long, default_value = "strict")]
     sandbox: String,
     /// Container image used when `--sandbox docker` (or `--sandbox auto` selecting Docker) is active.
     #[arg(long, default_value = DEFAULT_SANDBOX_DOCKER_IMAGE)]
@@ -662,6 +671,8 @@ fn main() -> Result<()> {
         Command::Resume {
             repo,
             state,
+            sandbox,
+            sandbox_image,
             approve_node,
             deny_node,
             reason,
@@ -698,7 +709,10 @@ fn main() -> Result<()> {
                         memory_path: memory,
                         llm,
                         skip_verifier,
-                        sandbox: SandboxConfig::host(),
+                        sandbox: SandboxConfig::with_mode(
+                            SandboxMode::parse(&sandbox).map_err(|e| anyhow::anyhow!("{e}"))?,
+                        )
+                        .with_docker_image(sandbox_image),
                     };
                     resume_repo_fix_hitl(&repo, &state, &node_id, &options)?
                 }

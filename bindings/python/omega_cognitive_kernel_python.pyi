@@ -788,7 +788,7 @@ class AgentRuntimeV6:
         skip_verifier: bool = False,
         max_tokens: int | None = None,
         max_cost_micros: int | None = None,
-        sandbox_mode: str = "host",
+        sandbox_mode: str = "strict",
         sandbox_image: str | None = None,
         sandbox_allow_network: bool = False,
     ) -> dict[str, Any]: ...
@@ -802,7 +802,7 @@ class AgentRuntimeV6:
         skip_verifier: bool = False,
         max_tokens: int | None = None,
         max_cost_micros: int | None = None,
-        sandbox_mode: str = "host",
+        sandbox_mode: str = "strict",
         sandbox_image: str | None = None,
         sandbox_allow_network: bool = False,
     ) -> dict[str, Any]: ...
@@ -913,6 +913,7 @@ class AgentRuntimeV7:
         create_branch: str | None = None,
         commit_message: str | None = None,
         cascade_escalate_after_failures: int = 2,
+        sandbox_mode: str = "strict",
     ) -> dict[str, Any]: ...
     def run_react_fix_http(
         self,
@@ -929,7 +930,7 @@ class AgentRuntimeV7:
         fast_llm_api_key_env: str | None = None,
         max_turns: int = 8,
         max_writes: int = 8,
-        sandbox_mode: str = "host",
+        sandbox_mode: str = "strict",
         allow_insecure_http: bool = False,
     ) -> dict[str, Any]: ...
     def builtin_eval_suite(self) -> dict[str, Any]: ...
@@ -949,7 +950,7 @@ class AgentRuntimeV7:
         fast_llm_base_url: str | None = None,
         fast_llm_model: str | None = None,
         fast_llm_api_key_env: str | None = None,
-        sandbox_mode: str = "host",
+        sandbox_mode: str = "strict",
         allow_insecure_http: bool = False,
         adaptive_routing: str = "keep",
     ) -> dict[str, Any]: ...
@@ -973,6 +974,7 @@ class AgentRuntimeV7:
         max_turns: int = 8,
         max_writes: int = 8,
         forbid_unsafe_rust: bool = True,
+        sandbox_mode: str = "strict"
     ) -> dict[str, Any]: ...
     def run_ci_autofix_callback(
         self,
@@ -982,6 +984,7 @@ class AgentRuntimeV7:
         auditor_callback: Callable[[str, str, str], str] | None = None,
         require_hard_sandbox: bool = False,
         confirm_pr_create: bool = False,
+        sandbox_mode: str = "strict"
     ) -> dict[str, Any]: ...
 
 class AgentRuntimeV8:
@@ -1007,7 +1010,7 @@ class AgentRuntimeV8:
         engine: str = "multi_role",
         priority: str = "normal",
         max_turns: int = 8,
-        sandbox_mode: str = "auto",
+        sandbox_mode: str = "strict",
         max_tokens: int | None = None,
         max_cost_micros: int | None = None,
         autonomy_level: str | None = None,

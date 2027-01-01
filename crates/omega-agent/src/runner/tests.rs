@@ -1221,8 +1221,17 @@ fn sandbox_wiring_controls_in_hard_sandbox_and_runs_synthesized_python_tests() {
     let repo = make_temp_dir("sandbox-wire");
     init_buggy_repo(&repo);
 
-    // Default GitRepoHandler runs on Host -> in_hard_sandbox() MUST be false.
-    let host_handler = GitRepoHandler::new(&repo).expect("host handler");
+    let default_handler = GitRepoHandler::new(&repo).expect("default handler");
+    assert_eq!(default_handler.sandbox().config().mode, SandboxMode::Strict);
+    assert_eq!(
+        default_handler.in_hard_sandbox(),
+        crate::sandbox::probe_available_sandboxes().hard_sandbox_ready
+    );
+
+    // Explicit host execution -> in_hard_sandbox() MUST be false.
+    let host_handler = GitRepoHandler::new(&repo)
+        .expect("host handler")
+        .with_sandbox(CommandSandbox::host());
     assert!(!host_handler.in_hard_sandbox());
 
     // Hard sandbox without network -> in_hard_sandbox() MUST be true (unlocks L4).

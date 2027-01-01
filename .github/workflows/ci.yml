@@ -78,6 +78,12 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      - name: Install Bubblewrap for default hard-sandbox execution
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          bwrap --unshare-all --ro-bind / / true
+
       - name: Run tests
         run: cargo test --locked --workspace --verbose
       - name: Run doc tests
@@ -131,6 +137,12 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
+      - name: Install Bubblewrap for default hard-sandbox execution
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          bwrap --unshare-all --ro-bind / / true
+
       - name: Test SQLite feature and linked-library version guard
         run: cargo test --locked --no-default-features --features sqlite --lib --test sqlite_state_store --test v90_sqlite_fleet_audit
   sqlite-bundled:
@@ -147,6 +159,12 @@ jobs:
           toolchain: "stable"
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Install Bubblewrap for default hard-sandbox execution
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          bwrap --unshare-all --ro-bind / / true
+
       - name: Run bundled SQLite tests
         run: |
           cargo clippy --locked --features sqlite-bundled --tests -- -D warnings
@@ -166,6 +184,12 @@ jobs:
 
       - name: Build with async feature
         run: cargo build --locked --features async
+
+      - name: Install Bubblewrap for default hard-sandbox execution
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          bwrap --unshare-all --ro-bind / / true
 
       - name: Test with async feature
         run: cargo test --locked --lib --features async --verbose
@@ -219,6 +243,12 @@ jobs:
       - name: Verify wheel Python and ABI tags
         run: python scripts/check-python-wheel-tags.py --python-version "${{ matrix.python-version }}" /tmp/omega-wheelhouse
       - run: python -m pip install /tmp/omega-wheelhouse/omega_cognitive_kernel-*.whl
+      - name: Install Bubblewrap for default hard-sandbox execution
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          bwrap --unshare-all --ro-bind / / true
+
       - name: Test the installed extension
         run: python -m pytest
 
@@ -237,6 +267,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
+      - name: Install Bubblewrap for default hard-sandbox execution
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          bwrap --unshare-all --ro-bind / / true
+
       - name: Test Python binding at its declared MSRV
         run: cargo test --manifest-path bindings/python/Cargo.toml --locked
 
@@ -262,6 +298,12 @@ jobs:
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+
+      - name: Install Bubblewrap for default hard-sandbox execution
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          bwrap --unshare-all --ro-bind / / true
 
       - name: Test Dashboard binary and fixed-point event parser
         run: cargo test --locked --no-default-features --features std,gui --bin omega-dashboard
@@ -348,6 +390,12 @@ jobs:
         run: |
           cargo clippy --locked --all-targets --no-default-features --features msrv -- -D warnings
           cargo clippy --locked -p omega-cognitive-core -p omega-cognitive-agent -p omega-cognitive-cli --all-targets -- -D warnings
+
+      - name: Install Bubblewrap for default hard-sandbox execution
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          bwrap --unshare-all --ro-bind / / true
 
       - name: Run tests at MSRV
         # --all-targets includes CLI integration tests, so enable their required binary feature.

@@ -916,7 +916,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--base-url", default=None, help="LLM base URL (required in --mode live).")
     p.add_argument("--model", default=None, help="Model name (required in --mode live).")
     p.add_argument("--api-key-env", default=None, help="Optional API key env var name.")
-    p.add_argument("--sandbox", default="host", help="Sandbox mode (host|auto|bwrap|seatbelt|docker).")
+    p.add_argument("--sandbox", default="strict", help="Sandbox mode (strict|host|auto|bwrap|seatbelt|docker); host and auto permit unisolated execution.")
     p.add_argument("--sandbox-image", default="python:3.12-slim", help="Docker image if --sandbox docker.")
     p.add_argument("--input-cost-micros-per-1k", type=int, default=500)
     p.add_argument("--output-cost-micros-per-1k", type=int, default=1500)

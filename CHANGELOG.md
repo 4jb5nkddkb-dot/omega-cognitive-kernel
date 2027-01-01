@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Security
+
+- **Required Installer Verification:** `scripts/install.sh` now requires SHA-256 verification for downloaded and local archives. `OMEGA_REQUIRE_SHA256=0` explicitly permits missing checksums with a warning; mismatches always fail.
+- **Hard Sandbox by Default:** Agent tests and synthesized code now default to `strict`, which selects Bubblewrap, Seatbelt, or Docker and fails if none is available. Explicit `host` and `auto` modes retain unisolated execution or fallback and emit stderr warnings. CLI approval/resume commands now accept `--sandbox` and `--sandbox-image`.
+- **Python Persistence Errors:** Python bindings now return errors when setting private directory permissions or saving the macro store fails.
+
 ## [10.0.0] - 2027-01-01
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v10.0.0.md).

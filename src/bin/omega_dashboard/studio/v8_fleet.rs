@@ -105,7 +105,7 @@ impl V8FleetPanelState {
             max_turns: 8,
             max_tokens: None,
             max_cost_micros: None,
-            sandbox_mode: "auto".into(),
+            sandbox_mode: "strict".into(),
             max_retries: 1,
         };
         let rec = store.enqueue(spec).map_err(|e| e.to_string())?;

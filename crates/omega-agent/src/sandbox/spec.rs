@@ -6,11 +6,142 @@ use super::{
 };
 use omega_core::{OmegaError, Result};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static DOCKER_NAME_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct ToolchainMounts {
+    ro_binds: Vec<String>,
+    path: String,
+    env: Vec<(String, String)>,
+}
+
+fn default_sandbox_roots() -> [&'static str; 8] {
+    [
+        "/usr",
+        "/lib",
+        "/lib64",
+        "/bin",
+        "/sbin",
+        "/etc/alternatives",
+        "/etc/ssl",
+        "/etc/ld.so.cache",
+    ]
+}
+
+fn path_is_under_default_roots(path: &Path) -> bool {
+    default_sandbox_roots()
+        .iter()
+        .any(|root| path.starts_with(root))
+}
+
+fn resolve_host_program(program: &str) -> Option<PathBuf> {
+    let candidate = Path::new(program);
+    if candidate.is_absolute() || program.contains('/') {
+        return candidate.exists().then(|| candidate.to_path_buf());
+    }
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let full = dir.join(program);
+        if full.is_file() {
+            return Some(full);
+        }
+    }
+    None
+}
+
+fn push_bind(binds: &mut Vec<String>, path: &Path) {
+    if !path.exists() || path_is_under_default_roots(path) {
+        return;
+    }
+    let text = path.to_string_lossy().into_owned();
+    if text == "/" || text.is_empty() {
+        return;
+    }
+    if !binds.iter().any(|existing| existing == &text) {
+        binds.push(text);
+    }
+}
+
+fn toolchain_mounts(program: &str) -> ToolchainMounts {
+    let mut ro_binds = Vec::new();
+    let mut extra_path = Vec::new();
+    let mut env = Vec::new();
+    let name = Path::new(program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(program);
+
+    if let Some(found) = resolve_host_program(program) {
+        let real = std::fs::canonicalize(&found).unwrap_or(found.clone());
+        if let Some(dir) = found.parent() {
+            if !path_is_under_default_roots(dir) {
+                push_bind(&mut ro_binds, dir);
+                extra_path.push(dir.to_string_lossy().into_owned());
+            }
+        }
+        if let Some(dir) = real.parent() {
+            if !path_is_under_default_roots(dir) {
+                push_bind(&mut ro_binds, dir);
+                let dir_text = dir.to_string_lossy().into_owned();
+                if !extra_path.iter().any(|existing| existing == &dir_text) {
+                    extra_path.push(dir_text);
+                }
+            }
+        }
+    }
+
+    if matches!(name, "cargo" | "rustc" | "rustdoc") {
+        let cargo_home = std::env::var_os("CARGO_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
+        let rustup_home = std::env::var_os("RUSTUP_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")));
+        if let Some(cargo_home) = cargo_home {
+            let bin = cargo_home.join("bin");
+            push_bind(&mut ro_binds, &bin);
+            if bin.is_dir() && !path_is_under_default_roots(&bin) {
+                let text = bin.to_string_lossy().into_owned();
+                if !extra_path.iter().any(|existing| existing == &text) {
+                    extra_path.push(text);
+                }
+            }
+            if cargo_home.is_dir() {
+                env.push((
+                    "CARGO_HOME".into(),
+                    cargo_home.to_string_lossy().into_owned(),
+                ));
+            }
+        }
+        if let Some(rustup_home) = rustup_home {
+            let toolchains = rustup_home.join("toolchains");
+            push_bind(&mut ro_binds, &toolchains);
+            if rustup_home.join("settings.toml").is_file() {
+                push_bind(&mut ro_binds, &rustup_home.join("settings.toml"));
+            }
+            if rustup_home.is_dir() {
+                env.push((
+                    "RUSTUP_HOME".into(),
+                    rustup_home.to_string_lossy().into_owned(),
+                ));
+            }
+        }
+    }
+
+    let mut path = String::from("/usr/local/bin:/usr/bin:/bin");
+    for dir in extra_path {
+        path.push(':');
+        path.push_str(&dir);
+    }
+    ToolchainMounts {
+        ro_binds,
+        path,
+        env,
+    }
+}
 
 impl CommandSandbox {
     /// Builds the exact direct-argv [`SandboxedCommandSpec`] without spawning a child process.
@@ -35,14 +166,22 @@ impl CommandSandbox {
         }
 
         match self.backend {
-            SandboxBackendKind::Host => Ok(SandboxedCommandSpec {
-                program: program.to_string(),
-                args: args.to_vec(),
-                cwd: Some(workspace.to_path_buf()),
-                clear_env: false,
-                env: Vec::new(),
-                docker_container_name: None,
-            }),
+            SandboxBackendKind::Host => {
+                if !matches!(
+                    self.config.mode,
+                    super::SandboxMode::Host | super::SandboxMode::Auto
+                ) {
+                    return Err(super::no_hard_sandbox_error());
+                }
+                Ok(SandboxedCommandSpec {
+                    program: program.to_string(),
+                    args: args.to_vec(),
+                    cwd: Some(workspace.to_path_buf()),
+                    clear_env: false,
+                    env: Vec::new(),
+                    docker_container_name: None,
+                })
+            }
             SandboxBackendKind::Bubblewrap => self.build_bwrap_spec(workspace, program, args, None),
             SandboxBackendKind::Seatbelt => self.build_seatbelt_spec(workspace, program, args),
             SandboxBackendKind::Docker => self.build_docker_spec(workspace, program, args),
@@ -95,6 +234,13 @@ impl CommandSandbox {
             }
         }
 
+        let toolchain = toolchain_mounts(program);
+        for root in &toolchain.ro_binds {
+            bwrap_args.push("--ro-bind".into());
+            bwrap_args.push(root.clone());
+            bwrap_args.push(root.clone());
+        }
+
         bwrap_args.extend(
             [
                 "--proc",
@@ -111,7 +257,7 @@ impl CommandSandbox {
                 "--clearenv",
                 "--setenv",
                 "PATH",
-                "/usr/local/bin:/usr/bin:/bin",
+                &toolchain.path,
                 "--setenv",
                 "HOME",
                 "/tmp",
@@ -124,11 +270,16 @@ impl CommandSandbox {
                 "--setenv",
                 "PYTHONDONTWRITEBYTECODE",
                 "1",
-                "--",
             ]
             .into_iter()
             .map(String::from),
         );
+        for (key, value) in &toolchain.env {
+            bwrap_args.push("--setenv".into());
+            bwrap_args.push(key.clone());
+            bwrap_args.push(value.clone());
+        }
+        bwrap_args.extend(["--"].into_iter().map(String::from));
         bwrap_args.push(program.to_string());
         bwrap_args.extend(args.iter().cloned());
 

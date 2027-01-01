@@ -56,8 +56,9 @@ pub struct EvalCliArgs {
     /// Allow plaintext `http://` to non-loopback hosts.
     #[arg(long)]
     pub allow_insecure_http: bool,
-    /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`).
-    #[arg(long, default_value = "host")]
+    /// Command execution sandbox (`strict`, `host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    /// Default `strict` requires isolation; `host` and `auto` (allows host fallback) are explicit opt-ins.
+    #[arg(long, default_value = "strict")]
     pub sandbox: String,
     /// Docker image used when Docker sandbox is active.
     #[arg(long, default_value = DEFAULT_SANDBOX_DOCKER_IMAGE)]

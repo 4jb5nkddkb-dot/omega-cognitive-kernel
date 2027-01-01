@@ -54,6 +54,9 @@ jobs:
       - name: Verify automatic changes
         if: steps.changes.outputs.changed == 'true'
         run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          bwrap --unshare-all --ro-bind / / true
           cargo fmt --all -- --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked

@@ -20,7 +20,7 @@ flowchart LR
 ## Step 0: Install Once（Linux x86_64 / Linux ARM64 / macOS ARM64）
 
 ```bash
-# 一键安装预编译二进制并自动校验 SHA256SUMS.txt
+# 一键安装预编译二进制并强制校验 SHA256SUMS.txt
 curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kernel/main/scripts/install.sh | bash
 
 # 或 Python 开发者直接安装预编译轮子（Linux / macOS / Windows）

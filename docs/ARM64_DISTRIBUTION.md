@@ -16,18 +16,13 @@
 
 ## 2. 一键安装与 SHA-256 校验（`scripts/install.sh`）
 
-安装脚本会自动识别 `Linux x86_64`、`Linux aarch64/arm64` 与 `Darwin arm64`，并在 Release 提供 `SHA256SUMS.txt` 时自动执行完整性校验：
+安装脚本会自动识别 `Linux x86_64`、`Linux aarch64/arm64` 与 `Darwin arm64`，并默认强制执行 SHA-256 完整性校验。无法下载 `SHA256SUMS.txt`、缺少对应条目或校验值不匹配时，安装会在解压前停止：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kernel/main/scripts/install.sh | bash
 ```
 
-强制要求 SHA-256 校验通过（失败即中止，不落地可执行文件）：
-
-```bash
-OMEGA_REQUIRE_SHA256=1 \
-  curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kernel/main/scripts/install.sh | bash
-```
+仅在明确信任归档时，可通过 `OMEGA_REQUIRE_SHA256=0` 允许缺少校验信息的安装；脚本会输出警告。校验值不匹配时，即使设置了此选项，安装仍会停止。
 
 指定离线归档与期望摘要（适合内网或 CI 烟雾测试）：
 

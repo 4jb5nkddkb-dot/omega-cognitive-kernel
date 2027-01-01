@@ -12,7 +12,8 @@ set -euo pipefail
 #   OMEGA_RELEASE_TARBALL=/p   Install from a local release .tar.gz instead of downloading
 #   OMEGA_EXPECTED_SHA256=hex  Require exact SHA-256 digest match (fail-closed)
 #   OMEGA_CHECKSUMS_FILE=/p    Verify against a local SHA256SUMS.txt file (fail-closed)
-#   OMEGA_REQUIRE_SHA256=1     Fail if SHA256SUMS.txt cannot be downloaded from the Release
+#   OMEGA_REQUIRE_SHA256=1     Require SHA-256 verification (default)
+#   OMEGA_REQUIRE_SHA256=0     Explicitly allow unverified install if checksums are missing (insecure)
 #   OMEGA_NO_SUDO=1            Do not invoke sudo even if /usr/local/bin is not writable
 
 OMEGA_REPO="${OMEGA_REPO:-4jb5nkddkb-dot/omega-cognitive-kernel}"
@@ -20,8 +21,16 @@ OMEGA_VERSION="${OMEGA_VERSION:-latest}"
 OMEGA_RELEASE_TARBALL="${OMEGA_RELEASE_TARBALL:-}"
 OMEGA_EXPECTED_SHA256="${OMEGA_EXPECTED_SHA256:-}"
 OMEGA_CHECKSUMS_FILE="${OMEGA_CHECKSUMS_FILE:-}"
-OMEGA_REQUIRE_SHA256="${OMEGA_REQUIRE_SHA256:-0}"
+OMEGA_REQUIRE_SHA256="${OMEGA_REQUIRE_SHA256:-1}"
 OMEGA_NO_SUDO="${OMEGA_NO_SUDO:-0}"
+
+case "$OMEGA_REQUIRE_SHA256" in
+  0|1) ;;
+  *)
+    echo "error: OMEGA_REQUIRE_SHA256 must be 0 or 1 (got '${OMEGA_REQUIRE_SHA256}')." >&2
+    exit 1
+    ;;
+esac
 
 OS_NAME="${OMEGA_TEST_OS:-$(uname -s)}"
 ARCH_NAME="${OMEGA_TEST_ARCH:-$(uname -m)}"
@@ -139,6 +148,18 @@ else
   curl -fsSL -H "User-Agent: omega-installer/1.0" "$DOWNLOAD_URL" -o "$TARBALL_PATH"
 fi
 
+missing_checksum() {
+  if [[ "$OMEGA_REQUIRE_SHA256" == "0" ]]; then
+    echo "WARNING: $1" >&2
+    echo "WARNING: OMEGA_REQUIRE_SHA256=0 is set. Installing ${ASSET_NAME} WITHOUT SHA-256 verification." >&2
+    echo "WARNING: The archive may be corrupted or tampered with. Continue only if you trust this archive." >&2
+    return 0
+  fi
+  echo "error: $1" >&2
+  echo "hint: provide OMEGA_EXPECTED_SHA256 or OMEGA_CHECKSUMS_FILE. Installing unverified archives requires the explicit insecure opt-out OMEGA_REQUIRE_SHA256=0." >&2
+  exit 1
+}
+
 if [[ -n "$OMEGA_EXPECTED_SHA256" ]]; then
   verify_sha256 "$TARBALL_PATH" "$OMEGA_EXPECTED_SHA256"
 elif [[ -n "$OMEGA_CHECKSUMS_FILE" ]]; then
@@ -158,14 +179,14 @@ elif [[ -n "$RELEASE_BASE_URL" ]]; then
     EXPECTED_FROM_RELEASE="$(lookup_checksum_in_file "$CHECKSUMS_TMP" "$ASSET_NAME")"
     if [[ -n "$EXPECTED_FROM_RELEASE" ]]; then
       verify_sha256 "$TARBALL_PATH" "$EXPECTED_FROM_RELEASE"
-    elif [[ "$OMEGA_REQUIRE_SHA256" == "1" ]]; then
-      echo "error: SHA256SUMS.txt downloaded but contained no entry for ${ASSET_NAME}." >&2
-      exit 1
+    else
+      missing_checksum "SHA256SUMS.txt downloaded but contained no entry for ${ASSET_NAME}."
     fi
-  elif [[ "$OMEGA_REQUIRE_SHA256" == "1" ]]; then
-    echo "error: OMEGA_REQUIRE_SHA256=1 set, but SHA256SUMS.txt could not be downloaded from ${RELEASE_BASE_URL}." >&2
-    exit 1
+  else
+    missing_checksum "SHA256SUMS.txt could not be downloaded from ${RELEASE_BASE_URL}."
   fi
+else
+  missing_checksum "local release archive requires OMEGA_EXPECTED_SHA256 or OMEGA_CHECKSUMS_FILE."
 fi
 
 EXTRACT_DIR="$TMP_DIR/extract"
