@@ -7,9 +7,14 @@
 //! - Confines every returned `file://` URI to `canonical_repo_root` (blocks `..`, symlinks, `.git/`).
 //! - Sends graceful `shutdown` + `exit` and forcibly reaps the child in [`Drop`].
 
+use super::refactor::{
+    parse_hover_value, parse_prepare_rename_value, parse_workspace_edit_value,
+    parse_workspace_symbols_value,
+};
 use super::types::{
-    LspDiagnosticItem, LspDocumentSymbol, LspLanguage, LspLocation, LspPosition, LspRange,
-    LspServerSpec, ALLOWED_LSP_ENV_VARS, MAX_LSP_MESSAGE_BYTES, MAX_LSP_RESULTS,
+    validate_rename_identifier, LspDiagnosticItem, LspDocumentSymbol, LspHoverInfo, LspLanguage,
+    LspLocation, LspPosition, LspPrepareRenameResult, LspRange, LspServerSpec, LspWorkspaceEdit,
+    LspWorkspaceSymbol, ALLOWED_LSP_ENV_VARS, MAX_LSP_MESSAGE_BYTES, MAX_LSP_RESULTS,
 };
 use omega_core::{OmegaError, Result};
 use serde_json::{json, Value};
@@ -305,9 +310,15 @@ impl LspStdioClient {
                 "textDocument": {
                     "definition": { "linkSupport": true },
                     "references": {},
+                    "hover": { "contentFormat": ["markdown", "plaintext"] },
+                    "rename": { "prepareSupport": true },
                     "documentSymbol": { "hierarchicalDocumentSymbolSupport": true },
                     "publishDiagnostics": {},
                     "diagnostic": {}
+                },
+                "workspace": {
+                    "symbol": {},
+                    "workspaceEdit": { "documentChanges": true }
                 }
             }
         });
@@ -540,6 +551,69 @@ impl LspStdioClient {
             .unwrap_or_default())
     }
 
+    /// Executes `textDocument/hover` at 0-based `(line, character)` and returns bounded hover text.
+    pub fn hover(
+        &mut self,
+        relative_path: &str,
+        line: u32,
+        character: u32,
+    ) -> Result<Option<LspHoverInfo>> {
+        let uri = self.ensure_open(relative_path)?;
+        let res = self.send_request(
+            "textDocument/hover",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character }
+            }),
+        )?;
+        Ok(parse_hover_value(relative_path, &res))
+    }
+
+    /// Executes `textDocument/prepareRename` at 0-based `(line, character)` to validate renameability.
+    pub fn prepare_rename(
+        &mut self,
+        relative_path: &str,
+        line: u32,
+        character: u32,
+    ) -> Result<Option<LspPrepareRenameResult>> {
+        let uri = self.ensure_open(relative_path)?;
+        let res = self.send_request(
+            "textDocument/prepareRename",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character }
+            }),
+        )?;
+        Ok(parse_prepare_rename_value(&res))
+    }
+
+    /// Executes `textDocument/rename` and returns a strictly repo-confined [`LspWorkspaceEdit`].
+    pub fn rename(
+        &mut self,
+        relative_path: &str,
+        line: u32,
+        character: u32,
+        new_name: &str,
+    ) -> Result<LspWorkspaceEdit> {
+        validate_rename_identifier(new_name)?;
+        let uri = self.ensure_open(relative_path)?;
+        let res = self.send_request(
+            "textDocument/rename",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character },
+                "newName": new_name
+            }),
+        )?;
+        parse_workspace_edit_value(&res, &self.canonical_root)
+    }
+
+    /// Executes `workspace/symbol` and returns strictly repo-confined symbols matching `query`.
+    pub fn workspace_symbols(&mut self, query: &str) -> Result<Vec<LspWorkspaceSymbol>> {
+        let res = self.send_request("workspace/symbol", json!({ "query": query }))?;
+        Ok(parse_workspace_symbols_value(&res, &self.canonical_root))
+    }
+
     /// Gracefully shuts down and reaps the underlying LSP server subprocess.
     pub fn shutdown(mut self) {
         self.shutdown_internal();
@@ -593,7 +667,7 @@ fn resolve_confined_file(canonical_root: &Path, relative_path: &str) -> Result<P
     Ok(abs)
 }
 
-fn parse_range(v: &Value) -> Option<LspRange> {
+pub(super) fn parse_range(v: &Value) -> Option<LspRange> {
     let s = v.get("start")?;
     let e = v.get("end")?;
     Some(LspRange {
@@ -658,7 +732,7 @@ fn parse_locations_value(val: &Value, canonical_root: &Path) -> Vec<LspLocation>
     out
 }
 
-fn symbol_kind_label(kind_num: u64) -> &'static str {
+pub(super) fn symbol_kind_label(kind_num: u64) -> &'static str {
     match kind_num {
         1 => "file",
         2 => "module",

@@ -152,3 +152,175 @@ fn static_fallback_resolves_definitions_references_and_symbols_without_lsp_binar
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn validate_rename_identifier_blocks_invalid_names_and_apply_edits_rejects_overlap() {
+    assert!(validate_rename_identifier("compute_net_total").is_ok());
+    assert!(validate_rename_identifier("_internal2").is_ok());
+    assert!(validate_rename_identifier("").is_err());
+    assert!(validate_rename_identifier("123bad").is_err());
+    assert!(validate_rename_identifier("foo;bar").is_err());
+    assert!(validate_rename_identifier("foo bar").is_err());
+    assert!(validate_rename_identifier("a\nb").is_err());
+
+    // Valid non-overlapping multi-edit replacement in one line.
+    let edits = vec![
+        LspTextEdit {
+            range: LspRange {
+                start: LspPosition {
+                    line: 0,
+                    character: 0,
+                },
+                end: LspPosition {
+                    line: 0,
+                    character: 3,
+                },
+            },
+            new_text: "alpha".into(),
+        },
+        LspTextEdit {
+            range: LspRange {
+                start: LspPosition {
+                    line: 0,
+                    character: 6,
+                },
+                end: LspPosition {
+                    line: 0,
+                    character: 9,
+                },
+            },
+            new_text: "beta".into(),
+        },
+    ];
+    let out = apply_text_edits_to_str("foo + foo", &edits).expect("non-overlapping");
+    assert_eq!(out, "alpha + beta");
+
+    // Overlapping edits MUST fail closed.
+    let overlapping = vec![
+        LspTextEdit {
+            range: LspRange {
+                start: LspPosition {
+                    line: 0,
+                    character: 0,
+                },
+                end: LspPosition {
+                    line: 0,
+                    character: 4,
+                },
+            },
+            new_text: "x".into(),
+        },
+        LspTextEdit {
+            range: LspRange {
+                start: LspPosition {
+                    line: 0,
+                    character: 3,
+                },
+                end: LspPosition {
+                    line: 0,
+                    character: 6,
+                },
+            },
+            new_text: "y".into(),
+        },
+    ];
+    let err = apply_text_edits_to_str("abcdef", &overlapping)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("overlap"), "unexpected err: {err}");
+}
+
+#[test]
+fn static_fallback_supports_hover_diagnostics_workspace_symbols_and_atomic_rename() {
+    let root = temp_dir("omega-lsp-v10-fallback");
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::write(root.join("pyproject.toml"), "[project]\nname = \"demo\"\n").unwrap();
+    fs::write(
+        root.join("math_ops.py"),
+        "# Computes order subtotal.\ndef old_calc(x, y):\n    return x + y\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("app.py"),
+        "from math_ops import old_calc\nval = old_calc(4, 5)\nold_calc_keep = 1\n",
+    )
+    .unwrap();
+
+    let handler = GitRepoHandler::new(&root).expect("handler");
+    let missing_spec = LspServerSpec::custom(
+        LspLanguage::Python,
+        "definitely-nonexistent-lsp-binary-omega-v10",
+        vec![],
+    )
+    .unwrap();
+
+    // 1. Hover fallback includes definition signature and doc comment.
+    let (hover_be, hover) =
+        lsp_query_hover(&handler, "app.py", 1, 8, Some(missing_spec.clone())).expect("hover");
+    assert_eq!(hover_be, LspSemanticBackend::StaticFallback);
+    let hover = hover.expect("hover info");
+    assert!(hover.contents.contains("def old_calc(x, y):"));
+    assert!(hover.contents.contains("Computes order subtotal"));
+
+    // 2. Workspace symbols fallback finds old_calc.
+    let (ws_be, syms) =
+        lsp_query_workspace_symbols(&handler, "old_calc", Some(missing_spec.clone()))
+            .expect("workspace symbols");
+    assert_eq!(ws_be, LspSemanticBackend::StaticFallback);
+    assert!(syms
+        .iter()
+        .any(|s| s.name == "old_calc" && s.relative_path == "math_ops.py"));
+
+    // 3. Dry-run rename plans edits across both files without mutating disk.
+    let (dry_rep, dry_snaps) = lsp_rename_symbol(
+        &handler,
+        "app.py",
+        1,
+        8,
+        "compute_subtotal",
+        true,
+        Some(missing_spec.clone()),
+    )
+    .expect("dry-run rename");
+    assert!(dry_rep.dry_run);
+    assert!(dry_snaps.is_empty());
+    assert_eq!(dry_rep.files_modified.len(), 2);
+    assert!(fs::read_to_string(root.join("app.py"))
+        .unwrap()
+        .contains("old_calc(4, 5)"));
+
+    // 4. Live atomic apply renames word-boundary hits only (preserves `old_calc_keep`).
+    let (apply_rep, snaps) = lsp_rename_symbol(
+        &handler,
+        "app.py",
+        1,
+        8,
+        "compute_subtotal",
+        false,
+        Some(missing_spec.clone()),
+    )
+    .expect("apply rename");
+    assert!(!apply_rep.dry_run);
+    assert_eq!(snaps.len(), 2);
+    assert_eq!(apply_rep.edits_applied, 3);
+    let app_after = fs::read_to_string(root.join("app.py")).unwrap();
+    let ops_after = fs::read_to_string(root.join("math_ops.py")).unwrap();
+    assert!(app_after.contains("from math_ops import compute_subtotal"));
+    assert!(app_after.contains("val = compute_subtotal(4, 5)"));
+    assert!(app_after.contains("old_calc_keep = 1"));
+    assert!(ops_after.contains("def compute_subtotal(x, y):"));
+
+    // 5. Diagnostics fallback flags git merge conflict markers cleanly.
+    fs::write(
+        root.join("broken.py"),
+        "<<<<<<< HEAD\nx = 1\n=======\nx = 2\n>>>>>>> feat\n",
+    )
+    .unwrap();
+    let (diag_be, diags) =
+        lsp_query_diagnostics(&handler, "broken.py", Some(missing_spec)).expect("diags");
+    assert_eq!(diag_be, LspSemanticBackend::StaticFallback);
+    assert_eq!(diags.len(), 3);
+    assert_eq!(diags[0].code.as_deref(), Some("OMEGA_MERGE_CONFLICT"));
+
+    let _ = fs::remove_dir_all(&root);
+}

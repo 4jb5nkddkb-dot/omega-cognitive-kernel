@@ -11,6 +11,7 @@
 //!   and [`crate::repo_map`] when no language server binary is installed on the host.
 
 mod client;
+mod refactor;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -18,10 +19,17 @@ mod types;
 pub use client::{
     file_uri_to_repo_relative, path_to_file_uri, read_lsp_frame, write_lsp_frame, LspStdioClient,
 };
+pub use refactor::{
+    apply_text_edits_to_str, apply_workspace_edit, lsp_query_diagnostics, lsp_query_hover,
+    lsp_query_workspace_symbols, lsp_rename_symbol, LspFileSnapshot,
+};
 pub use types::{
-    validate_lsp_program, LspDiagnosticItem, LspDocumentSymbol, LspLanguage, LspLocation,
-    LspPosition, LspProbeReport, LspRange, LspSemanticBackend, LspServerSpec, ALLOWED_LSP_ENV_VARS,
-    ALLOWED_LSP_SERVERS, DEFAULT_LSP_TIMEOUT_MS, MAX_LSP_MESSAGE_BYTES, MAX_LSP_RESULTS,
+    validate_lsp_program, validate_rename_identifier, LspDiagnosticItem, LspDocumentSymbol,
+    LspFileEdit, LspHoverInfo, LspLanguage, LspLocation, LspPosition, LspPrepareRenameResult,
+    LspProbeReport, LspRange, LspRenameApplyReport, LspSemanticBackend, LspServerSpec, LspTextEdit,
+    LspWorkspaceEdit, LspWorkspaceSymbol, ALLOWED_LSP_ENV_VARS, ALLOWED_LSP_SERVERS,
+    DEFAULT_LSP_TIMEOUT_MS, MAX_LSP_HOVER_BYTES, MAX_LSP_MESSAGE_BYTES, MAX_LSP_RENAME_EDITS,
+    MAX_LSP_RENAME_FILES, MAX_LSP_RESULTS,
 };
 
 use crate::diagnostics::find_symbol_references;

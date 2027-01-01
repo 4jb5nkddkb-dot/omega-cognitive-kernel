@@ -161,13 +161,17 @@ pub use http_llm::{
     DEFAULT_HTTP_LLM_MAX_RETRIES, DEFAULT_HTTP_LLM_TIMEOUT_SECS, MAX_SSE_LINE_BYTES,
 };
 pub use lsp::{
-    auto_lsp_server_spec, detect_lsp_server_for_repo, extract_identifier_at,
-    file_uri_to_repo_relative, find_binary_on_path, lsp_query_definition,
-    lsp_query_document_symbols, lsp_query_references, path_to_file_uri, read_lsp_frame,
-    validate_lsp_program, write_lsp_frame, LspDiagnosticItem, LspDocumentSymbol, LspLanguage,
-    LspLocation, LspPosition, LspProbeReport, LspRange, LspSemanticBackend, LspServerSpec,
-    LspStdioClient, ALLOWED_LSP_ENV_VARS, ALLOWED_LSP_SERVERS, DEFAULT_LSP_TIMEOUT_MS,
-    MAX_LSP_MESSAGE_BYTES, MAX_LSP_RESULTS,
+    apply_text_edits_to_str, apply_workspace_edit, auto_lsp_server_spec,
+    detect_lsp_server_for_repo, extract_identifier_at, file_uri_to_repo_relative,
+    find_binary_on_path, lsp_query_definition, lsp_query_diagnostics, lsp_query_document_symbols,
+    lsp_query_hover, lsp_query_references, lsp_query_workspace_symbols, lsp_rename_symbol,
+    path_to_file_uri, read_lsp_frame, validate_lsp_program, validate_rename_identifier,
+    write_lsp_frame, LspDiagnosticItem, LspDocumentSymbol, LspFileEdit, LspFileSnapshot,
+    LspHoverInfo, LspLanguage, LspLocation, LspPosition, LspPrepareRenameResult, LspProbeReport,
+    LspRange, LspRenameApplyReport, LspSemanticBackend, LspServerSpec, LspStdioClient, LspTextEdit,
+    LspWorkspaceEdit, LspWorkspaceSymbol, ALLOWED_LSP_ENV_VARS, ALLOWED_LSP_SERVERS,
+    DEFAULT_LSP_TIMEOUT_MS, MAX_LSP_HOVER_BYTES, MAX_LSP_MESSAGE_BYTES, MAX_LSP_RENAME_EDITS,
+    MAX_LSP_RENAME_FILES, MAX_LSP_RESULTS,
 };
 #[cfg(feature = "http-llm")]
 pub use mcp::HttpMcpTransport;

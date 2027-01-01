@@ -6,7 +6,10 @@ use super::{
 };
 use crate::autonomy::{ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyPolicy};
 use crate::diagnostics::{find_symbol_references, run_structured_diagnostics};
-use crate::lsp::{lsp_query_definition, lsp_query_references, LspSemanticBackend};
+use crate::lsp::{
+    lsp_query_definition, lsp_query_diagnostics, lsp_query_hover, lsp_query_references,
+    lsp_query_workspace_symbols, lsp_rename_symbol, LspSemanticBackend,
+};
 use crate::repo_config::truncate_utf8_boundary;
 use crate::repo_fix::{apply_unified_diff, GitRepoHandler, MAX_CREATE_FILE_BYTES};
 use crate::repo_map::{build_repo_map_with_handler, RepoMapOptions};
@@ -345,6 +348,194 @@ pub(super) fn execute_react_tool(
                 Err(e) => Ok(("error", format!("lsp_references error: {e}"))),
             }
         }
+        "lsp_diagnostics" => {
+            let rel = args
+                .get("relative_path")
+                .or_else(|| args.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            match lsp_query_diagnostics(handler, rel, opts.lsp_server_override.clone()) {
+                Ok((backend, items)) if items.is_empty() => Ok((
+                    "ok",
+                    format!(
+                        "[{}] no diagnostics in '{rel}'",
+                        lsp_backend_tag(backend)
+                    ),
+                )),
+                Ok((backend, items)) => {
+                    let tag = lsp_backend_tag(backend);
+                    let rendered = items
+                        .into_iter()
+                        .map(|d| {
+                            let code = d
+                                .code
+                                .map(|c| format!(" [{c}]"))
+                                .unwrap_or_default();
+                            format!(
+                                "[{tag}] {} {}:{}:{}{}: {}",
+                                d.severity.to_ascii_uppercase(),
+                                d.relative_path,
+                                d.range.start.line + 1,
+                                d.range.start.character,
+                                code,
+                                d.message
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    Ok((
+                        "ok",
+                        truncate_utf8_boundary(&rendered, MAX_REACT_OBSERVATION_BYTES).to_string(),
+                    ))
+                }
+                Err(e) => Ok(("error", format!("lsp_diagnostics error: {e}"))),
+            }
+        }
+        "lsp_hover" => {
+            let rel = args
+                .get("relative_path")
+                .or_else(|| args.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let line_1based = args.get("line").and_then(Value::as_u64).unwrap_or(1);
+            let character = args.get("character").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let zero_line = line_1based.saturating_sub(1) as u32;
+            match lsp_query_hover(
+                handler,
+                rel,
+                zero_line,
+                character,
+                opts.lsp_server_override.clone(),
+            ) {
+                Ok((backend, None)) => Ok((
+                    "ok",
+                    format!(
+                        "[{}] no hover info at {rel}:{line_1based}:{character}",
+                        lsp_backend_tag(backend)
+                    ),
+                )),
+                Ok((backend, Some(info))) => {
+                    let rendered = format!(
+                        "[{}] {}\n{}",
+                        lsp_backend_tag(backend),
+                        info.relative_path,
+                        info.contents
+                    );
+                    Ok((
+                        "ok",
+                        truncate_utf8_boundary(&rendered, MAX_REACT_OBSERVATION_BYTES).to_string(),
+                    ))
+                }
+                Err(e) => Ok(("error", format!("lsp_hover error: {e}"))),
+            }
+        }
+        "lsp_workspace_symbols" => {
+            let query = args
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            match lsp_query_workspace_symbols(handler, query, opts.lsp_server_override.clone()) {
+                Ok((backend, syms)) if syms.is_empty() => Ok((
+                    "ok",
+                    format!(
+                        "[{}] no workspace symbols matching '{query}'",
+                        lsp_backend_tag(backend)
+                    ),
+                )),
+                Ok((backend, syms)) => {
+                    let tag = lsp_backend_tag(backend);
+                    let rendered = syms
+                        .into_iter()
+                        .map(|s| {
+                            format!(
+                                "[{tag}] ({}) {} — {}:{}:{}",
+                                s.kind,
+                                s.name,
+                                s.relative_path,
+                                s.range.start.line + 1,
+                                s.range.start.character
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    Ok((
+                        "ok",
+                        truncate_utf8_boundary(&rendered, MAX_REACT_OBSERVATION_BYTES).to_string(),
+                    ))
+                }
+                Err(e) => Ok(("error", format!("lsp_workspace_symbols error: {e}"))),
+            }
+        }
+        "lsp_rename" => {
+            let rel = args
+                .get("relative_path")
+                .or_else(|| args.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let line_1based = args.get("line").and_then(Value::as_u64).unwrap_or(1);
+            let character = args.get("character").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let new_name = args
+                .get("new_name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let dry_run = args
+                .get("dry_run")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !dry_run {
+                check_write_budget(*write_actions_applied, max_writes)?;
+                check_autonomy(
+                    policy,
+                    ActionRiskTier::ReversibleWrite,
+                    "lsp_rename",
+                    in_hard_sandbox,
+                )?;
+            }
+            let zero_line = line_1based.saturating_sub(1) as u32;
+            match lsp_rename_symbol(
+                handler,
+                rel,
+                zero_line,
+                character,
+                new_name,
+                dry_run,
+                opts.lsp_server_override.clone(),
+            ) {
+                Ok((report, snapshots)) => {
+                    if !dry_run && report.edits_applied > 0 {
+                        for (abs_path, original_bytes) in snapshots {
+                            rollback_stack.push(WriteCheckpoint::ExistingFile {
+                                abs_path,
+                                original_bytes,
+                            });
+                        }
+                        for f in &report.files_modified {
+                            modified_files.insert(f.clone());
+                        }
+                        *write_actions_applied += 1;
+                    }
+                    let mode = if dry_run { "previewed" } else { "applied" };
+                    Ok((
+                        "ok",
+                        format!(
+                            "[{}] {} rename -> '{}' ({} edit(s) across {} file(s): {})",
+                            lsp_backend_tag(report.backend),
+                            mode,
+                            report.new_name,
+                            report.edits_applied,
+                            report.files_modified.len(),
+                            report.files_modified.join(", ")
+                        ),
+                    ))
+                }
+                Err(e) => Ok(("error", format!("lsp_rename error: {e}"))),
+            }
+        }
         "apply_patch" => {
             check_write_budget(*write_actions_applied, max_writes)?;
             check_autonomy(policy, ActionRiskTier::ReversibleWrite, "apply_patch", in_hard_sandbox)?;
@@ -475,9 +666,17 @@ pub(super) fn execute_react_tool(
         other => Ok((
             "error",
             format!(
-                "unknown tool '{other}'. Allowed tools: read_file, search_repo, symbol_refs, lsp_definition, lsp_references, list_files, repo_map, run_test, run_diagnostics, apply_patch, apply_diff, create_file, finish"
+                "unknown tool '{other}'. Allowed tools: read_file, search_repo, symbol_refs, lsp_definition, lsp_references, lsp_diagnostics, lsp_hover, lsp_workspace_symbols, lsp_rename, list_files, repo_map, run_test, run_diagnostics, apply_patch, apply_diff, create_file, finish"
             ),
         )),
+    }
+}
+
+fn lsp_backend_tag(backend: LspSemanticBackend) -> &'static str {
+    if backend == LspSemanticBackend::LspLive {
+        "LSP"
+    } else {
+        "FALLBACK"
     }
 }
 
@@ -492,7 +691,7 @@ fn check_write_budget(applied: usize, max_writes: usize) -> Result<()> {
 
 pub(super) fn react_system_prompt() -> &'static str {
     concat!(
-        "You are Omega v9.0, a bounded, fail-closed multi-turn coding agent. ",
+        "You are Omega v10.0, a bounded, fail-closed multi-turn coding agent. ",
         "On EVERY turn return ONLY a valid JSON object: ",
         "{\"thought\":\"short reasoning\",\"tool\":\"<tool_name>\",\"args\":{...}}. ",
         "Available tools:\n",
@@ -501,6 +700,10 @@ pub(super) fn react_system_prompt() -> &'static str {
         "- symbol_refs: {\"symbol\":\"identifier_name\",\"max_matches\":20}\n",
         "- lsp_definition: {\"relative_path\":\"...\",\"line\":1,\"character\":0}\n",
         "- lsp_references: {\"relative_path\":\"...\",\"line\":1,\"character\":0,\"include_declaration\":true}\n",
+        "- lsp_diagnostics: {\"relative_path\":\"...\"}\n",
+        "- lsp_hover: {\"relative_path\":\"...\",\"line\":1,\"character\":0}\n",
+        "- lsp_workspace_symbols: {\"query\":\"symbol_substring\"}\n",
+        "- lsp_rename: {\"relative_path\":\"...\",\"line\":1,\"character\":0,\"new_name\":\"new_ident\",\"dry_run\":false}\n",
         "- list_files: {\"subdir\":\"optional\"}\n",
         "- repo_map: {\"focus_query\":\"optional\"}\n",
         "- run_test: {\"argv\":[\"optional override\"]}\n",
@@ -509,7 +712,7 @@ pub(super) fn react_system_prompt() -> &'static str {
         "- apply_diff: {\"relative_path\":\"...\",\"unified_diff\":\"@@ -l,c +l,c @@\\n...\"}\n",
         "- create_file: {\"relative_path\":\"...\",\"content\":\"...\"}\n",
         "- finish: {\"summary\":\"short summary of verified fix\"}\n",
-        "Rules: inspect files/symbols before editing, use lsp_definition/lsp_references and run_diagnostics for precise code locations, keep edits minimal, run tests, and call `finish` ONLY after tests pass. ",
+        "Rules: inspect files/symbols before editing, use lsp_diagnostics/lsp_hover/lsp_definition/lsp_references/lsp_rename and run_diagnostics for precise semantic refactoring, keep edits minimal, run tests, and call `finish` ONLY after tests pass. ",
         "Never attempt paths outside the repository or inside `.git`."
     )
 }
