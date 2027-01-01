@@ -104,6 +104,27 @@ class VerifyReleaseArtifactsTests(unittest.TestCase):
                 vra.verify_artifacts(out, require_targets=["linux-x86_64", "linux-aarch64"])
             self.assertIn("linux-aarch64", str(ctx.exception))
 
+    def test_attestation_bundle_is_excluded_from_checksums(self) -> None:
+        # release.yml stages attestation-<tag>.json into the same directory
+        # before creating the Release; it must not enter SHA256SUMS.txt or
+        # be counted as a release artifact.
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            _create_tar_gz(
+                out / "omega-kernel-linux-x86_64.tar.gz",
+                {"omega-kernel-linux-x86_64": b"bin"},
+            )
+            (out / "attestation-v9.9.9.json").write_bytes(b'{"bundle": true}')
+
+            checksums = vra.generate_checksums(out)
+            text = checksums.read_text(encoding="utf-8")
+            self.assertIn("omega-kernel-linux-x86_64.tar.gz", text)
+            self.assertNotIn("attestation-v9.9.9.json", text)
+
+            summary = vra.verify_artifacts(out)
+            self.assertEqual(summary["artifact_count"], 1)
+            self.assertEqual(summary["verified_checksums"], 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

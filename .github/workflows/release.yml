@@ -312,6 +312,9 @@ jobs:
     permissions:
       contents: write
       actions: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -348,6 +351,29 @@ jobs:
             --require-targets linux-x86_64,linux-aarch64,macos-arm64,windows-x86_64 \
             --smoke-test
           cat out/SHA256SUMS.txt
+
+      # SLSA build provenance: one signed attestation covering every asset
+      # listed in SHA256SUMS.txt (digests are read from that file, so the
+      # attestation always matches the published checksums). The bundle is
+      # attached to the Release as an asset and also stored in the
+      # repository attestations API; verify with:
+      #   gh attestation verify omega-kernel-linux-x86_64.tar.gz --repo 4jb5nkddkb-dot/omega-cognitive-kernel
+      - name: Attest build provenance for release assets
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-checksums: out/SHA256SUMS.txt
+
+      - name: Stage attestation bundle as a release asset
+        env:
+          BUNDLE_PATH: ${{ steps.attest.outputs.bundle-path }}
+          RELEASE_TAG: ${{ needs.validate-version.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          test -n "$BUNDLE_PATH"
+          test -f "$BUNDLE_PATH"
+          cp "$BUNDLE_PATH" "out/attestation-${RELEASE_TAG}.json"
+          ls -la out/
 
       - name: Verify release notes exist
         env:

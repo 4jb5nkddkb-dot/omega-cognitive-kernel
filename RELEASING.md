@@ -79,9 +79,30 @@ Pushing a `v*` tag / dispatching release runs `.github/workflows/release.yml`:
 
 1. Tests + builds CLI (+ GUI when configured)
 2. Packages platform binaries
-3. Creates a GitHub Release with assets
+3. Generates `SHA256SUMS.txt`, verifies every artifact against it, and creates a signed SLSA build provenance attestation covering all listed assets (see "Release artifact signing and provenance" below)
+4. Creates a GitHub Release with assets (binaries, `SHA256SUMS.txt`, and the `attestation-<tag>.json` bundle)
 
 Paste long notes from `docs/releases/RELEASE_NOTES_vX.Y.Z.md` into the GitHub Release body if needed.
+
+## Release artifact signing and provenance
+
+Every GitHub Release produced by `release.yml` carries a signed build provenance attestation (evaluation P0):
+
+- The `release` job runs `actions/attest` (SHA-pinned in `.github/workflow-action-pins.md`) with `subject-checksums: out/SHA256SUMS.txt`, so one Sigstore-signed attestation binds the digest of every published asset to the workflow run that built it from the tagged commit. The job holds `id-token: write`, `attestations: write`, and `artifact-metadata: write` only on that job; all other jobs stay read-only.
+- The attestation bundle is stored in the repository attestations API and also attached to the Release page as `attestation-<tag>.json` for offline safekeeping. `scripts/verify-release-artifacts.py` excludes that file from `SHA256SUMS.txt` (it describes the artifacts; it is not one).
+- `scripts/install.sh` is unchanged: it still downloads `SHA256SUMS.txt` and fails closed on a missing or mismatched checksum. The attestation complements the checksums — the installer proves the archive matches the published digest, the attestation proves the digest came from this repository's tagged build.
+
+Verify a downloaded release asset:
+
+```bash
+gh attestation verify omega-kernel-linux-x86_64.tar.gz \
+  --repo 4jb5nkddkb-dot/omega-cognitive-kernel
+```
+
+Notes:
+
+- This covers GitHub Release binaries only. crates.io and PyPI keep their own publishing controls (dry-run / Trusted Publishing); they do not carry this attestation.
+- Releases published before this change (e.g. `v10.0.0`) have `SHA256SUMS.txt` but no attestation bundle.
 
 ## Install a release
 
