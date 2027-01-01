@@ -38,9 +38,9 @@ jobs:
           - language: python
             build-mode: none
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d2759733c9be00e3 # v4.2.2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@8d74ab3c1f36b6509f3a30ec87515f470e795346 # v4.31.2
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -48,6 +48,6 @@ jobs:
         if: matrix.language == 'rust'
         run: cargo build --locked --workspace --all-targets
       - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@8d74ab3c1f36b6509f3a30ec87515f470e795346 # v4.31.2
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           category: "/language:${{ matrix.language }}"
