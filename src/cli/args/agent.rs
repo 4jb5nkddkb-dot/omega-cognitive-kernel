@@ -148,9 +148,9 @@ pub(crate) enum AgentAction {
     TowerServe(Box<TowerServeArgs>),
     /// Query semantic LSP 3.17 definitions, references, symbols, or probe host servers (`v9.0`).
     Lsp {
-        /// LSP action (`probe`, `definition`, `references`, `symbols`).
+        /// LSP action (`probe`, `definition`, `references`, `symbols`, `diagnostics`, `hover`, `workspace-symbols`, `rename`).
         #[command(subcommand)]
-        action: Box<LspAction>,
+        action: Box<super::agent_v10::LspAction>,
     },
     /// Inspect, record, recall, or export the cross-repository episodic memory graph (`v9.0`).
     MemoryGraph {
@@ -163,6 +163,12 @@ pub(crate) enum AgentAction {
         /// Fleet audit ledger action (`append`, `verify`, `list`).
         #[command(subcommand)]
         action: Box<FleetAuditAction>,
+    },
+    /// Enterprise distributed Fleet federated audit, OTLP/JSON tracing & Prometheus metrics (`v10.0`).
+    ControlPlane {
+        /// Control Plane action (`federated-audit-ingest`, `federated-audit-verify`, `otel-export`, `prometheus-metrics`).
+        #[command(subcommand)]
+        action: Box<super::agent_v10::ControlPlaneAction>,
     },
 }
 
@@ -822,46 +828,6 @@ pub(crate) struct TowerServeArgs {
     /// Optional graceful shutdown duration in seconds (for supervised/smoke runs).
     #[arg(long)]
     pub(crate) max_uptime_secs: Option<u64>,
-}
-
-#[derive(Debug, clap::Subcommand)]
-pub(crate) enum LspAction {
-    /// Probe repository language and check whether an allowlisted LSP server is installed on PATH.
-    Probe {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-    },
-    /// Query semantic goto-definition (live LSP when available, transparent static fallback otherwise).
-    Definition {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        file: String,
-        #[arg(long)]
-        line: u32,
-        #[arg(long, default_value_t = 0)]
-        character: u32,
-    },
-    /// Query semantic find-references (live LSP when available, transparent static fallback otherwise).
-    References {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        file: String,
-        #[arg(long)]
-        line: u32,
-        #[arg(long, default_value_t = 0)]
-        character: u32,
-        #[arg(long)]
-        exclude_declaration: bool,
-    },
-    /// List document symbols for a repository-relative file.
-    Symbols {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-        #[arg(long)]
-        file: String,
-    },
 }
 
 #[derive(Debug, clap::Subcommand)]

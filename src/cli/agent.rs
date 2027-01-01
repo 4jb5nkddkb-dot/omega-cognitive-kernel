@@ -936,6 +936,10 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
             crate::cli::agent_v9::run_fleet_audit_action(action.as_ref())
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
         }
+        AgentAction::ControlPlane { action } => {
+            crate::cli::agent_v10::run_control_plane_action(action.as_ref())
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+        }
     }
     Ok(())
 }

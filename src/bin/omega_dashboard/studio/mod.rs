@@ -23,6 +23,7 @@ mod pr_modal;
 mod tests;
 mod ui;
 mod ui_results;
+mod v10_control;
 mod v7_cascade;
 mod v8_fleet;
 mod v9_intel;
@@ -201,6 +202,7 @@ pub(crate) struct StudioPanelState {
     pub v7_cascade: v7_cascade::V7CascadeState,
     pub v8_fleet: v8_fleet::V8FleetPanelState,
     pub v9_intel: v9_intel::V9IntelPanelState,
+    pub v10_control: v10_control::V10ControlPanelState,
     pub follow_up_input: String,
     pub pr_summary_markdown: Option<String>,
     pub pr_modal: pr_modal::PrCreateModalState,
@@ -266,6 +268,7 @@ impl Default for StudioPanelState {
             v7_cascade: v7_cascade::V7CascadeState::default(),
             v8_fleet: v8_fleet::V8FleetPanelState::default(),
             v9_intel: v9_intel::V9IntelPanelState::default(),
+            v10_control: v10_control::V10ControlPanelState::default(),
             follow_up_input: String::new(),
             pr_summary_markdown: None,
             pr_modal: pr_modal::PrCreateModalState::default(),

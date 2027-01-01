@@ -1120,5 +1120,66 @@ class AgentRuntimeV9:
     ) -> str: ...
 
 
+class AgentRuntimeV10:
+    """v10.0 Semantic LSP Refactoring, Federated Audit, and Enterprise OTel/Prometheus Control Plane."""
+
+    def __init__(self) -> None: ...
+    def lsp_diagnostics(
+        self,
+        repo_root: str | PathLike[str],
+        relative_path: str,
+    ) -> str: ...
+    def lsp_hover(
+        self,
+        repo_root: str | PathLike[str],
+        relative_path: str,
+        line: int,
+        character: int = 0,
+    ) -> str: ...
+    def lsp_workspace_symbols(
+        self,
+        repo_root: str | PathLike[str],
+        query: str = "",
+    ) -> str: ...
+    def lsp_rename(
+        self,
+        repo_root: str | PathLike[str],
+        relative_path: str,
+        line: int,
+        character: int,
+        new_name: str,
+        dry_run: bool = True,
+    ) -> str: ...
+    def federated_audit_ingest(
+        self,
+        store_path: str | PathLike[str],
+        node_id: str,
+        cluster_id: str,
+        ledger_path: str | PathLike[str],
+    ) -> str: ...
+    def federated_audit_verify(self, store_path: str | PathLike[str]) -> str: ...
+    def otel_export_json(
+        self,
+        service_name: str,
+        span_name: str,
+        cluster_id: str | None = None,
+        traceparent: str | None = None,
+        duration_ms: int = 1,
+        attributes: dict[str, str] | None = None,
+    ) -> str: ...
+    def prometheus_metrics_snapshot(
+        self,
+        cluster_id: str,
+        node_id: str = "cp-main",
+        jobs_completed: int = 0,
+        jobs_failed: int = 0,
+        nodes_registered: int = 0,
+        audit_entries: int = 0,
+        lsp_queries_live: int = 0,
+        lsp_renames_applied: int = 0,
+        security_rejections: int = 0,
+    ) -> str: ...
+
+
 def v5_contract_manifest() -> dict[str, Any]: ...
 def v6_contract_manifest() -> dict[str, Any]: ...

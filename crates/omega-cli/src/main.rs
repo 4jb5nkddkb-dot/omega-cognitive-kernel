@@ -3,6 +3,7 @@
 mod eval_cmd;
 mod federation_cmd;
 mod fleet_cmd;
+mod v10_cmd;
 mod v7_cmd;
 mod v9_cmd;
 
@@ -309,6 +310,12 @@ enum Command {
         /// Fleet audit ledger action (`append`, `verify`, `list`).
         #[command(subcommand)]
         action: Box<v9_cmd::FleetAuditCliAction>,
+    },
+    /// Enterprise distributed Fleet federated audit, OTLP/JSON tracing & Prometheus metrics (`v10.0`).
+    ControlPlane {
+        /// Control Plane action (`federated-audit-ingest`, `federated-audit-verify`, `otel-export`, `prometheus-metrics`).
+        #[command(subcommand)]
+        action: Box<v10_cmd::ControlPlaneCliAction>,
     },
 }
 
@@ -948,6 +955,9 @@ fn main() -> Result<()> {
         }
         Command::FleetAudit { action } => {
             v9_cmd::handle_fleet_audit_cli(*action)?;
+        }
+        Command::ControlPlane { action } => {
+            v10_cmd::handle_control_plane_cli(*action)?;
         }
     }
     Ok(())

@@ -1,11 +1,13 @@
 mod agent;
+mod agent_v10;
 mod mcp;
 mod runtime;
 
 pub(crate) use agent::{
-    AgentAction, FederationSubAction, FixRepoArgs, FleetAuditAction, FleetSubAction, LspAction,
+    AgentAction, FederationSubAction, FixRepoArgs, FleetAuditAction, FleetSubAction,
     MemoryGraphAction,
 };
+pub(crate) use agent_v10::{ControlPlaneAction, LspAction};
 pub(crate) use mcp::{McpAuditArgs, McpPolicyAction, McpProxyArgs, McpServeArgs, McpViewArgs};
 pub(crate) use runtime::{ApprovalsAction, RuntimeAction, SandboxAction};
 
