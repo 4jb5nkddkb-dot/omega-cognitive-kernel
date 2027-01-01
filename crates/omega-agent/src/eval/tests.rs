@@ -97,10 +97,14 @@ fn expanded_eval_suite_runs_polyglot_and_security_under_react_and_multi_role() {
         6
     );
 
-    let has_node = Command::new("node")
-        .arg("--version")
-        .output()
-        .map(|o| o.status.success())
+    // Probe Node inside the same sandbox the eval run will use. GitHub-hosted
+    // runners often install Node under /opt/hostedtoolcache, which the host PATH
+    // can see but the default hard sandbox does not mount.
+    let has_node = crate::sandbox::CommandSandbox::resolve(EvalRunOptions::default().sandbox)
+        .and_then(|sandbox| {
+            sandbox.run_bounded(&std::env::temp_dir(), "node", &["--version".to_string()])
+        })
+        .map(|(ok, _)| ok)
         .unwrap_or(false);
     if !has_node {
         suite.tasks.retain(|t| !t.task_id.starts_with("js_"));
