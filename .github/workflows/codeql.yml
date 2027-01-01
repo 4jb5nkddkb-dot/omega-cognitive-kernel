@@ -1,0 +1,53 @@
+name: CodeQL
+
+# Static analysis for the Rust workspace and Python bindings.
+# Note: GitHub code scanning must also be enabled in repository
+# Settings > Security > Code scanning (default setup) for results to
+# appear on the Security page; this workflow provides the advanced-setup
+# analysis definition. See the P1 evaluation follow-up in the PR that
+# introduced this file.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      security-events: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: rust
+            build-mode: manual
+          - language: python
+            build-mode: none
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d2759733c9be00e3 # v4.2.2
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@8d74ab3c1f36b6509f3a30ec87515f470e795346 # v4.31.2
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+      - name: Build Rust workspace (manual build mode)
+        if: matrix.language == 'rust'
+        run: cargo build --locked --workspace --all-targets
+      - name: Perform CodeQL analysis
+        uses: github/codeql-action/analyze@8d74ab3c1f36b6509f3a30ec87515f470e795346 # v4.31.2
+        with:
+          category: "/language:${{ matrix.language }}"
