@@ -41,6 +41,12 @@ jobs:
       - name: Check Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      - name: Install Bubblewrap for default hard-sandbox execution
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          bwrap --unshare-all --ro-bind / / true
+
       - name: Run tests
         run: cargo test --locked --quiet
 

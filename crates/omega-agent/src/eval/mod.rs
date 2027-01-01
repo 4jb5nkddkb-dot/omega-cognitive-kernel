@@ -277,7 +277,7 @@ impl Default for EvalRunOptions {
             label: "omega-v7-eval".into(),
             engine: EvalEngineMode::React,
             llm: None,
-            sandbox: SandboxConfig::host(),
+            sandbox: SandboxConfig::default(),
             offline_reference: false,
             max_tokens_per_task: None,
             max_cost_micros_per_task: None,

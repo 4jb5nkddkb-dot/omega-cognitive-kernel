@@ -121,7 +121,7 @@ impl AgentRuntimeV7 {
 
     /// Runs the controlled multi-turn ReAct loop (`v7.0`) driven by Python callbacks with
     /// optional Dual-Model Cascade (`fast_callback`), `AutonomyPolicy`, and LIFO rollback.
-    #[pyo3(signature = (repo_root, objective, test_command, planner_callback, fast_callback = None, max_turns = 8, max_writes = 8, create_branch = None, commit_message = None, cascade_escalate_after_failures = 2))]
+    #[pyo3(signature = (repo_root, objective, test_command, planner_callback, fast_callback = None, max_turns = 8, max_writes = 8, create_branch = None, commit_message = None, cascade_escalate_after_failures = 2, sandbox_mode = "strict"))]
     #[allow(clippy::too_many_arguments)]
     pub fn run_react_fix_callback(
         &self,
@@ -136,7 +136,9 @@ impl AgentRuntimeV7 {
         create_branch: Option<String>,
         commit_message: Option<String>,
         cascade_escalate_after_failures: u32,
+        sandbox_mode: &str,
     ) -> PyResult<Py<PyAny>> {
+        let mode = SandboxMode::parse(sandbox_mode).map_err(PythonBindingError::from)?;
         let planner = Arc::new(PyCallbackBackend {
             label: "python-planner".into(),
             callback: planner_callback,
@@ -162,6 +164,7 @@ impl AgentRuntimeV7 {
             cascade_escalate_after_failures,
             base: RepoFixOptions {
                 level: self.default_level,
+                sandbox: SandboxConfig::with_mode(mode),
                 ..RepoFixOptions::default()
             },
             ..ReactFixOptions::default()
@@ -181,7 +184,7 @@ impl AgentRuntimeV7 {
 
     /// Runs the controlled multi-turn ReAct loop (`v7.0`) against live HTTP LLM endpoints with
     /// optional Dual-Model Cascade (`fast_llm_*`) and pluggable hard sandbox.
-    #[pyo3(signature = (repo_root, objective, test_command, llm_provider = "auto".to_string(), llm_base_url = None, llm_model = None, llm_api_key_env = None, fast_llm_provider = "auto".to_string(), fast_llm_base_url = None, fast_llm_model = None, fast_llm_api_key_env = None, max_turns = 8, max_writes = 8, sandbox_mode = "host".to_string(), allow_insecure_http = false))]
+    #[pyo3(signature = (repo_root, objective, test_command, llm_provider = "auto".to_string(), llm_base_url = None, llm_model = None, llm_api_key_env = None, fast_llm_provider = "auto".to_string(), fast_llm_base_url = None, fast_llm_model = None, fast_llm_api_key_env = None, max_turns = 8, max_writes = 8, sandbox_mode = "strict".to_string(), allow_insecure_http = false))]
     #[allow(clippy::too_many_arguments)]
     pub fn run_react_fix_http(
         &self,
@@ -270,7 +273,7 @@ impl AgentRuntimeV7 {
     /// Runs a verifiable coding & safety benchmark suite (`offline_reference=True` for zero-key
     /// self-check, `suite_preset="builtin"|"expanded"`, `engine="react"|"plan_graph"|"multi_role"`,
     /// `adaptive_routing="keep"|"shadow"|"active"`).
-    #[pyo3(signature = (suite_json = None, suite_preset = None, label = "python-eval".to_string(), engine = "react".to_string(), offline_reference = true, llm_provider = "auto".to_string(), llm_base_url = None, llm_model = None, llm_api_key_env = None, fast_llm_provider = "auto".to_string(), fast_llm_base_url = None, fast_llm_model = None, fast_llm_api_key_env = None, sandbox_mode = "host".to_string(), allow_insecure_http = false, adaptive_routing = "keep".to_string()))]
+    #[pyo3(signature = (suite_json = None, suite_preset = None, label = "python-eval".to_string(), engine = "react".to_string(), offline_reference = true, llm_provider = "auto".to_string(), llm_base_url = None, llm_model = None, llm_api_key_env = None, fast_llm_provider = "auto".to_string(), fast_llm_base_url = None, fast_llm_model = None, fast_llm_api_key_env = None, sandbox_mode = "strict".to_string(), allow_insecure_http = false, adaptive_routing = "keep".to_string()))]
     #[allow(clippy::too_many_arguments)]
     pub fn run_eval_suite(
         &self,
@@ -427,7 +430,7 @@ impl AgentRuntimeV7 {
 
     /// Runs deterministic multi-role isolated orchestration (`Coder` -> `L0 Independent Auditor`
     /// -> `Independent Verifier`) driven by Python callbacks with SHA-256 audit chain & rollback.
-    #[pyo3(signature = (repo_root, objective, test_command, coder_callback, auditor_callback = None, max_turns = 8, max_writes = 8, forbid_unsafe_rust = true))]
+    #[pyo3(signature = (repo_root, objective, test_command, coder_callback, auditor_callback = None, max_turns = 8, max_writes = 8, forbid_unsafe_rust = true, sandbox_mode = "strict"))]
     #[allow(clippy::too_many_arguments)]
     pub fn run_multi_role_fix_callback(
         &self,
@@ -440,7 +443,9 @@ impl AgentRuntimeV7 {
         max_turns: usize,
         max_writes: usize,
         forbid_unsafe_rust: bool,
+        sandbox_mode: &str,
     ) -> PyResult<Py<PyAny>> {
+        let mode = SandboxMode::parse(sandbox_mode).map_err(PythonBindingError::from)?;
         let coder = Arc::new(PyCallbackBackend {
             label: "python-coder".into(),
             callback: coder_callback,
@@ -470,6 +475,7 @@ impl AgentRuntimeV7 {
             skip_llm_auditor,
             base: RepoFixOptions {
                 level: self.default_level,
+                sandbox: SandboxConfig::with_mode(mode),
                 ..RepoFixOptions::default()
             },
             ..omega_cognitive_kernel::agent::MultiRoleFixOptions::default()
@@ -490,7 +496,7 @@ impl AgentRuntimeV7 {
     /// Runs event-driven headless CI / Issue Auto-Fix driven by a JSON event string and Python
     /// callbacks, creating an isolated `omega/ci-*` branch, running multi-role audit, committing
     /// verified changes locally, and returning a safe `dry_run` PR preview by default.
-    #[pyo3(signature = (repo_root, event_json, coder_callback, auditor_callback = None, require_hard_sandbox = false, confirm_pr_create = false))]
+    #[pyo3(signature = (repo_root, event_json, coder_callback, auditor_callback = None, require_hard_sandbox = false, confirm_pr_create = false, sandbox_mode = "strict"))]
     #[allow(clippy::too_many_arguments)]
     pub fn run_ci_autofix_callback(
         &self,
@@ -501,7 +507,9 @@ impl AgentRuntimeV7 {
         auditor_callback: Option<Py<PyAny>>,
         require_hard_sandbox: bool,
         confirm_pr_create: bool,
+        sandbox_mode: &str,
     ) -> PyResult<Py<PyAny>> {
+        let mode = SandboxMode::parse(sandbox_mode).map_err(PythonBindingError::from)?;
         let event: omega_cognitive_kernel::agent::CiAutofixEvent =
             serde_json::from_str(&event_json)?;
         let coder = Arc::new(PyCallbackBackend {
@@ -530,6 +538,7 @@ impl AgentRuntimeV7 {
             confirm_pr_create,
             base: RepoFixOptions {
                 level: self.default_level,
+                sandbox: SandboxConfig::with_mode(mode),
                 ..RepoFixOptions::default()
             },
             ..omega_cognitive_kernel::agent::CiAutofixOptions::default()

@@ -262,7 +262,7 @@ impl Default for StudioPanelState {
             state_path: default_dir.join("plan_state.json").display().to_string(),
             memory_path: default_dir.join("memory.json").display().to_string(),
             autonomy_level: AutonomyLevel::L2BoundedReversible,
-            sandbox_mode: SandboxMode::Host,
+            sandbox_mode: SandboxMode::Strict,
             sandbox_image: DEFAULT_SANDBOX_DOCKER_IMAGE.to_string(),
             mcp_panel: crate::mcp_panel::McpPanelState::default(),
             v7_cascade: v7_cascade::V7CascadeState::default(),

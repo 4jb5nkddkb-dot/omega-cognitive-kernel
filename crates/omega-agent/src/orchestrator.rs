@@ -479,6 +479,13 @@ impl SynthesisSandboxRunner for IsolatedPythonTestRunner {
             "python"
         };
 
+        {
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "WARNING: IsolatedPythonTestRunner is executing synthesized code directly on the host; environment variables are cleared, but no OS or container isolation is active."
+            );
+        }
         // Strip ALL host environment variables (zero API keys / tokens / credentials leaked),
         // disable user site-packages (-s), PYTHON* env vars (-E), bytecode (-B),
         // and enforce a hard wall-clock timeout + capped output streams.
@@ -740,7 +747,7 @@ pub struct SkillSynthesizer {
 
 impl Default for SkillSynthesizer {
     fn default() -> Self {
-        Self::new(Arc::new(IsolatedPythonTestRunner))
+        Self::with_sandbox(crate::sandbox::CommandSandbox::default())
     }
 }
 

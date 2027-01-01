@@ -6,10 +6,12 @@
 //! OS or container hard sandbox is active with network egress disabled.
 //!
 //! Supported backends (zero new third-party dependencies, pure Rust `std`):
-//! - [`SandboxMode::Host`]: direct host execution (default for backwards compatibility;
-//!   `is_hard_sandbox() == false`).
-//! - [`SandboxMode::Auto`]: probes available OS/container backends in deterministic order
-//!   (`Bubblewrap` -> `Seatbelt` -> `Docker` -> `Host`).
+//! - [`SandboxMode::Strict`]: default; probes hard-sandbox backends in deterministic order
+//!   (`Bubblewrap` -> `Seatbelt` -> `Docker`) and fails closed if none is available.
+//! - [`SandboxMode::Host`]: explicit opt-in direct host execution
+//!   (`is_hard_sandbox() == false`); emits a warning on execution.
+//! - [`SandboxMode::Auto`]: explicit opt-in probing that may fall back to `Host`, emitting a
+//!   warning when unisolated code is executed.
 //! - [`SandboxMode::Bubblewrap`]: Linux `bwrap` user/PID/network namespace isolation with
 //!   read-only system binds, `--clearenv`, and writable workspace-only mount.
 //! - [`SandboxMode::Seatbelt`]: macOS `sandbox-exec` kernel MAC profile restricting writes
@@ -45,10 +47,12 @@ pub const MAX_SANDBOX_STREAM_BYTES: usize = 256 * 1024;
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxMode {
-    /// Direct host subprocess execution (`in_hard_sandbox = false`).
+    /// Default: select an available OS/container hard sandbox, failing closed if none exists.
     #[default]
+    Strict,
+    /// Explicit opt-in direct host subprocess execution (`in_hard_sandbox = false`).
     Host,
-    /// Automatically select the strongest available OS/container sandbox, falling back to `Host`.
+    /// Explicit opt-in automatic selection, falling back to `Host` with a warning.
     Auto,
     /// Linux Bubblewrap (`bwrap`) namespace hard sandbox (fails closed if unavailable).
     Bubblewrap,
@@ -59,16 +63,17 @@ pub enum SandboxMode {
 }
 
 impl SandboxMode {
-    /// Parses a CLI/config sandbox mode identifier (`host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    /// Parses a CLI/config sandbox mode identifier (`strict`, `host`, `auto`, `bwrap`, `seatbelt`, `docker`).
     pub fn parse(raw: &str) -> Result<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "" | "host" | "none" => Ok(Self::Host),
+            "" | "strict" => Ok(Self::Strict),
+            "host" | "none" => Ok(Self::Host),
             "auto" => Ok(Self::Auto),
             "bwrap" | "bubblewrap" => Ok(Self::Bubblewrap),
             "seatbelt" | "macos" | "sandbox-exec" => Ok(Self::Seatbelt),
             "docker" | "container" => Ok(Self::Docker),
             other => Err(OmegaError::Config(format!(
-                "unsupported sandbox mode '{other}' (expected host|auto|bwrap|seatbelt|docker)"
+                "unsupported sandbox mode '{other}' (expected strict|host|auto|bwrap|seatbelt|docker)"
             ))),
         }
     }
@@ -76,6 +81,7 @@ impl SandboxMode {
     /// Canonical `snake_case` string representation.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Strict => "strict",
             Self::Host => "host",
             Self::Auto => "auto",
             Self::Bubblewrap => "bwrap",
@@ -131,7 +137,7 @@ impl std::fmt::Display for SandboxBackendKind {
 /// Configuration for [`CommandSandbox`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxConfig {
-    /// Requested sandbox mode (defaults to [`SandboxMode::Host`]).
+    /// Requested sandbox mode (defaults to [`SandboxMode::Strict`]).
     #[serde(default)]
     pub mode: SandboxMode,
     /// Whether network egress is permitted inside the sandbox (defaults to `false`).
@@ -172,12 +178,15 @@ fn default_docker_image() -> String {
 
 impl Default for SandboxConfig {
     fn default() -> Self {
-        Self::host()
+        Self {
+            mode: SandboxMode::Strict,
+            ..Self::host()
+        }
     }
 }
 
 impl SandboxConfig {
-    /// Default host execution configuration (`in_hard_sandbox = false`).
+    /// Explicit host execution configuration (`in_hard_sandbox = false`).
     pub fn host() -> Self {
         Self {
             mode: SandboxMode::Host,
@@ -249,11 +258,20 @@ impl SandboxConfig {
                 self.pids_limit
             )));
         }
-        if matches!(self.mode, SandboxMode::Docker | SandboxMode::Auto) {
+        if matches!(
+            self.mode,
+            SandboxMode::Docker | SandboxMode::Auto | SandboxMode::Strict
+        ) {
             validate_docker_image_name(&self.docker_image)?;
         }
         Ok(())
     }
+}
+
+pub(super) fn no_hard_sandbox_error() -> OmegaError {
+    OmegaError::ExecutionBlocked(
+        "a hard sandbox is required, but no usable isolation is selected or available; install Bubblewrap (Linux), Seatbelt (macOS), or Docker, or explicitly choose 'auto' (allows host fallback) or 'host' for unisolated execution".into(),
+    )
 }
 
 /// Validates a Docker image reference (rejects flags, whitespace, NUL, and shell metacharacters).
@@ -405,12 +423,16 @@ pub struct CommandSandbox {
 
 impl Default for CommandSandbox {
     fn default() -> Self {
-        Self::host()
+        Self::resolve(SandboxConfig::default()).unwrap_or_else(|_| Self {
+            // No hard sandbox is available. Command construction rejects this placeholder.
+            backend: SandboxBackendKind::Host,
+            config: SandboxConfig::default(),
+        })
     }
 }
 
 impl CommandSandbox {
-    /// Returns a default host-execution sandbox (`is_hard_sandbox() == false`).
+    /// Returns an explicit host-execution sandbox (`is_hard_sandbox() == false`).
     pub fn host() -> Self {
         Self {
             backend: SandboxBackendKind::Host,
@@ -423,6 +445,17 @@ impl CommandSandbox {
     pub fn resolve(config: SandboxConfig) -> Result<Self> {
         config.validate()?;
         let backend = match config.mode {
+            SandboxMode::Strict => {
+                if probe_bwrap() {
+                    SandboxBackendKind::Bubblewrap
+                } else if probe_seatbelt() {
+                    SandboxBackendKind::Seatbelt
+                } else if probe_docker() {
+                    SandboxBackendKind::Docker
+                } else {
+                    return Err(no_hard_sandbox_error());
+                }
+            }
             SandboxMode::Host => SandboxBackendKind::Host,
             SandboxMode::Auto => probe_available_sandboxes().recommended,
             SandboxMode::Bubblewrap => {
@@ -485,6 +518,18 @@ impl CommandSandbox {
         args: &[String],
     ) -> Result<(bool, String)> {
         let spec = self.build_command_spec(workspace, program, args)?;
+        if self.backend == SandboxBackendKind::Host {
+            use std::io::Write;
+            let reason = if self.config.mode == SandboxMode::Auto {
+                "auto fallback"
+            } else {
+                "host mode"
+            };
+            let _ = writeln!(
+                std::io::stderr(),
+                "WARNING: executing agent command '{program}' directly on the host ({reason}); no OS or container isolation is active."
+            );
+        }
         let mut cmd = Command::new(&spec.program);
         cmd.args(&spec.args)
             .stdin(Stdio::null())

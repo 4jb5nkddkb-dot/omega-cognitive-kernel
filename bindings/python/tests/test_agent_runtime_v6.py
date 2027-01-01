@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
+
+# Windows has no supported hard sandbox; these trusted test fixtures opt into host execution there.
+TEST_SANDBOX = {"sandbox_mode": "host"} if sys.platform == "win32" else {}
 
 import pytest
 
@@ -269,6 +273,7 @@ def test_agent_runtime_v6_repo_fix_callback_replan_memory_and_hitl_resume(tmp_pa
         plan_json,
         planner_fn=planner_cb,
         verifier_fn=verifier_cb,
+        **TEST_SANDBOX,
     )
     assert report["outcome"]["outcome"] == "paused_for_hitl"
     assert report["outcome"]["node_id"] == "git_push"
@@ -292,7 +297,7 @@ def test_agent_runtime_v6_repo_fix_callback_replan_memory_and_hitl_resume(tmp_pa
     # Commit locally and approve `git_push` via resume_hitl -> pushes to bare remote & completes!
     subprocess.run(["git", "add", "calc.py"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "fix calc"], cwd=repo, check=True)
-    resumed = runtime.resume_hitl(repo, "git_push")
+    resumed = runtime.resume_hitl(repo, "git_push", **TEST_SANDBOX)
     assert resumed["outcome"]["outcome"] == "completed"
 
 
@@ -310,7 +315,7 @@ def test_agent_runtime_v6_hitl_deny_and_kill_switch_blocks_resume(tmp_path: Path
         max_replans=1,
     )
 
-    paused = runtime.run_repo_fix_plan(repo, plan_json)
+    paused = runtime.run_repo_fix_plan(repo, plan_json, **TEST_SANDBOX)
     assert paused["outcome"]["outcome"] == "paused_for_hitl"
     assert paused["outcome"]["node_id"] == "git_push"
 
@@ -356,7 +361,7 @@ def test_agent_runtime_v6_init_git_follow_up_pr_summary_and_budget_caps(tmp_path
         test_command=["python3", "-B", "-m", "unittest", "test_calc.py"],
         max_replans=1,
     )
-    report = runtime.run_repo_fix_plan(fresh_repo, plan_json)
+    report = runtime.run_repo_fix_plan(fresh_repo, plan_json, **TEST_SANDBOX)
     assert report["outcome"]["outcome"] == "paused_for_hitl"
 
     follow_up = runtime.collect_follow_up_context(
@@ -439,6 +444,7 @@ def test_agent_runtime_v6_init_git_follow_up_pr_summary_and_budget_caps(tmp_path
         planner_fn=expensive_planner,
         verifier_fn=verifier_should_not_run,
         max_tokens=100,
+        **TEST_SANDBOX,
     )
     assert halted["outcome"]["outcome"] in ("failed", "halted")
     assert verifier_called is False

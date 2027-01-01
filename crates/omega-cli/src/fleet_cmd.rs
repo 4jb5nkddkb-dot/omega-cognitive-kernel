@@ -49,8 +49,8 @@ pub enum FleetAction {
         /// Max ReAct / Multi-Role turns (`1..=24`).
         #[arg(long, default_value_t = 8)]
         max_turns: usize,
-        /// Command sandbox (`auto`, `bwrap`, `seatbelt`, `docker`, `host`).
-        #[arg(long, default_value = "auto")]
+        /// Command sandbox (`strict`, `auto`, `bwrap`, `seatbelt`, `docker`, `host`). Default `strict` requires isolation.
+        #[arg(long, default_value = "strict")]
         sandbox: String,
         /// Optional per-job token budget cap.
         #[arg(long)]

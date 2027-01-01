@@ -208,7 +208,11 @@ pub(crate) fn handle(action: &AgentAction) -> Result<()> {
                         memory_path: args.memory.clone(),
                         llm,
                         skip_verifier: args.skip_verifier,
-                        sandbox: SandboxConfig::host(),
+                        sandbox: SandboxConfig::with_mode(
+                            SandboxMode::parse(&args.sandbox)
+                                .map_err(|e| anyhow::anyhow!("{e}"))?,
+                        )
+                        .with_docker_image(args.sandbox_image.clone()),
                     };
                     resume_repo_fix_hitl(&args.repo, &args.state, node_id, &options)
                         .map_err(|e| anyhow::anyhow!("{e}"))?

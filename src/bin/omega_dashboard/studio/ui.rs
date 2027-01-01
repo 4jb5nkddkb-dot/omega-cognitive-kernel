@@ -422,6 +422,7 @@ impl StudioPanelState {
                                     .selected_text(self.sandbox_mode.as_str())
                                     .show_ui(ui, |ui| {
                                         for mode in [
+                                            omega_cognitive_kernel::agent::SandboxMode::Strict,
                                             omega_cognitive_kernel::agent::SandboxMode::Host,
                                             omega_cognitive_kernel::agent::SandboxMode::Auto,
                                             omega_cognitive_kernel::agent::SandboxMode::Bubblewrap,
@@ -441,6 +442,7 @@ impl StudioPanelState {
                                 if matches!(
                                     self.sandbox_mode,
                                     omega_cognitive_kernel::agent::SandboxMode::Docker
+                                        | omega_cognitive_kernel::agent::SandboxMode::Strict
                                         | omega_cognitive_kernel::agent::SandboxMode::Auto
                                 ) {
                                     ui.label("Image:");
@@ -457,10 +459,10 @@ impl StudioPanelState {
                                 }
                                 let (badge_txt, badge_color) = match self.sandbox_mode {
                                     omega_cognitive_kernel::agent::SandboxMode::Host => {
-                                        ("Host process (L4 blocked)", TEXT_MUTED)
+                                        ("Warning: unisolated host process (L4 blocked)", ACCENT_AMBER)
                                     }
                                     omega_cognitive_kernel::agent::SandboxMode::Auto => {
-                                        ("Auto-probe OS/Docker sandbox", ACCENT_CYAN)
+                                        ("Warning: auto-probe may fall back to host", ACCENT_AMBER)
                                     }
                                     _ => ("Hard sandbox (no-net, L4 ready)", ACCENT_GREEN),
                                 };

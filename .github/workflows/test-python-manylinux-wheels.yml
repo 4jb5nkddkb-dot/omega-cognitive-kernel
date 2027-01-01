@@ -79,5 +79,11 @@ jobs:
           python -m pip install
           "${RUNNER_TEMP}/omega-wheelhouse"/omega_cognitive_kernel-*.whl
 
+      - name: Install Bubblewrap for default hard-sandbox execution
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          bwrap --unshare-all --ro-bind / / true
+
       - name: Test the installed extension
         run: python -m pytest

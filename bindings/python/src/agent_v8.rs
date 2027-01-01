@@ -92,7 +92,7 @@ impl AgentRuntimeV8 {
         engine = "multi_role",
         priority = "normal",
         max_turns = 8,
-        sandbox_mode = "auto",
+        sandbox_mode = "strict",
         max_tokens = None,
         max_cost_micros = None,
         autonomy_level = None,

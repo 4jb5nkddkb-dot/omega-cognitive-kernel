@@ -407,7 +407,7 @@ impl AgentRuntimeV6 {
     /// detection, persisted `HybridMemoryStore`, fail-closed cumulative token/cost
     /// budgets, pluggable OS/container command sandboxing, and optional Python
     /// planner/verifier callbacks for bounded local replanning.
-    #[pyo3(signature = (repo_root, plan_json, state_path = None, autonomy_level = None, planner_fn = None, verifier_fn = None, skip_verifier = false, max_tokens = None, max_cost_micros = None, sandbox_mode = "host", sandbox_image = None, sandbox_allow_network = false))]
+    #[pyo3(signature = (repo_root, plan_json, state_path = None, autonomy_level = None, planner_fn = None, verifier_fn = None, skip_verifier = false, max_tokens = None, max_cost_micros = None, sandbox_mode = "strict", sandbox_image = None, sandbox_allow_network = false))]
     #[allow(clippy::too_many_arguments)]
     pub fn run_repo_fix_plan(
         &self,
@@ -505,7 +505,7 @@ impl AgentRuntimeV6 {
 
     /// Approves a paused `WaitingApproval` HITL node in the persisted `PlanGraph`
     /// state file, executes it, and resumes the remaining DAG.
-    #[pyo3(signature = (repo_root, approve_node_id, state_path = None, planner_fn = None, verifier_fn = None, skip_verifier = false, max_tokens = None, max_cost_micros = None, sandbox_mode = "host", sandbox_image = None, sandbox_allow_network = false))]
+    #[pyo3(signature = (repo_root, approve_node_id, state_path = None, planner_fn = None, verifier_fn = None, skip_verifier = false, max_tokens = None, max_cost_micros = None, sandbox_mode = "strict", sandbox_image = None, sandbox_allow_network = false))]
     #[allow(clippy::too_many_arguments)]
     pub fn resume_hitl(
         &self,

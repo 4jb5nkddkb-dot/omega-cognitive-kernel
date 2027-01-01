@@ -156,3 +156,45 @@ fn seatbelt_rejects_sbpl_injection_characters_in_workspace_path() {
     assert!(validate_seatbelt_path(Path::new("/tmp/bad\"(allow network*)")).is_err());
     assert!(validate_seatbelt_path(Path::new("/tmp/bad\nline")).is_err());
 }
+
+#[test]
+fn default_sandbox_requires_hard_isolation() {
+    assert_eq!(SandboxMode::default(), SandboxMode::Strict);
+    assert_eq!(SandboxConfig::default().mode, SandboxMode::Strict);
+    assert_eq!(SandboxMode::parse("").unwrap(), SandboxMode::Strict);
+    assert_eq!(SandboxMode::parse("strict").unwrap(), SandboxMode::Strict);
+    let cfg: SandboxConfig = serde_json::from_str("{}").unwrap();
+    assert_eq!(cfg.mode, SandboxMode::Strict);
+
+    let ws = make_temp_ws("default-strict");
+    let probe = probe_available_sandboxes();
+    let resolved = CommandSandbox::resolve(SandboxConfig::default());
+    if probe.hard_sandbox_ready {
+        let sandbox = resolved.expect("available hard sandbox");
+        assert_eq!(sandbox.backend(), probe.recommended);
+        assert!(sandbox.is_hard_sandbox());
+        assert!(CommandSandbox::default().is_hard_sandbox());
+    } else {
+        assert!(resolved.is_err());
+        assert!(CommandSandbox::default()
+            .run_bounded(&ws, "python3", &[])
+            .is_err());
+    }
+
+    // An unresolved strict sandbox must never construct or execute a host command.
+    let blocked =
+        CommandSandbox::from_resolved(SandboxBackendKind::Host, SandboxConfig::default()).unwrap();
+    assert!(!blocked.is_hard_sandbox());
+    assert!(blocked.build_command_spec(&ws, "python3", &[]).is_err());
+    assert!(blocked.run_bounded(&ws, "python3", &[]).is_err());
+
+    for mode in [SandboxMode::Host, SandboxMode::Auto] {
+        let explicit =
+            CommandSandbox::from_resolved(SandboxBackendKind::Host, SandboxConfig::with_mode(mode))
+                .unwrap();
+        let spec = explicit.build_command_spec(&ws, "python3", &[]).unwrap();
+        assert_eq!(spec.program, "python3");
+        assert!(!explicit.is_hard_sandbox());
+    }
+    let _ = fs::remove_dir_all(&ws);
+}

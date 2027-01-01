@@ -133,7 +133,7 @@ pub(crate) struct StudioPrefs {
     /// Non-secret MCP server configurations attached to `Agent Studio`.
     #[serde(default)]
     pub mcp_servers: Vec<McpServerPref>,
-    /// Selected execution sandbox mode (`host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    /// Selected execution sandbox mode (`strict`, `host`, `auto`, `bwrap`, `seatbelt`, `docker`).
     #[serde(default)]
     pub sandbox_mode: String,
     /// Non-secret Docker image reference used when Docker sandbox is selected.

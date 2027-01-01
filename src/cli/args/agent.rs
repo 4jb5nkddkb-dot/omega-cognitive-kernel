@@ -285,8 +285,9 @@ pub(crate) struct CiAutofixArgs {
     /// Explicitly confirm live `gh pr create` execution (omit for safe dry-run preview).
     #[arg(long)]
     pub(crate) confirm_pr: bool,
-    /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`).
-    #[arg(long, default_value = "host")]
+    /// Command execution sandbox (`strict`, `host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    /// Default `strict` requires isolation; `host` and `auto` (allows host fallback) are explicit opt-ins.
+    #[arg(long, default_value = "strict")]
     pub(crate) sandbox: String,
     /// Docker image used when Docker sandbox is active.
     #[arg(long, default_value = "python:3.12-slim")]
@@ -346,6 +347,13 @@ pub(crate) struct ResumeArgs {
     /// Disable independent Verifier cross-check on replan patches.
     #[arg(long)]
     pub(crate) skip_verifier: bool,
+    /// Command execution sandbox (`strict`, `host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    /// Default `strict` requires isolation; `host` and `auto` (allows host fallback) are explicit opt-ins.
+    #[arg(long, default_value = "strict")]
+    pub(crate) sandbox: String,
+    /// Docker image used when Docker sandbox is active.
+    #[arg(long, default_value = "python:3.12-slim")]
+    pub(crate) sandbox_image: String,
 }
 
 #[derive(Debug, clap::Args)]
@@ -389,8 +397,9 @@ pub(crate) struct EvalArgs {
     /// Allow plaintext `http://` to non-loopback hosts.
     #[arg(long)]
     pub(crate) allow_insecure_http: bool,
-    /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`).
-    #[arg(long, default_value = "host")]
+    /// Command execution sandbox (`strict`, `host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    /// Default `strict` requires isolation; `host` and `auto` (allows host fallback) are explicit opt-ins.
+    #[arg(long, default_value = "strict")]
     pub(crate) sandbox: String,
     /// Docker image used when Docker sandbox is active.
     #[arg(long, default_value = "python:3.12-slim")]
@@ -471,8 +480,9 @@ pub(crate) struct ReactFixArgs {
     /// Allow plaintext `http://` to non-loopback hosts.
     #[arg(long)]
     pub(crate) allow_insecure_http: bool,
-    /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`).
-    #[arg(long, default_value = "host")]
+    /// Command execution sandbox (`strict`, `host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    /// Default `strict` requires isolation; `host` and `auto` (allows host fallback) are explicit opt-ins.
+    #[arg(long, default_value = "strict")]
     pub(crate) sandbox: String,
     /// Docker image used when Docker sandbox is active.
     #[arg(long, default_value = "python:3.12-slim")]
@@ -586,8 +596,9 @@ pub(crate) struct FixRepoArgs {
     /// Optional path to write a generated Markdown PR summary after --goal completes.
     #[arg(long)]
     pub(crate) pr_summary_out: Option<PathBuf>,
-    /// Command execution sandbox (`host`, `auto`, `bwrap`, `seatbelt`, `docker`). Defaults to `host`.
-    #[arg(long, default_value = "host")]
+    /// Command execution sandbox (`strict`, `host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    /// Default `strict` requires isolation; `host` and `auto` (allows host fallback) are explicit opt-ins.
+    #[arg(long, default_value = "strict")]
     pub(crate) sandbox: String,
     /// Container image used when `--sandbox docker` (or `--sandbox auto` selecting Docker) is active.
     #[arg(long, default_value = "python:3.12-slim")]
@@ -632,8 +643,8 @@ pub(crate) enum FleetSubAction {
         /// Max ReAct / Multi-Role turns (`1..=24`).
         #[arg(long, default_value_t = 8)]
         max_turns: usize,
-        /// Command sandbox (`auto`, `bwrap`, `seatbelt`, `docker`, `host`).
-        #[arg(long, default_value = "auto")]
+        /// Command sandbox (`strict`, `auto`, `bwrap`, `seatbelt`, `docker`, `host`). Default `strict` requires isolation.
+        #[arg(long, default_value = "strict")]
         sandbox: String,
         /// Optional per-job token budget cap.
         #[arg(long)]

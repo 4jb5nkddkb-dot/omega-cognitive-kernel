@@ -35,14 +35,22 @@ impl CommandSandbox {
         }
 
         match self.backend {
-            SandboxBackendKind::Host => Ok(SandboxedCommandSpec {
-                program: program.to_string(),
-                args: args.to_vec(),
-                cwd: Some(workspace.to_path_buf()),
-                clear_env: false,
-                env: Vec::new(),
-                docker_container_name: None,
-            }),
+            SandboxBackendKind::Host => {
+                if !matches!(
+                    self.config.mode,
+                    super::SandboxMode::Host | super::SandboxMode::Auto
+                ) {
+                    return Err(super::no_hard_sandbox_error());
+                }
+                Ok(SandboxedCommandSpec {
+                    program: program.to_string(),
+                    args: args.to_vec(),
+                    cwd: Some(workspace.to_path_buf()),
+                    clear_env: false,
+                    env: Vec::new(),
+                    docker_container_name: None,
+                })
+            }
             SandboxBackendKind::Bubblewrap => self.build_bwrap_spec(workspace, program, args, None),
             SandboxBackendKind::Seatbelt => self.build_seatbelt_spec(workspace, program, args),
             SandboxBackendKind::Docker => self.build_docker_spec(workspace, program, args),

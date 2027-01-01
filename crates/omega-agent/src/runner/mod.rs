@@ -210,7 +210,7 @@ pub struct RepoFixOptions {
     pub llm: Option<RepoFixLlmOptions>,
     /// Disable independent Verifier cross-checking on replan patches (offline harnesses only).
     pub skip_verifier: bool,
-    /// Pluggable OS/container command sandbox configuration (defaults to `Host`).
+    /// Pluggable OS/container command sandbox configuration (defaults to `Strict`).
     pub sandbox: crate::sandbox::SandboxConfig,
 }
 
@@ -221,7 +221,7 @@ impl Default for RepoFixOptions {
             memory_path: None,
             llm: None,
             skip_verifier: false,
-            sandbox: crate::sandbox::SandboxConfig::host(),
+            sandbox: crate::sandbox::SandboxConfig::default(),
         }
     }
 }

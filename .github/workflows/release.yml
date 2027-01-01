@@ -99,6 +99,12 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
+      - name: Install Bubblewrap for default hard-sandbox execution
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends bubblewrap
+          bwrap --unshare-all --ro-bind / / true
+
       - name: Test (CLI surface)
         run: cargo test --release --locked
 

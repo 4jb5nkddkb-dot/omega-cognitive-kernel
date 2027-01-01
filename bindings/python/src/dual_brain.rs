@@ -329,7 +329,11 @@ impl DualBrainController {
                     ) {
                         distilled_macro_id = Some(m.macro_id);
                         if let Some(ref f) = guard.macro_store_file {
-                            let _ = f.save(&guard.macros);
+                            f.save(&guard.macros).map_err(|err| {
+                                PythonBindingError::Kernel(
+                                    omega_cognitive_kernel::OmegaError::Persist(err),
+                                )
+                            })?;
                         }
                     }
                 }
@@ -376,7 +380,11 @@ impl DualBrainController {
                         guard.macros.record_hit_at(domain, state_hash, goal, now);
                         guard.macro_replays_total = guard.macro_replays_total.saturating_add(1);
                         if let Some(ref f) = guard.macro_store_file {
-                            let _ = f.save(&guard.macros);
+                            f.save(&guard.macros).map_err(|err| {
+                                PythonBindingError::Kernel(
+                                    omega_cognitive_kernel::OmegaError::Persist(err),
+                                )
+                            })?;
                         }
                     }
                     Some(serde_json::to_value(m).map_err(PythonBindingError::Serde)?)
@@ -403,7 +411,9 @@ impl DualBrainController {
             let r = guard.macros.revoke(domain, trigger_state_hash, goal);
             if r {
                 if let Some(ref f) = guard.macro_store_file {
-                    let _ = f.save(&guard.macros);
+                    f.save(&guard.macros).map_err(|err| {
+                        PythonBindingError::Kernel(omega_cognitive_kernel::OmegaError::Persist(err))
+                    })?;
                 }
             }
             r
@@ -439,7 +449,9 @@ impl DualBrainController {
             let n = guard.macros.prune_expired(now_epoch_secs);
             if n > 0 {
                 if let Some(ref f) = guard.macro_store_file {
-                    let _ = f.save(&guard.macros);
+                    f.save(&guard.macros).map_err(|err| {
+                        PythonBindingError::Kernel(omega_cognitive_kernel::OmegaError::Persist(err))
+                    })?;
                 }
             }
             n

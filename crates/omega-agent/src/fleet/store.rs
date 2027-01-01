@@ -141,7 +141,7 @@ pub struct FleetJobSpec {
     /// Optional per-job cost cap in micro-USD.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_cost_micros: Option<u64>,
-    /// Sandbox mode string (`host`, `auto`, `bwrap`, `seatbelt`, `docker`).
+    /// Sandbox mode string (`strict`, `host`, `auto`, `bwrap`, `seatbelt`, `docker`).
     #[serde(default = "default_fleet_sandbox")]
     pub sandbox_mode: String,
     /// Max automatic crash-recovery retries (`0..=3`, default `1`).
@@ -158,7 +158,7 @@ fn default_fleet_max_turns() -> usize {
 }
 
 fn default_fleet_sandbox() -> String {
-    "auto".into()
+    "strict".into()
 }
 
 fn default_fleet_max_retries() -> u32 {
