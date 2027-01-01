@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [10.0.0] - 2027-01-01
+
+See the complete [release notes](docs/releases/RELEASE_NOTES_v10.0.0.md).
+
+### Route B: LSP 3.17 Diagnostics, Hover, Workspace Symbols & Atomic Semantic Rename (`#613`)
+- **Semantic Inspection & Atomic Multi-File Rename (`crates/omega-agent/src/lsp/{types,client,refactor,mod}.rs`):** Added `lsp_query_diagnostics`, `lsp_query_hover`, `lsp_query_workspace_symbols`, and `lsp_rename_symbol` (`prepareRename` + `rename` supporting `changes` and `documentChanges`) with strict identifier validation, double repository containment, UTF-16 offset mapping, overlap rejection, atomic rollback on partial I/O failure, and transparent static fallback; patched transitive `zbus` to `6.12.0` (`RUSTSEC-2026-0752`).
+- **ReAct Refactoring Tools (`crates/omega-agent/src/runner/react/tools.rs`, `tests/v100_lsp_refactor_e2e.rs`):** Added `lsp_diagnostics`, `lsp_hover`, `lsp_workspace_symbols`, and `lsp_rename` with autonomy/budget gating and multi-file rollback checkpoints.
+
+### Route C Part 1: Distributed Fleet Mutual Node Auth, Remote Worker Dispatch & Federated Audit (`#614`)
+- **Mutual Node Authentication & mTLS Pinning (`crates/omega-agent/src/fleet/node_auth.rs`):** Added zero-dependency `FleetNodeIdentity`, `FleetNodeRegistry`, `FleetNodeTrustPolicy`, `SignedNodeEnvelope`, and `NonceReplayWindow` with constant-time HMAC-SHA256 + SHA-256 leaf cert pinning, cluster/audience binding, key-ID rotation, and fail-closed revocation.
+- **Remote Worker Dispatch & Federated Audit (`crates/omega-agent/src/fleet/{dispatch,federated_audit}.rs`, `src/persist/fleet_sqlite.rs`):** Added pure-Rust TCP HTTP/1.1 `RemoteWorkerServer` / `RemoteWorkerClient`, `FederatedAuditAggregator` with split-brain equivocation detection & cluster root SHA-256, and transactional WAL SQLite `federated_node_audits` ingestion.
+
+### Route C Part 2: Enterprise OTel/Prometheus Control Plane, Dual CLI, Python `AgentRuntimeV10` & Studio `v10.0` (`#615`)
+- **OpenTelemetry OTLP/JSON v1 & Prometheus 0.0.4 (`crates/omega-agent/src/telemetry/mod.rs`):** Added W3C `traceparent` parser/generator, bounded `OtelTraceBuffer` with automatic fail-closed secret-attribute redaction, Prometheus 0.0.4 label-escaped exposition, and loopback `ControlPlaneTelemetryServer` (`/metrics`, `/healthz`, `/v10/otel/traces`).
+- **Full-Stack Exposure & Security Suite:** Added `lsp <diagnostics|hover|workspace-symbols|rename>` and `control-plane <federated-audit-ingest|federated-audit-verify|otel-export|prometheus-metrics>` to both CLIs, `AgentRuntimeV10` + PEP 561 `.pyi` + pytest (`bindings/python/src/agent_v10.rs`), Studio `v10.0` panel (`src/bin/omega_dashboard/studio/v10_control.rs`), and adversarial `v100_security_regression` suite with **0 new dependencies** and **0 production `.rs` files `>= 1,000` LOC**.
+
 ## [9.0.0] - 2026-12-31
 
 See the complete [release notes](docs/releases/RELEASE_NOTES_v9.0.0.md).

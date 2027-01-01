@@ -2683,7 +2683,7 @@ dependencies = [
 
 [[package]]
 name = "omega-cognitive-agent"
-version = "9.0.0"
+version = "10.0.0"
 dependencies = [
  "omega-cognitive-core",
  "rustls",
@@ -2695,7 +2695,7 @@ dependencies = [
 
 [[package]]
 name = "omega-cognitive-cli"
-version = "9.0.0"
+version = "10.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2706,7 +2706,7 @@ dependencies = [
 
 [[package]]
 name = "omega-cognitive-core"
-version = "9.0.0"
+version = "10.0.0"
 dependencies = [
  "anyhow",
  "libm",
@@ -2717,7 +2717,7 @@ dependencies = [
 
 [[package]]
 name = "omega-cognitive-kernel"
-version = "9.0.0"
+version = "10.0.0"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
