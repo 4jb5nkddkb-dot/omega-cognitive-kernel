@@ -130,7 +130,8 @@ impl AgentRuntimeV10 {
 
     /// Re-verifies every node chain in `store_path` fail-closed and returns cluster summary JSON.
     fn federated_audit_verify(&self, store_path: PathBuf) -> PyResult<String> {
-        let agg = FederatedAuditAggregator::load_or_default(&store_path).map_err(omega_err_to_py)?;
+        let agg =
+            FederatedAuditAggregator::load_or_default(&store_path).map_err(omega_err_to_py)?;
         let summary = agg.verify_all().map_err(omega_err_to_py)?;
         serde_json::to_string(&summary)
             .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))

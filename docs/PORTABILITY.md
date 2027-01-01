@@ -1,8 +1,8 @@
 # 可移植性摘要
 > **语言与基准说明**：本文档为可移植性中文摘要，权威矩阵与最新平台测试状态以英文 [`HOST_PORTABILITY.md`](HOST_PORTABILITY.md) 为准。
 
-**Last updated:** 2026-12-31
-**Target source version:** 9.0.0
+**Last updated:** 2027-01-01
+**Target source version:** 10.0.0
 
 本文档是中文概览；权威构建命令和验证矩阵见 [HOST_PORTABILITY.md](./HOST_PORTABILITY.md)。
 

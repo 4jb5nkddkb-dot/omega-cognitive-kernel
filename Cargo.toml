@@ -13,7 +13,7 @@ exclude = [
 
 [package]
 name = "omega-cognitive-kernel"
-version = "9.0.0"
+version = "10.0.0"
 edition = "2021"
 rust-version = "1.89"
 default-run = "omega-kernel"
@@ -107,8 +107,8 @@ docsrs = []
 msrv = ["std"]
 
 [dependencies]
-omega-core = { package = "omega-cognitive-core", version = "9.0.0", path = "crates/omega-core", default-features = false }
-omega-agent = { package = "omega-cognitive-agent", version = "9.0.0", path = "crates/omega-agent", optional = true }
+omega-core = { package = "omega-cognitive-core", version = "10.0.0", path = "crates/omega-core", default-features = false }
+omega-agent = { package = "omega-cognitive-agent", version = "10.0.0", path = "crates/omega-agent", optional = true }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
 uuid = { version = "1.29", default-features = false, features = ["serde"] }
@@ -132,7 +132,7 @@ chacha20poly1305 = { version = "0.11", default-features = false, features = ["al
 url = { version = "2.5", optional = true }
 getrandom = { version = "0.2", optional = true }
 notify = { version = "=9.0.1", optional = true, features = ["mio"] }
-# Pin notify-types to the verified 2.3.1 release paired with notify 9.0.0.
+# Pin notify-types to the verified 2.3.1 release paired with notify 10.0.0.
 notify-types = { version = "=2.3.1", optional = true }
 opentelemetry = { version = "0.33", default-features = false, features = ["metrics", "trace"], optional = true }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["metrics", "trace", "rt-tokio"], optional = true }
