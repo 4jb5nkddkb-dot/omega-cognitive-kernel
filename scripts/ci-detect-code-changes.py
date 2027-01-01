@@ -19,6 +19,8 @@ DOCS_ONLY_PREFIXES = (
 
 DOCS_ONLY_EXACT = {
     ".gitignore",
+    ".mailmap",
+    ".github/CODEOWNERS",
     "LICENSE",
     "LICENSE-APACHE",
     "LICENSE-MIT",
@@ -30,7 +32,10 @@ DOCS_ONLY_EXACT = {
 
 def is_docs_or_static_only(path: str) -> bool:
     """Return True iff changing `path` cannot affect Rust/Python/audit builds."""
-    norm = PurePosixPath(path.strip()).as_posix().lstrip("./")
+    raw = path.strip()
+    if raw.startswith("./"):
+        raw = raw[2:]
+    norm = PurePosixPath(raw).as_posix()
     if not norm:
         return False
     if norm in DOCS_ONLY_EXACT:

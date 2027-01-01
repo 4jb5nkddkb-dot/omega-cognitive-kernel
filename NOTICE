@@ -18,10 +18,19 @@ the above trademarks or branding in a way that suggests endorsement,
 affiliation, or that a derivative or competing product is an official
 "Omega" product.
 
-Commercial plugins, hosted services, managed policy packs, multi-tenant
-control planes, and other value-added offerings built on or around this
-code remain the exclusive commercial rights of the copyright holder(s),
-except as explicitly licensed otherwise in writing.
+Clarification of commercial scope: the trademark and brand restrictions
+above do not limit any right granted by the MIT License or the Apache
+License, Version 2.0 for the source code covered by those licenses,
+including commercial use, modification, and redistribution of that
+source code under the license terms. The commercial reservations in
+this NOTICE concern future, separately published closed-source or
+hosted/managed offerings, brand licensing, and value-added services
+(such as commercial plugins, hosted services, managed policy packs,
+and multi-tenant control planes) built on or around this code; they
+remain the exclusive commercial rights of the copyright holder(s)
+except as explicitly licensed otherwise in writing. They do not
+convert the permissively licensed source in this repository into a
+source-available or non-commercial grant.
 
 When redistributing or forking this software, you must retain this
 NOTICE file and the applicable LICENSE-MIT / LICENSE-APACHE file(s). You may not use the Omega name or
