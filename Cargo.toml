@@ -9,6 +9,7 @@ members = [
 exclude = [
   "bindings/python",
   "portable/no_std_probe",
+  "fuzz",
 ]
 
 [package]
@@ -143,6 +144,7 @@ rusqlite = { version = "0.44", default-features = false, optional = true }
 
 [dev-dependencies]
 tracing-subscriber = "0.3"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
 [target.'cfg(any(unix, windows))'.dependencies]
 fs2 = { version = "0.4", optional = true }
 eframe = { version = "0.38", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"], optional = true }

@@ -1,0 +1,43 @@
+[package]
+name = "omega-cognitive-kernel-fuzz"
+version = "10.0.0"
+authors = ["Omega Core Contributors"]
+edition = "2021"
+rust-version = "1.89"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+omega-cognitive-agent = { path = "../crates/omega-agent" }
+omega-cognitive-core = { path = "../crates/omega-core" }
+omega-cognitive-kernel = { path = ".." }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Prevent this fuzz crate from being treated as part of the main workspace.
+[workspace]
+
+[[bin]]
+name = "fleet_envelope"
+path = "fuzz_targets/fleet_envelope.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "persist_snapshot"
+path = "fuzz_targets/persist_snapshot.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "risk_label"
+path = "fuzz_targets/risk_label.rs"
+test = false
+doc = false
+bench = false

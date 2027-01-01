@@ -19,6 +19,7 @@ All external actions in `.github/workflows/` are pinned to immutable 40-characte
 | `github/codeql-action/analyze@v4` | `github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c` | Run CodeQL analysis and upload results |
 | `actions/checkout@v4` | `actions/checkout@11d5960a326750d5838078e36cf38b85af677262` | Checkout source for CodeQL analysis |
 | `pypa/gh-action-pypi-publish@release/v1` | `pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086` | PyPI Trusted Publishing |
+| `taiki-e/install-action@v2` (`cargo-llvm-cov` ref) | `taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b` | Install prebuilt cargo-llvm-cov for coverage workflow |
 
 ## Update procedure
 
