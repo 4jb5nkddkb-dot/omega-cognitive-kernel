@@ -69,6 +69,13 @@ curl -fsSL https://raw.githubusercontent.com/4jb5nkddkb-dot/omega-cognitive-kern
 
 The installer requires a matching SHA-256 checksum and stops before extracting the archive if the checksum is missing or does not match. Local archives must provide `OMEGA_EXPECTED_SHA256` or `OMEGA_CHECKSUMS_FILE`. Only the explicit opt-out `OMEGA_REQUIRE_SHA256=0` allows installation without a missing checksum, and it prints a warning; a checksum mismatch always stops installation.
 
+Release binaries also carry a signed SLSA build provenance attestation (see [`RELEASING.md`](RELEASING.md)). To verify that a downloaded archive was built by this repository's release workflow from the tagged source, run:
+
+```bash
+gh attestation verify omega-kernel-linux-x86_64.tar.gz \
+  --repo 4jb5nkddkb-dot/omega-cognitive-kernel
+```
+
 ### More Ways to Run in 3 Minutes
 
 - **3-Minute Dual-Track Walkthrough (Track A MCP Proxy & Track B Control Panel):** [`docs/THREE_MINUTE_QUICKSTART.md`](docs/THREE_MINUTE_QUICKSTART.md) (`omega-kernel panel --open --sandbox` + `/sandbox` Alaya macro replay & ARM64 guide [`docs/ARM64_DISTRIBUTION.md`](docs/ARM64_DISTRIBUTION.md)).

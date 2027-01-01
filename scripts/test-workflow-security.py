@@ -140,6 +140,33 @@ class WorkflowSecurityTests(unittest.TestCase):
             job_permissions(quality, "long-running-soak").get("contents"), "read"
         )
 
+    def test_release_attestation_permissions_are_scoped_to_release_job(self) -> None:
+        text = read_workflow("release.yml")
+        # OIDC / attestation writes must stay off the workflow default token.
+        self.assertNotIn("id-token", top_level_permissions(text))
+        self.assertNotIn("attestations", top_level_permissions(text))
+        release = job_permissions(text, "release")
+        self.assertEqual(release.get("id-token"), "write")
+        self.assertEqual(release.get("attestations"), "write")
+        self.assertEqual(release.get("artifact-metadata"), "write")
+        # Build jobs never attest; only the job that publishes assets does.
+        for job in ("validate-version", "build-linux", "build-linux-arm64", "build-macos-arm64", "build-windows"):
+            block = job_text(text, job)
+            self.assertNotIn("actions/attest@", block, job)
+            self.assertNotIn("id-token", job_permissions(text, job), job)
+
+    def test_release_attests_checksums_and_stages_bundle(self) -> None:
+        text = read_workflow("release.yml")
+        self.assertRegex(text, r"actions/attest@[0-9a-f]{40}")
+        self.assertIn("subject-checksums: out/SHA256SUMS.txt", text)
+        self.assertIn("steps.attest.outputs.bundle-path", text)
+        self.assertIn("attestation-${RELEASE_TAG}.json", text)
+        # Checksums must be generated and verified before attesting them.
+        self.assertLess(
+            text.index("scripts/verify-release-artifacts.py generate"),
+            text.index("actions/attest@"),
+        )
+
     def test_write_jobs_do_not_persist_checkout_credentials(self) -> None:
         for name, job in (
             ("auto-fmt.yml", "rustfmt"),

@@ -18,6 +18,11 @@ import tempfile
 from pathlib import Path
 
 CHECKSUM_FILENAME = "SHA256SUMS.txt"
+# SLSA build provenance bundle attached to GitHub Releases as
+# attestation-<tag>.json by actions/attest (see release.yml). It is
+# provenance metadata about the artifacts, not an artifact itself, so it
+# must never be listed in SHA256SUMS.txt.
+ATTESTATION_GLOB = "attestation-*.json"
 DEFAULT_MAX_SIZE_MB = 120.0
 
 ARCHIVE_EXPECTED_KERNEL = {
@@ -52,7 +57,9 @@ def collect_artifacts(directory: Path) -> list[Path]:
     files = sorted(
         p
         for p in directory.iterdir()
-        if p.is_file() and p.name != CHECKSUM_FILENAME
+        if p.is_file()
+        and p.name != CHECKSUM_FILENAME
+        and not p.match(ATTESTATION_GLOB)
     )
     if not files:
         raise ArtifactVerificationError(f"no release artifacts found in {directory}")
