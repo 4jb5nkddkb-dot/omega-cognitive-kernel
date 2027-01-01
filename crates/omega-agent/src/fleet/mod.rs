@@ -11,6 +11,9 @@
 //! - **Crash Recovery:** interrupted `Running` jobs are cleanly recovered on startup.
 
 pub mod audit;
+pub mod dispatch;
+pub mod federated_audit;
+pub mod node_auth;
 pub mod store;
 #[cfg(test)]
 mod tests;
@@ -18,6 +21,22 @@ mod tests;
 pub use audit::{
     compute_fleet_audit_entry_hash, verify_fleet_audit_chain, FleetAuditEntry, FleetAuditEventKind,
     FleetAuditLedger, FLEET_AUDIT_GENESIS_HASH, MAX_FLEET_AUDIT_BYTES, MAX_FLEET_AUDIT_ENTRIES,
+};
+pub use dispatch::{
+    NodeKeyResolver, RemoteDispatchRequest, RemoteDispatchResponse, RemoteWorkerClient,
+    RemoteWorkerHandler, RemoteWorkerServer, RemoteWorkerServerConfig, RemoteWorkerServerHandle,
+    DEFAULT_REMOTE_DISPATCH_TIMEOUT_SECS, MAX_REMOTE_DISPATCH_BYTES,
+};
+pub use federated_audit::{
+    compute_federated_audit_root, FederatedAuditAggregator, FederatedAuditSummary,
+    FederatedNodeStatus, NodeAuditBundle, MAX_FEDERATED_AUDIT_BYTES, MAX_FEDERATED_AUDIT_NODES,
+};
+pub use node_auth::{
+    current_unix_secs, sign_node_envelope, validate_node_token, validate_sha256_hex,
+    verify_signed_node_envelope, FleetNodeIdentity, FleetNodeRegistry, FleetNodeRole,
+    FleetNodeTrustPolicy, FleetTransportSecurityMode, NodeAuthVerificationReceipt,
+    NonceReplayWindow, SignedNodeEnvelope, FLEET_PROTOCOL_VERSION, MAX_FLEET_NODES,
+    MAX_NODE_CLOCK_SKEW_SECS, MAX_REPLAY_NONCES,
 };
 pub use store::{
     FleetJobEngine, FleetJobPriority, FleetJobRecord, FleetJobSpec, FleetJobStatus, FleetJobStore,

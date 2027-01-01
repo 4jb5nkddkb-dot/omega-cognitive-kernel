@@ -148,12 +148,21 @@ pub use federation::{
     MAX_FEDERATION_RESPONSE_BYTES, MAX_FEDERATION_STORE_BYTES,
 };
 pub use fleet::{
-    compute_fleet_audit_entry_hash, verify_fleet_audit_chain, FleetAuditEntry, FleetAuditEventKind,
-    FleetAuditLedger, FleetBatchReport, FleetExecutionOutput, FleetJobEngine, FleetJobExecutor,
-    FleetJobPriority, FleetJobRecord, FleetJobSpec, FleetJobStatus, FleetJobStore,
-    FleetQueueSummary, FleetScheduler, FleetSchedulerConfig, FLEET_AUDIT_GENESIS_HASH,
+    compute_federated_audit_root, compute_fleet_audit_entry_hash, current_unix_secs,
+    sign_node_envelope, validate_node_token, validate_sha256_hex, verify_fleet_audit_chain,
+    verify_signed_node_envelope, FederatedAuditAggregator, FederatedAuditSummary,
+    FederatedNodeStatus, FleetAuditEntry, FleetAuditEventKind, FleetAuditLedger, FleetBatchReport,
+    FleetExecutionOutput, FleetJobEngine, FleetJobExecutor, FleetJobPriority, FleetJobRecord,
+    FleetJobSpec, FleetJobStatus, FleetJobStore, FleetNodeIdentity, FleetNodeRegistry,
+    FleetNodeRole, FleetNodeTrustPolicy, FleetQueueSummary, FleetScheduler, FleetSchedulerConfig,
+    FleetTransportSecurityMode, NodeAuditBundle, NodeAuthVerificationReceipt, NodeKeyResolver,
+    NonceReplayWindow, RemoteDispatchRequest, RemoteDispatchResponse, RemoteWorkerClient,
+    RemoteWorkerHandler, RemoteWorkerServer, RemoteWorkerServerConfig, RemoteWorkerServerHandle,
+    SignedNodeEnvelope, DEFAULT_REMOTE_DISPATCH_TIMEOUT_SECS, FLEET_AUDIT_GENESIS_HASH,
+    FLEET_PROTOCOL_VERSION, MAX_FEDERATED_AUDIT_BYTES, MAX_FEDERATED_AUDIT_NODES,
     MAX_FLEET_AUDIT_BYTES, MAX_FLEET_AUDIT_ENTRIES, MAX_FLEET_CONCURRENCY, MAX_FLEET_JOBS,
-    MAX_FLEET_JOB_RETRIES, MAX_FLEET_STORE_BYTES,
+    MAX_FLEET_JOB_RETRIES, MAX_FLEET_NODES, MAX_FLEET_STORE_BYTES, MAX_NODE_CLOCK_SKEW_SECS,
+    MAX_REMOTE_DISPATCH_BYTES, MAX_REPLAY_NONCES,
 };
 #[cfg(feature = "http-llm")]
 pub use http_llm::{
