@@ -5,6 +5,7 @@ mod agent_v6;
 mod agent_v7;
 mod agent_v8;
 mod agent_v9;
+mod agent_v10;
 mod audit;
 mod checkpoint;
 mod dual_brain;
@@ -14,6 +15,7 @@ mod runtime;
 mod types;
 
 use adaptive::{AdaptiveGuard, AdaptiveSession, AttributionTracker, ScopedAdaptiveGuard};
+use agent_v10::AgentRuntimeV10;
 use agent_v6::AgentRuntimeV6;
 use agent_v7::AgentRuntimeV7;
 use agent_v8::AgentRuntimeV8;
@@ -111,5 +113,6 @@ fn omega_cognitive_kernel_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<AgentRuntimeV7>()?;
     m.add_class::<AgentRuntimeV8>()?;
     m.add_class::<AgentRuntimeV9>()?;
+    m.add_class::<AgentRuntimeV10>()?;
     Ok(())
 }

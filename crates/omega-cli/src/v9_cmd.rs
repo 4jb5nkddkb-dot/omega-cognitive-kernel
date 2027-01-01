@@ -5,8 +5,9 @@
 
 use clap::Subcommand;
 use omega_agent::{
-    detect_lsp_server_for_repo, lsp_query_definition, lsp_query_document_symbols,
-    lsp_query_references, CrossRepoMemoryGraph, EpisodeGraphInput, FleetAuditEventKind,
+    detect_lsp_server_for_repo, lsp_query_definition, lsp_query_diagnostics,
+    lsp_query_document_symbols, lsp_query_hover, lsp_query_references, lsp_query_workspace_symbols,
+    lsp_rename_symbol, CrossRepoMemoryGraph, EpisodeGraphInput, FleetAuditEventKind,
     FleetAuditLedger, GitRepoHandler,
 };
 use omega_core::{OmegaError, Result};
@@ -63,6 +64,60 @@ pub enum LspCliAction {
         /// Repository-relative file path.
         #[arg(long)]
         file: String,
+    },
+    /// Query live LSP or fallback diagnostics for a repository-relative file (`v10.0`).
+    Diagnostics {
+        /// Target Git repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Repository-relative file path.
+        #[arg(long)]
+        file: String,
+    },
+    /// Query hover type signature & docs at 1-based `--line` and 0-based `--character` (`v10.0`).
+    Hover {
+        /// Target Git repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Repository-relative file path.
+        #[arg(long)]
+        file: String,
+        /// 1-based line number.
+        #[arg(long)]
+        line: u32,
+        /// 0-based UTF-16 character column.
+        #[arg(long, default_value_t = 0)]
+        character: u32,
+    },
+    /// Search workspace-wide symbols matching `--query` (`v10.0`).
+    WorkspaceSymbols {
+        /// Target Git repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Substring query (empty lists top symbols).
+        #[arg(long, default_value = "")]
+        query: String,
+    },
+    /// Preview or atomically apply a cross-file semantic rename (`v10.0`).
+    Rename {
+        /// Target Git repository root.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// Repository-relative file path.
+        #[arg(long)]
+        file: String,
+        /// 1-based line number.
+        #[arg(long)]
+        line: u32,
+        /// 0-based UTF-16 character column.
+        #[arg(long, default_value_t = 0)]
+        character: u32,
+        /// Validated replacement identifier.
+        #[arg(long)]
+        new_name: String,
+        /// Preview edits without modifying disk (default true for safety).
+        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+        dry_run: bool,
     },
 }
 
@@ -208,6 +263,47 @@ pub fn handle_lsp_cli(action: LspCliAction) -> Result<()> {
             let handler = GitRepoHandler::new(&repo)?;
             let (backend, symbols) = lsp_query_document_symbols(&handler, &file, None)?;
             print_json(&json!({ "backend": backend, "symbols": symbols }))
+        }
+        LspCliAction::Diagnostics { repo, file } => {
+            let handler = GitRepoHandler::new(&repo)?;
+            let (backend, diagnostics) = lsp_query_diagnostics(&handler, &file, None)?;
+            print_json(&json!({ "backend": backend, "diagnostics": diagnostics }))
+        }
+        LspCliAction::Hover {
+            repo,
+            file,
+            line,
+            character,
+        } => {
+            let handler = GitRepoHandler::new(&repo)?;
+            let (backend, hover) =
+                lsp_query_hover(&handler, &file, line.saturating_sub(1), character, None)?;
+            print_json(&json!({ "backend": backend, "hover": hover }))
+        }
+        LspCliAction::WorkspaceSymbols { repo, query } => {
+            let handler = GitRepoHandler::new(&repo)?;
+            let (backend, symbols) = lsp_query_workspace_symbols(&handler, &query, None)?;
+            print_json(&json!({ "backend": backend, "symbols": symbols }))
+        }
+        LspCliAction::Rename {
+            repo,
+            file,
+            line,
+            character,
+            new_name,
+            dry_run,
+        } => {
+            let handler = GitRepoHandler::new(&repo)?;
+            let (report, _) = lsp_rename_symbol(
+                &handler,
+                &file,
+                line.saturating_sub(1),
+                character,
+                &new_name,
+                dry_run,
+                None,
+            )?;
+            print_json(&json!(report))
         }
     }
 }

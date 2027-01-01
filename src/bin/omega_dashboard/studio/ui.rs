@@ -346,6 +346,7 @@ impl StudioPanelState {
                         self.autonomy_level,
                     );
                     self.v9_intel.render_ui(ui, &self.repo_path);
+                    self.v10_control.render_ui(ui, &self.repo_path);
 
                     ui.separator();
                     ui.label(

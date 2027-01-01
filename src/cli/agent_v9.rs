@@ -3,8 +3,9 @@
 
 use crate::cli::args::{FleetAuditAction, LspAction, MemoryGraphAction};
 use omega_agent::{
-    detect_lsp_server_for_repo, lsp_query_definition, lsp_query_document_symbols,
-    lsp_query_references, CrossRepoMemoryGraph, EpisodeGraphInput, FleetAuditEventKind,
+    detect_lsp_server_for_repo, lsp_query_definition, lsp_query_diagnostics,
+    lsp_query_document_symbols, lsp_query_hover, lsp_query_references, lsp_query_workspace_symbols,
+    lsp_rename_symbol, CrossRepoMemoryGraph, EpisodeGraphInput, FleetAuditEventKind,
     FleetAuditLedger, GitRepoHandler,
 };
 use omega_core::{OmegaError, Result};
@@ -49,6 +50,47 @@ pub(crate) fn run_lsp_action(action: &LspAction) -> Result<()> {
             let handler = GitRepoHandler::new(repo)?;
             let (backend, symbols) = lsp_query_document_symbols(&handler, file, None)?;
             print_json(&json!({ "backend": backend, "symbols": symbols }))
+        }
+        LspAction::Diagnostics { repo, file } => {
+            let handler = GitRepoHandler::new(repo)?;
+            let (backend, diagnostics) = lsp_query_diagnostics(&handler, file, None)?;
+            print_json(&json!({ "backend": backend, "diagnostics": diagnostics }))
+        }
+        LspAction::Hover {
+            repo,
+            file,
+            line,
+            character,
+        } => {
+            let handler = GitRepoHandler::new(repo)?;
+            let (backend, hover) =
+                lsp_query_hover(&handler, file, line.saturating_sub(1), *character, None)?;
+            print_json(&json!({ "backend": backend, "hover": hover }))
+        }
+        LspAction::WorkspaceSymbols { repo, query } => {
+            let handler = GitRepoHandler::new(repo)?;
+            let (backend, symbols) = lsp_query_workspace_symbols(&handler, query, None)?;
+            print_json(&json!({ "backend": backend, "symbols": symbols }))
+        }
+        LspAction::Rename {
+            repo,
+            file,
+            line,
+            character,
+            new_name,
+            dry_run,
+        } => {
+            let handler = GitRepoHandler::new(repo)?;
+            let (report, _) = lsp_rename_symbol(
+                &handler,
+                file,
+                line.saturating_sub(1),
+                *character,
+                new_name,
+                *dry_run,
+                None,
+            )?;
+            print_json(&report)
         }
     }
 }

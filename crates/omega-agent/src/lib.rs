@@ -87,6 +87,8 @@ pub mod repo_map;
 pub mod runner;
 /// Pluggable OS and container hard-sandbox execution layer (`Bubblewrap`, `Seatbelt`, `Docker`).
 pub mod sandbox;
+/// Enterprise OpenTelemetry OTLP/JSON v1, W3C Trace Context & Prometheus Control Plane Observability (`v10.0` Route C).
+pub mod telemetry;
 /// Continuous 24/7 Control Tower daemon uniting HTTP console, Fleet workers, and Federation discovery (`v8.1`).
 pub mod tower_daemon;
 /// Explicit incremental `WorldState`, `StateDelta`, `StatePredicate`, and drift attribution.
@@ -259,6 +261,13 @@ pub use sandbox::{
     SandboxConfig, SandboxMode, SandboxProbeReport, SandboxedCommandSpec,
     DEFAULT_SANDBOX_DOCKER_IMAGE, DEFAULT_SANDBOX_MEMORY_MB, DEFAULT_SANDBOX_PIDS_LIMIT,
     DEFAULT_SANDBOX_TIMEOUT_SECS,
+};
+pub use telemetry::{
+    escape_prometheus_label_value, generate_span_id, generate_trace_id,
+    is_sensitive_otel_attribute_key, render_prometheus_metrics, ControlPlaneTelemetryHandle,
+    ControlPlaneTelemetryServer, ControlPlaneTelemetryState, EnterpriseMetricsSnapshot, OtelSpan,
+    OtelSpanKind, OtelSpanStatus, OtelTraceBuffer, W3cTraceContext, MAX_OTEL_EXPORT_BYTES,
+    MAX_OTEL_SPANS, MAX_OTEL_SPAN_ATTRIBUTES, REDACTED_OTEL_VALUE,
 };
 pub use tower_daemon::{TowerDaemon, TowerDaemonConfig, TowerDaemonHandle};
 pub use world::{
