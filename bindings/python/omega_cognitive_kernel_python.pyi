@@ -740,7 +740,13 @@ class DualBrainController:
     def prometheus_metrics(self) -> str: ...
 
 class AgentRuntimeV6:
-    """Bounded Autonomous Agent runtime bridge (`v6.0`, default L2BoundedReversible)."""
+    """Bounded Autonomous Agent runtime bridge (`v6.0`, default L2BoundedReversible).
+
+    .. deprecated::
+        Use `AgentRuntimeV10` for new code. This class emits a
+        `DeprecationWarning` on construction and will be removed in a
+        future major release; see `docs/PYTHON_API_DEPRECATION.md`.
+    """
 
     def __init__(
         self,
@@ -893,6 +899,8 @@ class AgentRuntimeV6:
     ) -> dict[str, Any]: ...
 
 class AgentRuntimeV7:
+    """.. deprecated:: Use `AgentRuntimeV10`; emits `DeprecationWarning` on construction (see `docs/PYTHON_API_DEPRECATION.md`)."""
+
     def __init__(self, autonomy_level: str = "l2_bounded_reversible") -> None: ...
     @property
     def autonomy_level(self) -> str: ...
@@ -988,6 +996,8 @@ class AgentRuntimeV7:
     ) -> dict[str, Any]: ...
 
 class AgentRuntimeV8:
+    """.. deprecated:: Use `AgentRuntimeV10`; emits `DeprecationWarning` on construction (see `docs/PYTHON_API_DEPRECATION.md`)."""
+
     def __init__(
         self,
         store_path: str | PathLike[str],
@@ -1061,7 +1071,13 @@ class AgentRuntimeV8:
 
 
 class AgentRuntimeV9:
-    """v9.0 Semantic LSP Bridge, Cross-Repository Memory Graph, and SHA-256 Fleet Audit Ledger."""
+    """v9.0 Semantic LSP Bridge, Cross-Repository Memory Graph, and SHA-256 Fleet Audit Ledger.
+
+    .. deprecated::
+        Use `AgentRuntimeV10` for new code. This class emits a
+        `DeprecationWarning` on construction and will be removed in a
+        future major release; see `docs/PYTHON_API_DEPRECATION.md`.
+    """
 
     def __init__(self) -> None: ...
     def lsp_probe(self, repo_root: str | PathLike[str]) -> str: ...

@@ -16,27 +16,18 @@ pub enum ActorTier {
 }
 
 /// Four-tier risk classification for desktop/browser actions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ActionRiskTier {
-    /// Pure observation (DOM read, accessibility tree snapshot, screenshot).
-    #[default]
-    Read,
-    /// Reversible navigation, focus, scroll, or safe click.
-    ClickSafe,
-    /// Text entry or form input into a non-destructive target.
-    Input,
-    /// Irreversible or high-impact operation (delete, pay, external send, system config).
-    /// Always fail-closed: requires an explicit single-use approval token.
-    Destructive,
-}
+///
+/// Type alias for the canonical `omega_core::RiskTier` (evaluation P2: one
+/// authoritative risk implementation). The historical desktop `Input` tier
+/// (form/text entry) is a mutating but rollback-capable action, so it now
+/// maps to `ReversibleWrite`; the legacy `"input"` wire label remains
+/// readable via `omega_core::parse_risk_tier` for persisted macros, while
+/// new data is written as `"reversible_write"`. Use
+/// [`ACTION_RISK_INPUT`] where the old `Input` meaning is intended.
+pub type ActionRiskTier = omega_core::RiskTier;
 
-impl ActionRiskTier {
-    /// Returns `true` when this action is expected to mutate UI or environment state.
-    pub const fn is_mutating(self) -> bool {
-        !matches!(self, Self::Read)
-    }
-}
+/// Historical desktop alias: form/text input is a reversible mutation.
+pub const ACTION_RISK_INPUT: ActionRiskTier = omega_core::RiskTier::ReversibleWrite;
 
 /// Objective screen/environment anchor fingerprint ("the Mountain") before or after an action.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

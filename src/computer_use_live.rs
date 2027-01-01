@@ -662,7 +662,7 @@ mod tests {
             .execute(&ComputerAction {
                 name: "type".to_string(),
                 target: "#search=omega".to_string(),
-                risk_tier: ActionRiskTier::Input,
+                risk_tier: crate::dual_brain::ACTION_RISK_INPUT,
                 expected_state_hash: None,
                 approval_token: None,
             })

@@ -24,15 +24,10 @@ fn json_value_to_py(py: Python<'_>, value: &Value) -> PyResult<Py<PyAny>> {
 }
 
 fn parse_risk_tier(raw: &str) -> PyResult<ActionRiskTier> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "read" => Ok(ActionRiskTier::Read),
-        "click_safe" | "clicksafe" => Ok(ActionRiskTier::ClickSafe),
-        "input" => Ok(ActionRiskTier::Input),
-        "destructive" => Ok(ActionRiskTier::Destructive),
-        other => Err(PythonBindingError::InvalidArgument(format!(
-            "unknown risk_tier '{other}'; expected one of: read, click_safe, input, destructive"
-        ))),
-    }
+    // Delegate to the canonical core parser; legacy "input" maps to
+    // ReversibleWrite there for backwards compatibility.
+    omega_cognitive_kernel::agent::parse_action_risk_tier(raw)
+        .map_err(|e| PythonBindingError::InvalidArgument(e))
 }
 
 fn current_epoch_secs() -> u64 {

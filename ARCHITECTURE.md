@@ -88,6 +88,35 @@ L1 increments its patch cooldown, distills the trajectory, and stops with `self_
 
 L2 continues metric evaluation when disabled, but returns no intervention and clears fixed-point dwell state. New kernels enable L2 by default while L1 remains disabled. Call `set_l2_enabled(false)` for a monitoring-only baseline.
 
+## Canonical risk taxonomy (single authoritative implementation)
+
+All subsystems share one four-level risk scale defined in
+`omega-core` (`crates/omega-core/src/safety/risk.rs`): `Read` <
+`ClickSafe` < `ReversibleWrite` < `Destructive`, with snake_case wire
+labels and `parse_risk_tier` as the only parser. The historical desktop
+`input` label is accepted on read as `ReversibleWrite` for persisted
+macros; new data is written as `reversible_write`.
+
+Domain views are derived from that scale rather than redefining it:
+
+| Domain type | Home | Relationship to `RiskTier` |
+| --- | --- | --- |
+| `omega_agent::ActionRiskTier` | `omega-agent` autonomy policy | Type alias of `RiskTier`; `parse_action_risk_tier` delegates to `parse_risk_tier` |
+| Dual-Brain `ActionRiskTier` | Root `dual_brain` module | Type alias of `RiskTier`; `ACTION_RISK_INPUT` preserves the historical form-entry meaning |
+| `ToolRiskTier` (`ReadOnly` / `ReversibleWrite` / `Destructive`) | Root runtime MCP tool matrix | Explicit bidirectional conversion: `ReadOnly` ↔ `Read`, `ClickSafe` → `ReadOnly`, and the two mutating tiers map to themselves |
+
+Ordering, mutation predicates (`is_mutating`, `is_destructive`), labels,
+and parsing therefore have exactly one implementation. Domain code may
+keep historical type names and wire compatibility, but it must not grow
+a second risk enum or parser.
+
+The root crate still hosts the CLI binaries, the generic runtime, and
+the desktop dashboard. Splitting those into separate crates is a
+gradual, follow-up program (extract the dashboard first, then the CLI
+entry points, keeping the library API stable); this document records
+the direction and the already-completed risk convergence rather than
+claiming a big-bang crate split has happened.
+
 ## L2 fixed-point and consequence loop
 
 `L2MetaLayer` contains a `MetaMonitor`, `EmergenceDetector`, `OmegaDayanFixedPoint`, and a resident controller. The controller maintains trust, discounted-Hedge/IPS experts, an online Dayan residual, a bounded Lyapunov certificate, and a small context cache. It tracks:

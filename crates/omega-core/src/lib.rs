@@ -43,4 +43,4 @@ pub use contracts::{
 };
 pub use error::{OmegaError, Result};
 pub use introspect::{EntropyReport, EntropyWatchdog};
-pub use safety::{ActionBoundary, AuthorizationToken, TokenBook};
+pub use safety::{parse_risk_tier, ActionBoundary, AuthorizationToken, RiskTier, TokenBook};

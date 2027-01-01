@@ -111,7 +111,8 @@ pub use adaptive_router::{
     MAX_ADAPTIVE_AUDIT_ENTRIES, MAX_ADAPTIVE_CASCADE_WINDOW,
 };
 pub use autonomy::{
-    ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyLease, AutonomyPolicy,
+    parse_action_risk_tier, ActionRiskTier, AutonomyContext, AutonomyDecision, AutonomyLease,
+    AutonomyPolicy,
 };
 pub use ci_autofix::{
     run_ci_autofix, run_ci_autofix_with_router, CiAutofixEvent, CiAutofixOptions, CiAutofixReport,

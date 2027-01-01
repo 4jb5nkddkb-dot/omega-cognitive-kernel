@@ -25,6 +25,7 @@ impl AgentRuntimeV9 {
     /// Creates a new `AgentRuntimeV9` instance.
     #[new]
     fn new() -> Self {
+        crate::warn_deprecated_runtime("AgentRuntimeV9");
         Self
     }
 

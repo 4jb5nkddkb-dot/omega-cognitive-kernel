@@ -9,7 +9,14 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use uuid::Uuid;
 
+/// Canonical risk taxonomy (single authoritative definition in `omega-core`).
+pub use omega_core::RiskTier;
 /// Three-tier operational risk classification for outbound MCP tools.
+///
+/// This three-tier MCP-tool view is derived from the canonical four-tier
+/// [`RiskTier`]: `ReadOnly` ↔ `Read`, `ReversibleWrite` ↔ `ReversibleWrite`,
+/// and `Destructive` ↔ `Destructive`. `ClickSafe` has no distinct MCP-tool
+/// equivalent and maps to `ReadOnly` (see [`ToolRiskTier::from_risk_tier`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolRiskTier {
@@ -20,7 +27,6 @@ pub enum ToolRiskTier {
     /// Irreversible or high-blast-radius action; suspended until explicit HITL approval.
     Destructive,
 }
-
 impl ToolRiskTier {
     /// Canonical snake_case label for audit logs and policy diagnostics.
     pub const fn as_str(self) -> &'static str {
@@ -29,6 +35,41 @@ impl ToolRiskTier {
             Self::ReversibleWrite => "reversible_write",
             Self::Destructive => "destructive",
         }
+    }
+
+    /// Maps a canonical [`RiskTier`] onto the MCP-tool tier.
+    ///
+    /// `ClickSafe` is a non-mutating, low-impact interaction, so it is
+    /// admitted like a read-only inspection at the tool boundary.
+    #[must_use]
+    pub const fn from_risk_tier(tier: RiskTier) -> Self {
+        match tier {
+            RiskTier::Read | RiskTier::ClickSafe => Self::ReadOnly,
+            RiskTier::ReversibleWrite => Self::ReversibleWrite,
+            RiskTier::Destructive => Self::Destructive,
+        }
+    }
+
+    /// Maps this MCP-tool tier back onto the canonical [`RiskTier`].
+    #[must_use]
+    pub const fn to_risk_tier(self) -> RiskTier {
+        match self {
+            Self::ReadOnly => RiskTier::Read,
+            Self::ReversibleWrite => RiskTier::ReversibleWrite,
+            Self::Destructive => RiskTier::Destructive,
+        }
+    }
+}
+
+impl From<RiskTier> for ToolRiskTier {
+    fn from(tier: RiskTier) -> Self {
+        Self::from_risk_tier(tier)
+    }
+}
+
+impl From<ToolRiskTier> for RiskTier {
+    fn from(tier: ToolRiskTier) -> Self {
+        tier.to_risk_tier()
     }
 }
 

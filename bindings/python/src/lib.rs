@@ -27,6 +27,40 @@ use kernel::{ClosedLoopSession, Kernel};
 use runtime::RuntimeController;
 use types::KernelMetricsSnapshot;
 
+/// Emits a `DeprecationWarning` for a legacy per-generation Python runtime class.
+///
+/// The `AgentRuntimeV6`–`AgentRuntimeV9` facades are kept for backwards
+/// compatibility but are deprecated (evaluation P2 deprecation plan): new
+/// code should use `AgentRuntimeV10`, which supersedes them. Warnings are
+/// emitted only on construction, so import-time behaviour is unchanged.
+pub(crate) fn warn_deprecated_runtime(class: &str) {
+    Python::attach(|py| {
+        let warnings = match py.import("warnings") {
+            Ok(module) => module,
+            Err(_) => return,
+        };
+        let category = match warnings.getattr("warn") {
+            Ok(_) => match py.eval(c"DeprecationWarning", None, None) {
+                Ok(value) => value.unbind(),
+                Err(_) => return,
+            },
+            Err(_) => return,
+        };
+        let message = format!(
+            "{class} is deprecated and will be removed in a future major release; \
+             migrate to AgentRuntimeV10 (see docs/PYTHON_API_DEPRECATION.md)"
+        );
+        let _ = warnings.call_method1(
+            "warn",
+            (
+                message,
+                category.bind(py).clone(),
+                2usize,
+            ),
+        );
+    });
+}
+
 /// Returns the frozen `v5.0` compatibility contract manifest as a dictionary.
 #[pyfunction]
 fn v5_contract_manifest(py: Python<'_>) -> PyResult<Py<pyo3::types::PyDict>> {
