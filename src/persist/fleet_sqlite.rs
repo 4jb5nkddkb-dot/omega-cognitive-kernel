@@ -7,7 +7,8 @@
 #![cfg(feature = "sqlite")]
 
 use crate::agent::{
-    compute_fleet_audit_entry_hash, verify_fleet_audit_chain, CrossRepoMemoryGraph,
+    compute_federated_audit_root, compute_fleet_audit_entry_hash, validate_node_token,
+    verify_fleet_audit_chain, CrossRepoMemoryGraph, FederatedAuditSummary, FederatedNodeStatus,
     FleetAuditEntry, FleetAuditEventKind, FleetJobRecord, FLEET_AUDIT_GENESIS_HASH,
 };
 use crate::error::{OmegaError, Result};
@@ -117,6 +118,20 @@ impl SqliteFleetAuditStore {
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 updated_at INTEGER NOT NULL,
                 payload_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS federated_node_audits (
+                node_id TEXT NOT NULL,
+                seq INTEGER NOT NULL,
+                timestamp_epoch_secs INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                job_id TEXT,
+                repo_id TEXT,
+                actor TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                prev_hash TEXT NOT NULL,
+                entry_hash TEXT NOT NULL,
+                PRIMARY KEY (node_id, seq)
             );
             "#,
         )
@@ -419,5 +434,173 @@ impl SqliteFleetAuditStore {
                 .map_err(|e| map_sql_err("deserialize CrossRepoMemoryGraph", e)),
             None => Ok(CrossRepoMemoryGraph::new()),
         }
+    }
+
+    /// Transactionally verifies and ingests a remote Fleet node's SHA-256 audit chain into SQLite.
+    ///
+    /// Rejects fail-closed on broken hash chains, sequence gaps, rollback/truncation, or
+    /// split-brain equivocation (conflicting `entry_hash` for an already-committed `(node_id, seq)`).
+    pub fn ingest_federated_node_audit(
+        &self,
+        node_id: &str,
+        entries: &[FleetAuditEntry],
+    ) -> Result<FederatedNodeStatus> {
+        validate_node_token("node_id", node_id)?;
+        verify_fleet_audit_chain(entries)?;
+        let mut guard = self
+            .connection
+            .lock()
+            .map_err(|_| OmegaError::Persist("SqliteFleetAuditStore mutex poisoned".into()))?;
+        let tx = guard
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| map_sql_err("begin ingest_federated_node_audit tx", e))?;
+
+        let existing: Vec<(u64, String)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT seq, entry_hash FROM federated_node_audits WHERE node_id = ?1 ORDER BY seq ASC",
+                )
+                .map_err(|e| map_sql_err("prepare existing federated audit query", e))?;
+            let rows = stmt
+                .query_map(params![node_id], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?.max(0) as u64,
+                        row.get::<_, String>(1)?,
+                    ))
+                })
+                .map_err(|e| map_sql_err("query existing federated audit", e))?;
+            let mut acc = Vec::new();
+            for row in rows {
+                acc.push(row.map_err(|e| map_sql_err("read existing federated row", e))?);
+            }
+            acc
+        };
+
+        if entries.len() < existing.len() {
+            return Err(OmegaError::ConstraintViolation(format!(
+                "SQLite federated audit rollback detected for node '{node_id}': stored {} entries, received {}",
+                existing.len(),
+                entries.len()
+            )));
+        }
+        for ((old_seq, old_hash), incoming) in existing.iter().zip(entries.iter()) {
+            if *old_seq != incoming.seq || *old_hash != incoming.entry_hash {
+                return Err(OmegaError::ConstraintViolation(format!(
+                    "SQLite federated audit equivocation on node '{node_id}' at seq {}: stored {} != incoming {}",
+                    old_seq, old_hash, incoming.entry_hash
+                )));
+            }
+        }
+
+        for entry in &entries[existing.len()..] {
+            tx.execute(
+                r#"
+                INSERT INTO federated_node_audits
+                    (node_id, seq, timestamp_epoch_secs, kind, job_id, repo_id, actor, detail, prev_hash, entry_hash)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                "#,
+                params![
+                    node_id,
+                    entry.seq as i64,
+                    entry.timestamp_epoch_secs as i64,
+                    entry.kind.as_str(),
+                    entry.job_id.as_deref(),
+                    entry.repo_id.as_deref(),
+                    entry.actor,
+                    entry.detail,
+                    entry.prev_hash,
+                    entry.entry_hash,
+                ],
+            )
+            .map_err(|e| map_sql_err("insert federated_node_audits row", e))?;
+        }
+        tx.commit()
+            .map_err(|e| map_sql_err("commit ingest_federated_node_audit tx", e))?;
+
+        let (tip_seq, tip_hash) = match entries.last() {
+            Some(tip) => (tip.seq, tip.entry_hash.clone()),
+            None => (0, FLEET_AUDIT_GENESIS_HASH.to_string()),
+        };
+        Ok(FederatedNodeStatus {
+            node_id: node_id.to_string(),
+            entry_count: entries.len(),
+            tip_seq,
+            tip_hash,
+        })
+    }
+
+    /// Re-verifies every node's stored federated SHA-256 chain in SQLite and returns [`FederatedAuditSummary`].
+    pub fn federated_audit_summary(&self) -> Result<FederatedAuditSummary> {
+        let guard = self
+            .connection
+            .lock()
+            .map_err(|_| OmegaError::Persist("SqliteFleetAuditStore mutex poisoned".into()))?;
+        let mut stmt = guard
+            .prepare(
+                r#"
+                SELECT node_id, seq, timestamp_epoch_secs, kind, job_id, repo_id, actor, detail, prev_hash, entry_hash
+                FROM federated_node_audits
+                ORDER BY node_id ASC, seq ASC
+                "#,
+            )
+            .map_err(|e| map_sql_err("prepare federated_audit_summary", e))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, String>(9)?,
+                ))
+            })
+            .map_err(|e| map_sql_err("query federated_audit_summary", e))?;
+
+        let mut grouped: std::collections::BTreeMap<String, Vec<FleetAuditEntry>> =
+            std::collections::BTreeMap::new();
+        for row in rows {
+            let (node_id, seq, ts, kind_s, job_id, repo_id, actor, detail, prev_hash, entry_hash) =
+                row.map_err(|e| map_sql_err("read federated summary row", e))?;
+            grouped.entry(node_id).or_default().push(FleetAuditEntry {
+                seq: seq.max(0) as u64,
+                timestamp_epoch_secs: ts.max(0) as u64,
+                kind: FleetAuditEventKind::parse_str(&kind_s)?,
+                job_id,
+                repo_id,
+                actor,
+                detail,
+                prev_hash,
+                entry_hash,
+            });
+        }
+
+        let mut nodes = Vec::with_capacity(grouped.len());
+        let mut total_entries = 0usize;
+        for (node_id, entries) in &grouped {
+            verify_fleet_audit_chain(entries)?;
+            total_entries += entries.len();
+            let (tip_seq, tip_hash) = match entries.last() {
+                Some(tip) => (tip.seq, tip.entry_hash.clone()),
+                None => (0, FLEET_AUDIT_GENESIS_HASH.to_string()),
+            };
+            nodes.push(FederatedNodeStatus {
+                node_id: node_id.clone(),
+                entry_count: entries.len(),
+                tip_seq,
+                tip_hash,
+            });
+        }
+        let federated_root_sha256 = compute_federated_audit_root(&nodes);
+        Ok(FederatedAuditSummary {
+            node_count: nodes.len(),
+            total_entries,
+            federated_root_sha256,
+            nodes,
+        })
     }
 }

@@ -112,3 +112,104 @@ fn sqlite_fleet_audit_store_persists_jobs_verifies_sha256_chain_and_stores_memor
 
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn v100_sqlite_federated_audit_ingestion_and_equivocation_detection() {
+    let store = SqliteFleetAuditStore::open_in_memory().expect("open in-memory sqlite");
+    let mut ledger_a = omega_cognitive_kernel::agent::FleetAuditLedger::new();
+    ledger_a
+        .append(
+            FleetAuditEventKind::JobEnqueued,
+            Some("job-fed-1".into()),
+            Some("repo-a".into()),
+            "worker-a",
+            "queued job",
+        )
+        .unwrap();
+    ledger_a
+        .append(
+            FleetAuditEventKind::JobCompleted,
+            Some("job-fed-1".into()),
+            Some("repo-a".into()),
+            "worker-a",
+            "completed job",
+        )
+        .unwrap();
+
+    let mut ledger_b = omega_cognitive_kernel::agent::FleetAuditLedger::new();
+    ledger_b
+        .append(
+            FleetAuditEventKind::FederatedDispatched,
+            Some("job-fed-2".into()),
+            Some("repo-b".into()),
+            "worker-b",
+            "dispatched remote",
+        )
+        .unwrap();
+
+    let st_a = store
+        .ingest_federated_node_audit("worker-a", ledger_a.entries())
+        .expect("ingest worker-a");
+    assert_eq!(st_a.entry_count, 2);
+    assert_eq!(st_a.tip_seq, 2);
+
+    let st_b = store
+        .ingest_federated_node_audit("worker-b", ledger_b.entries())
+        .expect("ingest worker-b");
+    assert_eq!(st_b.entry_count, 1);
+
+    let summary = store.federated_audit_summary().expect("federated summary");
+    assert_eq!(summary.node_count, 2);
+    assert_eq!(summary.total_entries, 3);
+    assert_eq!(summary.federated_root_sha256.len(), 64);
+
+    // Incremental append on worker-a succeeds cleanly.
+    ledger_a
+        .append(
+            FleetAuditEventKind::MemoryGraphUpdated,
+            Some("job-fed-1".into()),
+            Some("repo-a".into()),
+            "worker-a",
+            "recorded lesson",
+        )
+        .unwrap();
+    let st_a2 = store
+        .ingest_federated_node_audit("worker-a", ledger_a.entries())
+        .expect("incremental ingest worker-a");
+    assert_eq!(st_a2.entry_count, 3);
+
+    // Equivocation (rewritten seq=1) MUST fail closed.
+    let mut forked = omega_cognitive_kernel::agent::FleetAuditLedger::new();
+    forked
+        .append(
+            FleetAuditEventKind::JobEnqueued,
+            Some("job-fed-1".into()),
+            Some("repo-a".into()),
+            "worker-a",
+            "TAMPERED HISTORY",
+        )
+        .unwrap();
+    forked
+        .append(
+            FleetAuditEventKind::JobCompleted,
+            Some("job-fed-1".into()),
+            Some("repo-a".into()),
+            "worker-a",
+            "completed job",
+        )
+        .unwrap();
+    forked
+        .append(
+            FleetAuditEventKind::MemoryGraphUpdated,
+            Some("job-fed-1".into()),
+            Some("repo-a".into()),
+            "worker-a",
+            "recorded lesson",
+        )
+        .unwrap();
+    let err = store
+        .ingest_federated_node_audit("worker-a", forked.entries())
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("equivocation"), "unexpected err: {err}");
+}
