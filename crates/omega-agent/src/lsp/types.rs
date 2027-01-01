@@ -324,3 +324,123 @@ pub struct LspDiagnosticItem {
     /// Zero-based LSP range of the diagnostic.
     pub range: LspRange,
 }
+
+/// Maximum number of distinct files a single atomic `textDocument/rename` may modify.
+pub const MAX_LSP_RENAME_FILES: usize = 32;
+/// Maximum total [`LspTextEdit`] operations accepted in a single workspace edit.
+pub const MAX_LSP_RENAME_EDITS: usize = 256;
+/// Maximum UTF-8 byte length retained from an LSP `textDocument/hover` response.
+pub const MAX_LSP_HOVER_BYTES: usize = 8 * 1024;
+
+/// Validates a target symbol identifier for `textDocument/rename` fail-closed.
+///
+/// Requires a non-empty ASCII identifier (`[A-Za-z_][A-Za-z0-9_]*`, max 128 bytes)
+/// to prevent syntax injection, whitespace corruption, or control-character smuggling.
+pub fn validate_rename_identifier(new_name: &str) -> Result<()> {
+    if new_name.is_empty() || new_name.len() > 128 {
+        return Err(OmegaError::ConstraintViolation(
+            "LSP rename target identifier must be 1..=128 ASCII characters".into(),
+        ));
+    }
+    let bytes = new_name.as_bytes();
+    let first = bytes[0];
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return Err(OmegaError::ConstraintViolation(format!(
+            "LSP rename identifier '{new_name}' must start with an ASCII letter or '_'"
+        )));
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    {
+        return Err(OmegaError::ConstraintViolation(format!(
+            "LSP rename identifier '{new_name}' contains invalid characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Hover type signature and documentation payload returned by `textDocument/hover`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspHoverInfo {
+    /// Repository-relative path queried.
+    pub relative_path: String,
+    /// Rendered markdown or plain-text hover contents (bounded to [`MAX_LSP_HOVER_BYTES`]).
+    pub contents: String,
+    /// Optional highlighted range returned by the language server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<LspRange>,
+}
+
+/// Single UTF-16 range replacement inside a document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspTextEdit {
+    /// Zero-based LSP range to replace.
+    pub range: LspRange,
+    /// Replacement UTF-8 text.
+    pub new_text: String,
+}
+
+/// Collection of non-overlapping text edits scoped to a single repository-confined file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspFileEdit {
+    /// Repository-relative POSIX-normalized path (guaranteed inside `repo_root`, never `.git/`).
+    pub relative_path: String,
+    /// Ordered text edits for this file.
+    pub edits: Vec<LspTextEdit>,
+}
+
+/// Repository-confined multi-file workspace edit returned by `textDocument/rename`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LspWorkspaceEdit {
+    /// Per-file edit bundles.
+    pub changes: Vec<LspFileEdit>,
+    /// Total edit count across all files.
+    pub total_edits: usize,
+}
+
+/// Validation receipt returned by `textDocument/prepareRename`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspPrepareRenameResult {
+    /// Range of the identifier that can be renamed.
+    pub range: LspRange,
+    /// Optional placeholder symbol name advertised by the server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+}
+
+/// Summary report returned after previewing or atomically applying a semantic rename.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspRenameApplyReport {
+    /// Whether the rename plan was computed by a live LSP server or static fallback.
+    pub backend: LspSemanticBackend,
+    /// Original symbol name detected or prepared for rename, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_symbol: Option<String>,
+    /// Validated replacement identifier.
+    pub new_name: String,
+    /// Repository-relative files modified (or targeted when `dry_run == true`).
+    pub files_modified: Vec<String>,
+    /// Total text edits applied (or planned when `dry_run == true`).
+    pub edits_applied: usize,
+    /// Whether edits were previewed without modifying disk.
+    pub dry_run: bool,
+    /// Detailed repo-confined workspace edit plan.
+    pub workspace_edit: LspWorkspaceEdit,
+}
+
+/// Workspace-wide semantic symbol entry returned by `workspace/symbol`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LspWorkspaceSymbol {
+    /// Symbol name.
+    pub name: String,
+    /// Human-readable LSP SymbolKind label.
+    pub kind: String,
+    /// Repository-relative POSIX path containing this symbol.
+    pub relative_path: String,
+    /// Zero-based LSP range of the symbol location.
+    pub range: LspRange,
+    /// Optional enclosing container (module, struct, class, namespace).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container_name: Option<String>,
+}
