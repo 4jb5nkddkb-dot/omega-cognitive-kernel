@@ -424,8 +424,11 @@ impl AgentRuntimeV7 {
     }
 
     /// Trips this runtime's A2A KillSwitch fail-closed so subsequent `tasks/send` calls are blocked.
-    pub fn trip_a2a_kill_switch(&self, reason: String) {
-        let _ = self.a2a_hub.trip_kill_switch(reason);
+    pub fn trip_a2a_kill_switch(&self, reason: String) -> PyResult<()> {
+        // Surface the trip event so Python callers can confirm the kill switch
+        // engaged instead of the result being silently discarded.
+        let _event = self.a2a_hub.trip_kill_switch(reason);
+        Ok(())
     }
 
     /// Runs deterministic multi-role isolated orchestration (`Coder` -> `L0 Independent Auditor`

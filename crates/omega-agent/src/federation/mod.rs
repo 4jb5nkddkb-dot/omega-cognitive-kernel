@@ -533,7 +533,9 @@ impl FederatedAgentRegistry {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)).map_err(|e| {
+                OmegaError::Persist(format!("set permissions on federation peers temp: {e}"))
+            })?;
         }
         fs::rename(&tmp, path)
             .map_err(|e| OmegaError::Persist(format!("rename federation peers file: {e}")))?;

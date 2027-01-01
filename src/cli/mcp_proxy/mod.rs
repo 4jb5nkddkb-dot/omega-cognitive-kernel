@@ -519,7 +519,9 @@ impl McpProxyServer {
                     });
                 }
                 if let Some((valve_decision, valve_reason)) = valve_event {
-                    let _ = self.write_durable_audit_entry(
+                    // The valve audit entry is part of the durable audit trail:
+                    // surface a failure on stderr instead of dropping it silently.
+                    if let Err(audit_err) = self.write_durable_audit_entry(
                         &effective_tenant,
                         "__adaptive_valve__",
                         valve_decision,
@@ -527,7 +529,11 @@ impl McpProxyServer {
                         Some(&valve_reason),
                         0,
                         caller_identity.as_ref(),
-                    );
+                    ) {
+                        eprintln!(
+                            "Omega MCP Guard: failed to write adaptive-valve audit entry: {audit_err}"
+                        );
+                    }
                 }
                 return match fwd {
                     Ok(resp) => resp,

@@ -166,7 +166,13 @@ impl FileAlayaMacroStore {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+                f.set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .map_err(|e| {
+                        format!(
+                            "set permissions on temp alaya file '{}': {e}",
+                            tmp_path.display()
+                        )
+                    })?;
             }
             f.write_all(&bytes)
                 .map_err(|e| format!("write temp alaya file '{}': {e}", tmp_path.display()))?;
