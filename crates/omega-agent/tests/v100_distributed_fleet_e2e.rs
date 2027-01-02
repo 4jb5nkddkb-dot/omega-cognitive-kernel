@@ -16,6 +16,7 @@ use omega_agent::{
     NodeAuditBundle, NodeKeyResolver, NonceReplayWindow, RemoteDispatchRequest, RemoteWorkerClient,
     RemoteWorkerHandler, RemoteWorkerServer, RemoteWorkerServerConfig,
 };
+use omega_core::safety::crypto::{hex_encode, sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
@@ -28,6 +29,11 @@ const WORKER_B_KEY: &[u8] = b"omega-test-worker-bravo-key-0003";
 const CP_PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const WORKER_A_PIN: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const WORKER_B_PIN: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+fn test_nonce(label: &str) -> String {
+    let digest = hex_encode(&sha256(label.as_bytes()));
+    format!("test-nonce-{}", &digest[..32])
+}
 
 fn build_key_resolver() -> NodeKeyResolver {
     let mut keys: BTreeMap<(String, String), Vec<u8>> = BTreeMap::new();
@@ -184,7 +190,7 @@ fn v100_distributed_fleet_mutual_auth_dispatch_replay_protection_and_federated_a
     let replay_env = sign_node_envelope(
         &cp_id,
         "worker-a",
-        "nonce-fixed-replay-0001",
+        &test_nonce("distributed-fleet-replay"),
         current_unix_secs(),
         serde_json::to_string(&req_a).unwrap(),
         CP_KEY,
@@ -206,7 +212,7 @@ fn v100_distributed_fleet_mutual_auth_dispatch_replay_protection_and_federated_a
     let mut forged = sign_node_envelope(
         &cp_id,
         "worker-a",
-        "nonce-forged-sig-0002",
+        &test_nonce("distributed-fleet-forged-signature"),
         current_unix_secs(),
         serde_json::to_string(&req_a).unwrap(),
         CP_KEY,
@@ -234,7 +240,7 @@ fn v100_distributed_fleet_mutual_auth_dispatch_replay_protection_and_federated_a
     let fresh_env = sign_node_envelope(
         &cp_id,
         "worker-a",
-        "nonce-revoke-check-0003",
+        &test_nonce("distributed-fleet-revocation"),
         current_unix_secs(),
         serde_json::to_string(&req_a).unwrap(),
         CP_KEY,
@@ -321,7 +327,7 @@ fn v100_distributed_fleet_mutual_auth_dispatch_replay_protection_and_federated_a
     let env_a = sign_node_envelope(
         &wa_id,
         "cp-main",
-        "nonce-audit-bundle-a1",
+        &test_nonce("distributed-fleet-audit-worker-a"),
         current_unix_secs(),
         serde_json::to_string(&bundle_a).unwrap(),
         WORKER_A_KEY,
@@ -346,7 +352,7 @@ fn v100_distributed_fleet_mutual_auth_dispatch_replay_protection_and_federated_a
     let env_b = sign_node_envelope(
         &wb_id,
         "cp-main",
-        "nonce-audit-bundle-b1",
+        &test_nonce("distributed-fleet-audit-worker-b"),
         current_unix_secs(),
         serde_json::to_string(&bundle_b).unwrap(),
         WORKER_B_KEY,

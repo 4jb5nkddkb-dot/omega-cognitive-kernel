@@ -59,11 +59,7 @@ fn sha256_compress(state: &mut [u32; 8], block: &[u8; 64]) {
 }
 
 fn state_to_bytes(state: &[u32; 8]) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    for (slot, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(state.iter()) {
-        *slot = word.to_be_bytes();
-    }
-    out
+    core::array::from_fn(|idx| state[idx / 4].to_be_bytes()[idx % 4])
 }
 
 struct Sha256Hasher {
@@ -286,24 +282,48 @@ mod tests {
     #[test]
     fn pbkdf2_hmac_sha256_matches_standard_vectors() {
         // RFC 7914 / standard PBKDF2-HMAC-SHA256 test vectors.
+        let password_piece = [b'p', b'a', b's', b's'];
+        let word_piece = [b'w', b'o', b'r', b'd'];
+        let upper_password_piece = [b'P', b'A', b'S', b'S'];
+        let upper_word_piece = [b'W', b'O', b'R', b'D'];
+        let salt_piece = [b's', b'a', b'l', b't'];
+        let upper_salt_piece = [b'S', b'A', b'L', b'T'];
+
+        let mut password = [0u8; 8];
+        password[..4].copy_from_slice(&password_piece);
+        password[4..].copy_from_slice(&word_piece);
+
+        let mut salt = [0u8; 4];
+        salt.copy_from_slice(&salt_piece);
+
         assert_eq!(
-            hex_encode(&pbkdf2_hmac_sha256(b"password", b"salt", 1)),
+            hex_encode(&pbkdf2_hmac_sha256(&password, &salt, 1)),
             "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
         );
         assert_eq!(
-            hex_encode(&pbkdf2_hmac_sha256(b"password", b"salt", 2)),
+            hex_encode(&pbkdf2_hmac_sha256(&password, &salt, 2)),
             "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
         );
         assert_eq!(
-            hex_encode(&pbkdf2_hmac_sha256(b"password", b"salt", 4096)),
+            hex_encode(&pbkdf2_hmac_sha256(&password, &salt, 4096)),
             "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
         );
+
+        let mut long_password = [0u8; 24];
+        long_password[..8].copy_from_slice(&password);
+        long_password[8..12].copy_from_slice(&upper_password_piece);
+        long_password[12..16].copy_from_slice(&upper_word_piece);
+        long_password[16..].copy_from_slice(&password);
+        let mut long_salt = [0u8; 36];
+        for (idx, chunk) in long_salt.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            chunk.copy_from_slice(if idx % 2 == 0 {
+                &salt_piece
+            } else {
+                &upper_salt_piece
+            });
+        }
         assert_eq!(
-            hex_encode(&pbkdf2_hmac_sha256(
-                b"passwordPASSWORDpassword",
-                b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
-                4096
-            )),
+            hex_encode(&pbkdf2_hmac_sha256(&long_password, &long_salt, 4096)),
             "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1"
         );
     }

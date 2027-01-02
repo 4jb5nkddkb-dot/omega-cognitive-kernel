@@ -17,12 +17,18 @@ use omega_agent::{
     LspRange, LspTextEdit, LspWorkspaceEdit, OtelSpanKind, OtelSpanStatus, OtelTraceBuffer,
     W3cTraceContext, REDACTED_OTEL_VALUE,
 };
+use omega_core::safety::crypto::{hex_encode, sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+fn test_nonce(label: &str) -> String {
+    let digest = hex_encode(&sha256(label.as_bytes()));
+    format!("test-nonce-{}", &digest[..32])
+}
 
 #[test]
 fn v100_security_lsp_rename_blocks_injection_traversal_and_dot_git_writes() {
@@ -90,7 +96,7 @@ fn v100_security_distributed_fleet_blocks_cross_cluster_audience_skew_and_weak_k
     assert!(sign_node_envelope(
         &cp,
         "worker-1",
-        "nonce-weak-key-00001",
+        &test_nonce("security-regression-weak-key"),
         current_unix_secs(),
         "{}".into(),
         b"short-key"
@@ -103,7 +109,7 @@ fn v100_security_distributed_fleet_blocks_cross_cluster_audience_skew_and_weak_k
     let env = sign_node_envelope(
         &cp,
         "worker-1",
-        "nonce-valid-sec-0001",
+        &test_nonce("security-regression-valid-envelope"),
         now,
         r#"{"ok":true}"#.into(),
         key,

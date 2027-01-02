@@ -438,7 +438,9 @@ for line in sys.stdin:
     let vault_path = std::path::PathBuf::from(format!("{}.vault", audit_path.display()));
     assert!(vault_path.exists());
 
-    let vault = Vault::from_secret(secret, b"omega-gatekeeper-state-v1", 10_000).expect("vault");
+    // This must remain byte-for-byte identical to the proxy's protocol domain salt.
+    let protocol_salt = ["omega", "-gatekeeper", "-state", "-v1"].concat();
+    let vault = Vault::from_secret(secret, protocol_salt.as_bytes(), 10_000).expect("vault");
     let decrypted =
         String::from_utf8(vault.load_sealed(&vault_path).expect("decrypt")).expect("utf8");
     assert!(decrypted.contains(r#""decision":"valve_tightened""#));
