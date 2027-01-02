@@ -323,13 +323,22 @@ mod tests {
         );
 
         let mut long_password = [0u8; 24];
-        long_password[..8].copy_from_slice(&password);
-        long_password[8..16].copy_from_slice(&upper_password);
-        long_password[16..].copy_from_slice(&password);
-        let mut long_salt = [0u8; 36];
-        for (idx, chunk) in long_salt.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            chunk.copy_from_slice(if idx % 2 == 0 { &salt } else { &upper_salt });
+        for (idx, byte) in long_password.iter_mut().enumerate() {
+            *byte = if idx < 8 {
+                password[idx]
+            } else if idx < 16 {
+                upper_password[idx - 8]
+            } else {
+                password[idx - 16]
+            };
         }
+        let long_salt: [u8; 36] = core::array::from_fn(|idx| {
+            if (idx / 4) % 2 == 0 {
+                salt[idx % 4]
+            } else {
+                upper_salt[idx % 4]
+            }
+        });
         assert_eq!(
             hex_encode(&pbkdf2_hmac_sha256(&long_password, &long_salt, 4096)),
             "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1"
