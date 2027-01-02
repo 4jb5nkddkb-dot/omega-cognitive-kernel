@@ -361,9 +361,10 @@ impl Vault {
             ));
         }
 
-        let mut nonce = [0u8; LEGACY_NONCE_LEN];
-        nonce.copy_from_slice(&body[VERSION_HEADER_LEN..LEGACY_HEADER_LEN]);
-        Ok(self.legacy_keystream_xor(&nonce, &body[LEGACY_HEADER_LEN..]))
+        let nonce: &[u8; LEGACY_NONCE_LEN] = body[VERSION_HEADER_LEN..LEGACY_HEADER_LEN]
+            .try_into()
+            .map_err(|_| OmegaError::Persist("invalid legacy vault nonce length".into()))?;
+        Ok(self.legacy_keystream_xor(nonce, &body[LEGACY_HEADER_LEN..]))
     }
 
     // Kept only for decrypting authenticated v1 blobs. New encryption must use
