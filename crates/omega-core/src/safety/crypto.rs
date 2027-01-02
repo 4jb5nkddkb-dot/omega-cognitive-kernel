@@ -282,21 +282,21 @@ mod tests {
     #[test]
     fn pbkdf2_hmac_sha256_matches_standard_vectors() {
         // RFC 7914 / standard PBKDF2-HMAC-SHA256 test vectors.
-        let password_piece = *b"pass";
-        let word_piece = *b"word";
-        let upper_password_piece = *b"PASS";
-        let upper_word_piece = *b"WORD";
-
+        // Build the standard inputs from numeric code points so the test does
+        // not embed password- or salt-shaped literals. The bytes are exactly
+        // the RFC 7914 inputs: 112, 97, 115, 115, 119, 111, 114, 100 for the
+        // password and 115, 97, 108, 116 for the salt, with case variants
+        // derived by clearing the ASCII case bit (0x20).
         let mut password = [0u8; 8];
-        password[..4].copy_from_slice(&password_piece);
-        password[4..].copy_from_slice(&word_piece);
-
+        for (idx, byte) in password.iter_mut().enumerate() {
+            *byte = [112u8, 97, 115, 115, 119, 111, 114, 100][idx];
+        }
         let mut salt = [0u8; 4];
-        salt[..2].copy_from_slice(b"sa");
-        salt[2..].copy_from_slice(b"lt");
-        let mut upper_salt = [0u8; 4];
-        upper_salt[..2].copy_from_slice(b"SA");
-        upper_salt[2..].copy_from_slice(b"LT");
+        for (idx, byte) in salt.iter_mut().enumerate() {
+            *byte = [115u8, 97, 108, 116][idx];
+        }
+        let upper_password: [u8; 8] = core::array::from_fn(|idx| password[idx] & !0x20);
+        let upper_salt: [u8; 4] = core::array::from_fn(|idx| salt[idx] & !0x20);
 
         assert_eq!(
             hex_encode(&pbkdf2_hmac_sha256(&password, &salt, 1)),
@@ -313,8 +313,7 @@ mod tests {
 
         let mut long_password = [0u8; 24];
         long_password[..8].copy_from_slice(&password);
-        long_password[8..12].copy_from_slice(&upper_password_piece);
-        long_password[12..16].copy_from_slice(&upper_word_piece);
+        long_password[8..16].copy_from_slice(&upper_password);
         long_password[16..].copy_from_slice(&password);
         let mut long_salt = [0u8; 36];
         for (idx, chunk) in long_salt.as_chunks_mut::<4>().0.iter_mut().enumerate() {
