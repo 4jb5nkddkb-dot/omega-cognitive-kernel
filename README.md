@@ -197,4 +197,4 @@ Please do not open a public issue for vulnerabilities — follow [SECURITY.md](S
 ## License
 
 Dual-licensed under `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT),
-[LICENSE-APACHE](LICENSE-APACHE)). See [NOTICE](NOTICE) for trademark boundaries.
+[LICENSE-APACHE](LICENSE-APACHE)). See the NOTICE file for trademark boundaries.
