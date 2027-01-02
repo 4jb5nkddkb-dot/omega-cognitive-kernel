@@ -318,11 +318,7 @@ mod tests {
         long_password[16..].copy_from_slice(&password);
         let mut long_salt = [0u8; 36];
         for (idx, chunk) in long_salt.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            chunk.copy_from_slice(if idx % 2 == 0 {
-                &salt
-            } else {
-                &upper_salt
-            });
+            chunk.copy_from_slice(if idx % 2 == 0 { &salt } else { &upper_salt });
         }
         assert_eq!(
             hex_encode(&pbkdf2_hmac_sha256(&long_password, &long_salt, 4096)),
