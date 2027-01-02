@@ -322,16 +322,15 @@ mod tests {
             "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
         );
 
-        let mut long_password = [0u8; 24];
-        for (idx, byte) in long_password.iter_mut().enumerate() {
-            *byte = if idx < 8 {
+        let long_password: [u8; 24] = core::array::from_fn(|idx| {
+            if idx < 8 {
                 password[idx]
             } else if idx < 16 {
                 upper_password[idx - 8]
             } else {
                 password[idx - 16]
-            };
-        }
+            }
+        });
         let long_salt: [u8; 36] = core::array::from_fn(|idx| {
             if (idx / 4) % 2 == 0 {
                 salt[idx % 4]
