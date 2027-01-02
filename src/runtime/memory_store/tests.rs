@@ -5,8 +5,11 @@ fn markdown_memory_store_supports_plain_encrypted_and_consolidation() {
     let dir = std::env::temp_dir().join(format!("omega_md_mem_{}", new_uuid()));
     let _ = std::fs::remove_dir_all(&dir);
 
-    let vault = Vault::from_secret("omega-test-secret-key-2026", b"omega-mem-salt", 10_000)
-        .expect("create vault");
+    // Generate deterministic test-only key material instead of embedding a secret-looking
+    // passphrase. The value is intentionally stable so this remains a reproducible fixture.
+    let test_secret: String = (0..32).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+    let test_salt: Vec<u8> = (0..16).map(|i| 0xA0u8.wrapping_add(i)).collect();
+    let vault = Vault::from_secret(&test_secret, &test_salt, 10_000).expect("create vault");
     let store = MarkdownMemoryStore::open_encrypted(&dir, vault).expect("open encrypted");
 
     let e1 = MemoryEntry::new(
