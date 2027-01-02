@@ -5,7 +5,7 @@
 
 ---
 
-## 1. What We Build (The 4 Core Pillars in `v6.0`)
+## 1. What We Build (The 4 Core Pillars)
 
 Every feature merged into `main` must directly strengthen at least one of these pillars:
 
@@ -40,11 +40,11 @@ Before starting any new feature branch or PR, answer these 3 questions. **If few
 
 ---
 
-## 4. Current Active Tracks (`v6.0`)
+## 4. Current Active Tracks
 
 - **Track A — 3-Minute Safety Proxy for Coding Agents (`v5` Heritage):** Keep dropping Omega in front of Cline / Claude Code / Cursor effortless (policy rules, high-risk approval gates, kill switch, and verifiable audit reports).
 - **Track B — Hardened Live Dual-Brain Browser & Sandbox Loop:** Maintain real-hardware multi-step browser and Docker engineering sandbox execution (`Playwright/CDP`, OpenSCAD/SolveSpace/KiCad, Tailscale HITL console).
-- **Track C — Autonomous Code Repository Bug-Fixing (`v6.0` North Star Benchmark):** End-to-end autonomous bug reproduction, `PlanGraph` decomposition, checkpointed reversible patching at `L2 BoundedReversible`, test/clippy verification, local replanning on failure, and fail-closed HITL pause before `git push` or destructive git operations (see [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md)).
+- **Track C — Autonomous Code Repository Bug-Fixing (North Star Benchmark):** End-to-end autonomous bug reproduction, `PlanGraph` decomposition, checkpointed reversible patching at `L2 BoundedReversible`, test/clippy verification, local replanning on failure, and fail-closed HITL pause before `git push` or destructive git operations (see [`docs/ROADMAP_v6.0.md`](docs/ROADMAP_v6.0.md)).
 
 ---
 
